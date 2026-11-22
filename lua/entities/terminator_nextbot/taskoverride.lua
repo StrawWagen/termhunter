@@ -147,17 +147,20 @@ function ENT:KillAllTasksWith( withStr )
     local m_ActiveTasksNum = self.m_ActiveTasksNum
     if not m_ActiveTasksNum then return end
 
-    local count = 0
-
+    -- TaskFail removes from m_ActiveTasksNum, and OnEnd callbacks can start new tasks, so pick them out first
+    local toKill = {}
     for _, activeTaskDat in ipairs( m_ActiveTasksNum ) do
-        if not activeTaskDat then break end
-
         local taskName = activeTaskDat[1]
         if string_find( taskName, withStr ) then
-            self:TaskFail( taskName, "KillAllTasksWith" )
-            count = count + 1
+            toKill[#toKill + 1] = taskName
 
         end
+    end
+
+    local count = #toKill
+    for _, taskName in ipairs( toKill ) do
+        self:TaskFail( taskName, "KillAllTasksWith" )
+
     end
 
     if not printTasks then return end

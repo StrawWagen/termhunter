@@ -31,11 +31,14 @@ function ENT:GetTrueCurrentNavArea()
 end
 
 function ENT:InvalidatePath( reason )
+    -- m_Path isn't valid until A* finishes, so failed or killed builds land here with nothing to invalidate
+    -- IsBusyBuildingPath would read us as deep in thought forever if this stayed set
+    self.term_PathShouldBeValid = nil
+
     local path = self:GetPath()
     if not IsValid( path ) then return end
     path:Invalidate()
 
-    self.term_PathShouldBeValid = nil
     self.term_ExpensivePath = nil
 
     self.term_cancelPathGen = true

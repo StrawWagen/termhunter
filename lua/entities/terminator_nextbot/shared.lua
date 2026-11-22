@@ -389,6 +389,7 @@ local function DistToSqr2D( pos1, pos2 )
 end
 
 local coroutine_yield = coroutine.yield
+local coroutine_isyieldable = coroutine.isyieldable
 -- util funcs end
 
 -- detect small areas that don't have incoming connections! stops huuuuge lagspikes on big maps
@@ -2266,6 +2267,65 @@ local function tryPickupWeapon( self, data, wep )
 
 end
 
+-- picking somewhere close to walk to, without A*
+-- tasks pick an area two steps out, GotoPosSimple there, then pick again when they arrive
+--
+--  local area, pos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
+--      return -area:GetCenter():DistToSqr( goalPos ), area:GetCenter()
+--  end )
+
+-- the areas exactly two steps from myNav, not myNav or its neighbors
+-- far enough to make progress, close enough that GotoPosSimple usually gets there
+-- empty when myNav isn't valid, eg we're off the navmesh
+function ENT.GetSimpleGoalAreas( myNav )
+    if not IsValid( myNav ) then return {} end
+
+    local adjacent = myNav:GetAdjacentAreas()
+    local alreadyAdded = { [myNav] = true }
+    for _, area in ipairs( adjacent ) do
+        alreadyAdded[area] = true
+
+    end
+    local twoAway = {}
+    for _, area in ipairs( adjacent ) do
+        for _, neighbor in ipairs( area:GetAdjacentAreas() ) do
+            if alreadyAdded[neighbor] then continue end
+            alreadyAdded[neighbor] = true
+            twoAway[#twoAway + 1] = neighbor
+
+        end
+    end
+    return twoAway
+
+end
+
+-- the best of GetSimpleGoalAreas, yields before scoring each one
+-- scorer( area ) returns score, pos, or nothing to skip the area. Highest score wins
+-- betweenYields( self, myTbl ) runs after every yield, so we can keep moving while we pick
+-- returns bestArea, bestPos, bestScore, or nothing when every area was skipped
+function ENT:PickSimpleGoal( myTbl, myNav, scorer, betweenYields )
+    local bestArea, bestPos, bestScore
+    for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
+        if coroutine_isyieldable and coroutine_isyieldable() then
+            coroutine_yield()
+
+        end
+        if betweenYields then
+            betweenYields( self, myTbl )
+
+        end
+        local score, pos = scorer( area )
+        if score and ( not bestScore or score > bestScore ) then
+            bestArea = area
+            bestPos = pos
+            bestScore = score
+
+        end
+    end
+    return bestArea, bestPos, bestScore
+
+end
+
 -- enemies we remember nearby, so dodging one doesn't run us into another
 -- returns positions and their ents, nearest first, plain lists so they're safe to hold across yields
 -- nil for bots too dumb to care
@@ -2314,6 +2374,104 @@ local function closestThreatAlong( threats, start, endPos, dist )
         end
     end
     return dist
+
+end
+
+-- shared by movement_backthehellup and movement_backthehellup_frompos
+
+-- picking a new spot takes a tick per area, call this every tick of it
+-- standing still while they're in our face is how we lock up
+-- getBackupFrom( myTbl ) returns the pos we're getting away from, or nil
+local function keepBackingUp( data, getBackupFrom )
+    return function( me, meTbl )
+        local myPos = entMeta.GetPos( me )
+        local goal = data.CurrentTaskGoalPos
+        if not goal or myPos:DistToSqr( goal ) < 25^2 then -- nowhere left to go, just get away
+            local backupFrom = getBackupFrom( meTbl )
+            if not backupFrom then return end
+            local away = myPos - backupFrom
+            away.z = 0
+            away:Normalize()
+            goal = myPos + away * 100
+
+        end
+        meTbl.GotoPosSimple( me, meTbl, goal, 5 )
+
+    end
+end
+
+-- scores areas by how close moving there takes us to args.backupFrom, or any of args.threats. Farther is better
+-- breaking line of sight doubles the score, once it beats args.breakLOSPast. 0 always doubles it, nil never does
+-- args.data is the task's data, args.useNearestPoints scores the spot closest to us instead of the center
+local function makeBackupScorer( self, myTbl, args )
+    local backupFrom = args.backupFrom
+    local threats = args.threats
+    local breakLOSPast = args.breakLOSPast
+    local useNearestPoints = args.useNearestPoints
+    local myPos = entMeta.GetPos( self )
+    local myShoot = myTbl.GetShootPos( self )
+    local myViewOffset = myTbl.GetViewOffset( self )
+    local stepHeight = self.loco:GetStepHeight()
+    local backedUpCounts = args.data.BackedUpAreaCounts
+
+    return function( area )
+        local smallestSize = math.min( area:GetSizeX(), area:GetSizeY() )
+        if smallestSize <= 25 and #area:GetAdjacentAreas() <= 1 then return end -- tiny deadends
+
+        local backupPos
+        if useNearestPoints then
+            backupPos = area:GetClosestPointOnArea( myShoot )
+
+        else
+            backupPos = area:GetCenter()
+
+        end
+        local myShootWhenImThere = backupPos + myViewOffset
+        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then return end
+
+        local dirToThere = terminator_Extras.dirToPos( myShoot, myShootWhenImThere )
+        local backupStart = myShoot + dirToThere * 10
+        local distWeGet = util.DistanceToLine( backupStart, myShootWhenImThere, backupFrom )
+        distWeGet = closestThreatAlong( threats, backupStart, myShootWhenImThere, distWeGet )
+        -- every step of height change halves it, these areas are 2 away so it's not an adjacent connection
+        distWeGet = distWeGet / ( 1 + math.abs( backupPos.z - myPos.z ) / stepHeight )
+
+        if breakLOSPast and distWeGet > breakLOSPast and not terminator_Extras.PosCanSeeComplex( myShootWhenImThere, backupFrom, self ) then
+            distWeGet = distWeGet * 2
+
+        end
+
+        local beenThereBeforeCount = backedUpCounts[area]
+        if beenThereBeforeCount then
+            distWeGet = distWeGet / beenThereBeforeCount
+
+        end
+        return distWeGet, backupPos
+
+    end
+end
+
+-- sets args.data.CurrentTaskGoalPos to the best spot to back up to
+-- takes makeBackupScorer's args, plus args.myNav
+-- false when there's nowhere to go
+local function pickBackupGoal( self, myTbl, args )
+    local data = args.data
+    local myNav = args.myNav
+    args.useNearestPoints = nil
+    local scorer = makeBackupScorer( self, myTbl, args )
+    local bestArea, bestPos = myTbl.PickSimpleGoal( self, myTbl, myNav, scorer, data.KeepMoving )
+    if not bestPos then -- centers can be out of sight round corners, try the spots closest to us
+        args.useNearestPoints = true
+        scorer = makeBackupScorer( self, myTbl, args )
+        bestArea, bestPos = myTbl.PickSimpleGoal( self, myTbl, myNav, scorer, data.KeepMoving )
+
+    end
+    if not bestPos then return false end
+
+    local backedUpCounts = data.BackedUpAreaCounts
+    backedUpCounts[bestArea] = ( backedUpCounts[bestArea] or 0 ) + 1
+    data.CurrentTaskGoalPos = bestPos
+    return true
 
 end
 
@@ -3534,23 +3692,7 @@ function ENT:DoDefaultTasks()
                 data.BackedUpAreaCounts = {}
                 myTbl.InvalidatePath( self, "we gotta back the hell up" )
 
-                -- picking a new spot takes a tick per area, call this every tick of it
-                -- standing still while they're in our face is how we lock up
-                data.KeepMoving = function( me, meTbl )
-                    local myPos = entMeta.GetPos( me )
-                    local goal = data.CurrentTaskGoalPos
-                    if not goal or myPos:DistToSqr( goal ) < 25^2 then -- nowhere left to go, just get away
-                        local enemysPos = meTbl.LastEnemyShootPos
-                        if not enemysPos then return end
-                        local away = myPos - enemysPos
-                        away.z = 0
-                        away:Normalize()
-                        goal = myPos + away * 100
-
-                    end
-                    meTbl.GotoPosSimple( me, meTbl, goal, 5 )
-
-                end
+                data.KeepMoving = keepBackingUp( data, function( meTbl ) return meTbl.LastEnemyShootPos end )
 
                 data.StartingEnemy = nil
                 data.StartingEnemyHealth = 0
@@ -3611,92 +3753,19 @@ function ENT:DoDefaultTasks()
 
                 local needsNewBackupPos = tooCloseToThem or not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
                 if goodEnemy and needsNewBackupPos then
-                    local areasToCheck = myNav:GetAdjacentAreas()
-                    local areasAlreadyAdded = { [myNav] = true }
-                    for _, area in ipairs( areasToCheck ) do
-                        areasAlreadyAdded[area] = true
+                    local picked = pickBackupGoal( self, myTbl, {
+                        data = data,
+                        myNav = myNav,
+                        backupFrom = backupFrom,
+                        threats = myTbl.GetNearbyThreats( self, myTbl, enemy, data.DistToQuit ),
+                        breakLOSPast = myTbl.HasBrains and distToEnemy or nil,
+                    } )
+                    if not picked then
+                        myTbl.TaskFail( self, "movement_backthehellup" )
+                        myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
+                        return
 
                     end
-                    coroutine_yield()
-                    data.KeepMoving( self, myTbl )
-                    local finalAreasToCheck = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        local areasNeighbors = area:GetAdjacentAreas()
-                        for _, neighbor in ipairs( areasNeighbors ) do
-                            if areasAlreadyAdded[neighbor] then continue end
-                            areasAlreadyAdded[neighbor] = true
-                            finalAreasToCheck[#finalAreasToCheck + 1] = neighbor
-
-                        end
-                    end
-                    local backedUpCounts = data.BackedUpAreaCounts
-                    local myViewOffset = myTbl.GetViewOffset( self )
-                    local stepHeight = self.loco:GetStepHeight()
-                    local threats = myTbl.GetNearbyThreats( self, myTbl, enemy, data.DistToQuit )
-                    local bestBackupPos
-                    local bestBackupArea
-                    local bestBackupDist
-                    for _, area in ipairs( finalAreasToCheck ) do
-                        coroutine_yield()
-                        data.KeepMoving( self, myTbl )
-                        if area == myNav then continue end
-
-                        local smallestSize = math.min( area:GetSizeX(), area:GetSizeY() )
-                        if smallestSize <= 25 and #area:GetAdjacentAreas() <= 1 then continue end -- tiny deadends
-
-                        local backupPos
-                        if data.UseNearestPoints then
-                            backupPos = area:GetClosestPointOnArea( myShoot )
-
-                        else
-                            backupPos = area:GetCenter()
-
-                        end
-                        local myShootWhenImThere = backupPos + myViewOffset
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then continue end
-
-                        local dirToThere = terminator_Extras.dirToPos( myShoot, myShootWhenImThere )
-                        local backupStart = myShoot + dirToThere * 10
-                        local distWeGetToEnemy = util.DistanceToLine( backupStart, myShootWhenImThere, backupFrom )
-                        distWeGetToEnemy = closestThreatAlong( threats, backupStart, myShootWhenImThere, distWeGetToEnemy )
-                        -- every step of height change halves it, these areas are 2 away so it's not an adjacent connection
-                        distWeGetToEnemy = distWeGetToEnemy / ( 1 + math.abs( backupPos.z - myPos.z ) / stepHeight )
-
-                        if myTbl.HasBrains and distWeGetToEnemy > distToEnemy and not terminator_Extras.PosCanSeeComplex( myShootWhenImThere, backupFrom, self ) then -- try and break LOS
-                            distWeGetToEnemy = distWeGetToEnemy * 2
-
-                        end
-
-                        local beenThereBeforeCount = backedUpCounts[area]
-                        if beenThereBeforeCount then
-                            distWeGetToEnemy = distWeGetToEnemy / beenThereBeforeCount
-
-                        end
-
-                        if not bestBackupDist or distWeGetToEnemy > bestBackupDist then
-                            bestBackupArea = area
-                            bestBackupDist = distWeGetToEnemy
-                            bestBackupPos = backupPos
-
-                        end
-                    end
-                    if not bestBackupPos then
-                        if not data.UseNearestPoints then
-                            data.UseNearestPoints = true
-                            return
-
-                        else
-                            myTbl.TaskFail( self, "movement_backthehellup" )
-                            myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
-                            return
-
-                        end
-                    end
-                    local oldCount = backedUpCounts[bestBackupArea] or 0
-                    backedUpCounts[bestBackupArea] = oldCount + 1
-                    data.UseNearestPoints = nil
-                    data.CurrentTaskGoalPos = bestBackupPos
-
                 end
 
                 if data.CurrentTaskGoalPos then
@@ -3751,22 +3820,7 @@ function ENT:DoDefaultTasks()
                 data.BackedUpAreaCounts = {}
                 myTbl.InvalidatePath( self, "we gotta back the hell up" )
 
-                -- same as movement_backthehellup's, but away from BackupFromPos
-                data.KeepMoving = function( me, meTbl )
-                    local myPos = entMeta.GetPos( me )
-                    local goal = data.CurrentTaskGoalPos
-                    if not goal or myPos:DistToSqr( goal ) < 25^2 then -- nowhere left to go, just get away
-                        local backupFrom = data.BackupFromPos
-                        if not backupFrom then return end
-                        local away = myPos - backupFrom
-                        away.z = 0
-                        away:Normalize()
-                        goal = myPos + away * 100
-
-                    end
-                    meTbl.GotoPosSimple( me, meTbl, goal, 5 )
-
-                end
+                data.KeepMoving = keepBackingUp( data, function() return data.BackupFromPos end )
 
             end,
             BehaveUpdateMotion = function( self, data )
@@ -3814,91 +3868,19 @@ function ENT:DoDefaultTasks()
 
                 local needsNewBackupPos = not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
                 if needsNewBackupPos then
-                    local areasToCheck = myNav:GetAdjacentAreas()
-                    local areasAlreadyAdded = { [myNav] = true }
-                    for _, area in ipairs( areasToCheck ) do
-                        areasAlreadyAdded[area] = true
+                    local picked = pickBackupGoal( self, myTbl, {
+                        data = data,
+                        myNav = myNav,
+                        backupFrom = backupFrom,
+                        threats = myTbl.GetNearbyThreats( self, myTbl, data.BackupFromEnt, data.DistToQuit ),
+                        breakLOSPast = 0,
+                    } )
+                    if not picked then
+                        myTbl.TaskFail( self, "movement_backthehellup_frompos" )
+                        myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
+                        return
 
                     end
-                    coroutine_yield()
-                    data.KeepMoving( self, myTbl )
-                    local finalAreasToCheck = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        local areasNeighbors = area:GetAdjacentAreas()
-                        for _, neighbor in ipairs( areasNeighbors ) do
-                            if areasAlreadyAdded[neighbor] then continue end
-                            areasAlreadyAdded[neighbor] = true
-                            finalAreasToCheck[#finalAreasToCheck + 1] = neighbor
-
-                        end
-                    end
-                    local backedUpCounts = data.BackedUpAreaCounts
-                    local myViewOffset = myTbl.GetViewOffset( self )
-                    local stepHeight = self.loco:GetStepHeight()
-                    local threats = myTbl.GetNearbyThreats( self, myTbl, data.BackupFromEnt, data.DistToQuit )
-                    local bestBackupPos
-                    local bestBackupArea
-                    local bestBackupDist
-                    for _, area in ipairs( finalAreasToCheck ) do
-                        coroutine_yield()
-                        data.KeepMoving( self, myTbl )
-                        if area == myNav then continue end
-
-                        local smallestSize = math.min( area:GetSizeX(), area:GetSizeY() )
-                        if smallestSize <= 25 and #area:GetAdjacentAreas() <= 1 then continue end -- tiny deadends
-
-                        local backupPos
-                        if data.UseNearestPoints then
-                            backupPos = area:GetClosestPointOnArea( myShoot )
-
-                        else
-                            backupPos = area:GetCenter()
-
-                        end
-                        local myShootWhenImThere = backupPos + myViewOffset
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then continue end
-
-                        local dirToThere = terminator_Extras.dirToPos( myShoot, myShootWhenImThere )
-                        local backupStart = myShoot + dirToThere * 10
-                        local distWeGet = util.DistanceToLine( backupStart, myShootWhenImThere, backupFrom )
-                        distWeGet = closestThreatAlong( threats, backupStart, myShootWhenImThere, distWeGet )
-                        distWeGet = distWeGet / ( 1 + math.abs( backupPos.z - myPos.z ) / stepHeight ) -- see movement_backthehellup
-
-                        if not terminator_Extras.PosCanSeeComplex( myShootWhenImThere, backupFrom, self ) then -- try and break LOS
-                            distWeGet = distWeGet * 2
-
-                        end
-
-                        local beenThereBeforeCount = backedUpCounts[area]
-                        if beenThereBeforeCount then
-                            distWeGet = distWeGet / beenThereBeforeCount
-
-                        end
-
-                        if not bestBackupDist or distWeGet > bestBackupDist then
-                            bestBackupArea = area
-                            bestBackupDist = distWeGet
-                            bestBackupPos = backupPos
-
-                        end
-                    end
-                    if not bestBackupPos then
-                        if not data.UseNearestPoints then
-                            data.UseNearestPoints = true
-                            return
-
-                        else
-                            myTbl.TaskFail( self, "movement_backthehellup_frompos" )
-                            myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
-                            return
-
-                        end
-                    end
-                    local oldCount = backedUpCounts[bestBackupArea] or 0
-                    backedUpCounts[bestBackupArea] = oldCount + 1
-                    data.UseNearestPoints = nil
-                    data.CurrentTaskGoalPos = bestBackupPos
-
                 end
 
                 if data.CurrentTaskGoalPos then

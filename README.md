@@ -1078,6 +1078,16 @@ Simple task that follows `self.Target`, if it's valid.
 ### "movement_backthehellup"
 An extremely useful task, makes the bot run away from it's current enemy.
 
+### Moving without A*
+backthehellup doesn't path, it picks an area two steps out, `GotoPosSimple`s there, then picks again.
+Your own tasks can do the same.
+```lua
+local area, pos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
+    return -area:GetCenter():DistToSqr( goalPos ), area:GetCenter() -- highest score wins, return nothing to skip
+end )
+```
+`ENT.GetSimpleGoalAreas( myNav )` gives you the areas themselves, if you want to choose differently.
+
 
 ## Implimenting DoCustomTasks
 

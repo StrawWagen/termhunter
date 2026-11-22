@@ -2322,34 +2322,13 @@ function ENT:DoCustomTasks( defaultTasks )
                 needsNewPathGoal = needsNewPathGoal or entMeta.GetPos( self ):Distance( data.CurrentTaskGoalPos ) < 35
 
                 if needsNewPathGoal then
-                    coroutine_yield()
-                    local areasToCheck = myNav:GetAdjacentAreas()
-                    areasToCheck[#areasToCheck + 1] = myNav
-                    local areasAlreadyAdded = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        areasAlreadyAdded[area] = true
-
-                    end
-                    coroutine_yield()
-                    local finalAreasToCheck = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        local areasNeighbors = area:GetAdjacentAreas()
-                        for _, neighbor in ipairs( areasNeighbors ) do
-                            if areasAlreadyAdded[neighbor] then continue end
-                            areasAlreadyAdded[neighbor] = true
-                            finalAreasToCheck[#finalAreasToCheck + 1] = neighbor
-
-                        end
-                    end
                     local myViewOffset = myTbl.GetViewOffset( self )
                     local myShoot = myTbl.GetShootPos( self )
-                    local bestChargePos
-                    local bestChargeDist = distToEnemy
-                    for _, area in ipairs( finalAreasToCheck ) do
+                    -- only spots closer to them than we are now
+                    local _, bestChargePos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
                         local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
-                        if roughConnectHeight > myTbl.JumpHeight then continue end
+                        if roughConnectHeight > myTbl.JumpHeight then return end
 
-                        coroutine_yield()
                         local posOnArea
                         if area:Contains( enemysPos ) then
                             posOnArea = area:GetClosestPointOnArea( enemysPos )
@@ -2359,17 +2338,15 @@ function ENT:DoCustomTasks( defaultTasks )
 
                         end
 
-                        local myShootWhenImThere = posOnArea + myViewOffset
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then continue end
-
                         local chargeDist = posOnArea:Distance( enemysPos )
+                        if chargeDist >= distToEnemy then return end
 
-                        if not bestChargeDist or chargeDist < bestChargeDist then
-                            bestChargeDist = chargeDist
-                            bestChargePos = posOnArea
+                        local myShootWhenImThere = posOnArea + myViewOffset
+                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then return end
 
-                        end
-                    end
+                        return -chargeDist, posOnArea
+
+                    end )
 
                     coroutine_yield()
 
@@ -2439,29 +2416,12 @@ function ENT:DoCustomTasks( defaultTasks )
                 if needsNewPathGoal then
                     coroutine_yield()
                     local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                    local areasToCheck = myNav:GetAdjacentAreas()
-                    local areasAlreadyAdded = { [myNav] = true }
-                    for _, area in ipairs( areasToCheck ) do
-                        areasAlreadyAdded[area] = true
-
-                    end
-                    coroutine_yield()
-                    local finalAreasToCheck = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        local areasNeighbors = area:GetAdjacentAreas()
-                        for _, neighbor in ipairs( areasNeighbors ) do
-                            if areasAlreadyAdded[neighbor] then continue end
-                            areasAlreadyAdded[neighbor] = true
-                            finalAreasToCheck[#finalAreasToCheck + 1] = neighbor
-
-                        end
-                    end
                     local myViewOffset = myTbl.GetViewOffset( self )
                     local myShoot = myTbl.GetShootPos( self )
                     local enemysShoot = myTbl.EntShootPos( self, enemy )
                     local bestStandPos
 
-                    for _, area in ipairs( finalAreasToCheck ) do
+                    for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
                         local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
                         if roughConnectHeight > myTbl.JumpHeight then continue end
 
@@ -2624,27 +2584,10 @@ function ENT:DoCustomTasks( defaultTasks )
 
                 if needsNewPathGoal then
                     coroutine_yield()
-                    local areasToCheck = myNav:GetAdjacentAreas()
-                    local areasAlreadyAdded = { [myNav] = true }
-                    for _, area in ipairs( areasToCheck ) do
-                        areasAlreadyAdded[area] = true
-
-                    end
-                    coroutine_yield()
-                    local finalAreasToCheck = {}
-                    for _, area in ipairs( areasToCheck ) do
-                        local areasNeighbors = area:GetAdjacentAreas()
-                        for _, neighbor in ipairs( areasNeighbors ) do
-                            if areasAlreadyAdded[neighbor] then continue end
-                            areasAlreadyAdded[neighbor] = true
-                            finalAreasToCheck[#finalAreasToCheck + 1] = neighbor
-
-                        end
-                    end
                     local myViewOffset = myTbl.GetViewOffset( self )
                     local goodStandPositions = {}
 
-                    for _, area in ipairs( finalAreasToCheck ) do
+                    for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
                         local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
                         if roughConnectHeight > myTbl.JumpHeight then continue end
 
