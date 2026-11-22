@@ -316,6 +316,36 @@ See [terminator_cl_extramodels.lua](lua/autorun/client/terminator_cl_extramodels
 2. Missing models and bones are usually missing content on the player's end, so they only warn loudly with `developer 1`.
 
 
+## Weapons in a bot's hands
+
+Bots hold real SWEPs, so most weapons just work.
+
+<details>
+<summary><b>Advanced</b> · <i>recolouring a weapon</i></summary>
+
+### Recolouring a weapon
+
+Swapping a SWEP's world model materials? Use sub materials, not a render override.
+
+```lua
+function SWEP:DrawWorldModel( flags )
+    self:SetSubMaterial( 0, "myweapon/glowing_sheet" )
+    self:DrawModel( flags )
+
+end
+```
+
+A held weapon can be drawn before its bot.  
+When it is, the bot gets drawn inside the weapon's `DrawModel`, and that clears `render.MaterialOverrideByIndex`.  
+So an override can look fine in a player's hands, and quietly do nothing in a bot's.  
+Sub materials belong to the weapon, so nothing clears them.
+
+`render.MaterialOverride` does survive, but it paints the bot too.  
+Calling `SetupBones` on the bot first doesn't stop it, it's drawn mid `DrawModel` anyway.
+
+</details>
+
+
 ## ENT.MyWorkshopContentIds
 
 **Use this instead of resource.AddWorkshop**
