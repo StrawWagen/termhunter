@@ -7,6 +7,8 @@ local pathMeta = FindMetaTable( "PathFollower" )
 local locoMeta  = FindMetaTable( "CLuaLocomotion" )
 
 local terminator_Extras = terminator_Extras
+local fastAreaIsValid = terminator_Extras.fastAreaIsValid
+local pathProfiler = terminator_Extras.term_Profilers.Path -- times each step of a path build while term_debug_pathsteps is on, see aicore_profilers.lua
 
 local cheatsVar = GetConVar( "sv_cheats" )
 local function isCheats()
@@ -550,7 +552,8 @@ end
 
 local MAX_HEAT_COST = 500 -- even the hottest area stays pathable, just really expensive
 
-function ENT:NavMeshPathCostGenerator( locoData, toArea, fromArea, ladder, connDist )
+-- areasFoundAt is when the search started, see fastAreaIsValid
+function ENT:NavMeshPathCostGenerator( locoData, toArea, fromArea, ladder, connDist, areasFoundAt )
     local toAreasId = GetID( toArea )
     local cost = connDist
     local laddering
@@ -601,8 +604,8 @@ function ENT:NavMeshPathCostGenerator( locoData, toArea, fromArea, ladder, connD
 
         end
         coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
-        if not IsValid( fromArea ) then return -1 end
-        if not IsValid( toArea ) then return -1 end
+        if not fastAreaIsValid( fromArea, areasFoundAt ) then return -1 end
+        if not fastAreaIsValid( toArea, areasFoundAt ) then return -1 end
 
     end
 
@@ -750,8 +753,8 @@ function ENT:NavMeshPathCostGenerator( locoData, toArea, fromArea, ladder, connD
     end
 
     coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
-    if not IsValid( fromArea ) then return -1 end
-    if not IsValid( toArea ) then return -1 end
+    if not fastAreaIsValid( fromArea, areasFoundAt ) then return -1 end
+    if not fastAreaIsValid( toArea, areasFoundAt ) then return -1 end
 
     return cost
 
@@ -825,7 +828,7 @@ function ENT:FloodMarkAsUnreachable( startArea )
     end
 end
 
-function ENT:SetupPathShell( endpos, isUnstuck )
+local function setupPathShell( self, myTbl, endpos, isUnstuck )
     if not endpos then ErrorNoHaltWithStack( "no endpos" ) return nil, "error1" end
     coroutine_yield()
 
@@ -847,6 +850,8 @@ function ENT:SetupPathShell( endpos, isUnstuck )
 
     coroutine_yield()
 
+    pathProfiler.Step( myTbl, "isOrphan" )
+
     -- if we are not going to an orphan ( can still be an orphan, this is just a sanity check! )
     -- prevents paths to really small collections of navareas that don't connect back to the bot. ( and the lagspikes that come from those! )
     local pathDestinationIsAnOrphan, encounteredABlockedArea = self:AreaIsOrphan( endArea.area )
@@ -856,7 +861,7 @@ function ENT:SetupPathShell( endpos, isUnstuck )
     -- not an orphan, proceed as normal!
     if pathDestinationIsAnOrphan ~= true then
         local before = SysTime()
-        local computed, wasGood = self:SetupPath( endpos, endArea.area )
+        local computed = self:SetupPath( endpos, endArea.area )
         local after = SysTime()
 
         local cost = ( after - before )
@@ -870,11 +875,7 @@ function ENT:SetupPathShell( endpos, isUnstuck )
             self.setupPath2NoNavs = nil
             self.nextNewPath = CurTime() + math.Clamp( cost * 4, 0.1, 1 )
 
-            if not wasGood then
-                self:FloodMarkAsUnreachable( endArea.area )
-
-            end
-
+            -- no flood when the path only got close. that's A* hitting its cap, not proof the goal is unreachable
             coroutine_yield()
 
             return nil, "blocked5 ( the good ending )"
@@ -913,6 +914,7 @@ function ENT:SetupPathShell( endpos, isUnstuck )
 
     --debugoverlay.Text( endArea.area:GetCenter(), "unREACHABLE" .. tostring( pathDestinationIsAnOrphan ), 8 )
 
+    pathProfiler.Step( myTbl, "floodingUnreachable" )
     self:FloodMarkAsUnreachable( endArea.area )
 
     -- we got stuck while in the middle of an unstuck!
@@ -927,9 +929,21 @@ function ENT:SetupPathShell( endpos, isUnstuck )
 
     end
 
+    pathProfiler.Step( myTbl, "OnPathFail" )
     self:RunTask( "OnPathFail", endpos, failString )
 
     return true, failString
+
+end
+
+function ENT:SetupPathShell( endpos, isUnstuck )
+    local myTbl = entMeta.GetTable( self )
+    pathProfiler.Open( self, myTbl, endpos )
+
+    local result1, result2 = setupPathShell( self, myTbl, endpos, isUnstuck )
+
+    pathProfiler.Close( self, myTbl, result2 )
+    return result1, result2
 
 end
 
@@ -975,7 +989,6 @@ local function AreaOrLadderGetCenter( areaOrLadder )
 end
 
 local tableAdd = terminator_Extras.tableAdd
-local table_IsEmpty = table.IsEmpty
 local inf = math.huge
 local ipairs = ipairs
 local isnumber = isnumber
@@ -1114,7 +1127,7 @@ local function AreaOrLadderGetAdjacentAreas( areaOrLadder, blockLadders )
     local adjacents = {}
     if not areaOrLadder then return adjacents end
     if areaOrLadder.GetTop then -- is ladder
-        if blockLadders then return end
+        if blockLadders then return adjacents end
         table_insert( adjacents, ladMeta.GetBottomArea( areaOrLadder ) )
         table_insert( adjacents, ladMeta.GetTopForwardArea( areaOrLadder ) )
         table_insert( adjacents, ladMeta.GetTopBehindArea( areaOrLadder ) )
@@ -1136,32 +1149,35 @@ local function AreaOrLadderGetAdjacentAreas( areaOrLadder, blockLadders )
 
 end
 
---[[------------------------------------
-    Name: findValidNavResult
-    Desc: Iterative function that finds the connected area with the best score.
-        This is essentially A* but for finding a goal somewhere, instead of finding a path to a goal.
-        Areas with the highest return from the score function are selected.
-        Areas that return a score of 0 or less from the score function are ignored.
-        Areas that return a score of inf immediately end the search.
-    Arg1: table | data | Data table for the search.
-    Arg2: any | start | Starting position or area.
-    Arg3: number | radius | Maximum search radius.
-    Arg4: function | scoreFunc | Function to evaluate the score of an area.
-    Arg5: (optional) number | noMoreOptionsMin | Minimum number of closed areas before stopping.
-    Ret1: Vector | Best area's center.
-    Ret2: CNavArea | Best area.
-    Ret3: bool | If this escaped the radius.
-    Ret4: table | Table of all areas explored.
---]]------------------------------------
-function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMin )
+-- required: data, start, radius, scoreFunc
+--   data is handed to scoreFunc as is
+--   start is a Vector or an area
+--   scoreFunc( data, fromArea, toArea ), the highest scoring area wins
+local findValidNavResultDefaults = {
+    noMoreOptionsMin = 8, -- closed areas needed before a lone open area ends the search
+    maxOperations = 600, -- areas popped before settling for the best so far
+    canUseLadders = false,
+    yieldPerAdjacent = false, -- yield per neighbour too, for bots with tiny coroutine budgets
+    startArea = false, -- when start is a Vector, begin here instead of the nearest area to it
+
+}
+
+-- A*, but hunting for the best spot nearby, instead of a path to a known one
+-- returns the best area's center, the area, true if it escaped the radius, and every closed area id
+function terminator_Extras.FindValidNavResult( params )
+    local data = params.data
+    local start = params.start
+    local radius = params.radius
+    local scoreFunc = params.scoreFunc
+    local defaults = findValidNavResultDefaults
+
+    local searchStartedAt = SysTime() -- before the start check, see fastAreaIsValid
     local pos = nil
-    local res = nil
     local cur = nil
     local blockRadiusEnd = data.blockRadiusEnd -- by default, this func tries to find a way to escape the radius, set this to true if you're finding a cover pos or something
     if isvector( start ) then -- parse it!
         pos = start
-        res = terminator_Extras.getNearestPosOnNav( pos )
-        cur = res.area
+        cur = params.startArea or terminator_Extras.getNearestPosOnNav( pos ).area
 
     elseif IsValid( start ) then
         pos = AreaOrLadderGetCenter( start )
@@ -1171,13 +1187,13 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
     -- start is invalid or off the navmesh
     if not IsValid( cur ) then return nil, NULL, nil, nil end
 
-    local myTbl = entMeta.GetTable( self )
-
     local curId = AreaOrLadderGetID( cur )
-    local blockLadders = not myTbl.CanUseLadders
+    local blockLadders = not ( params.canUseLadders or defaults.canUseLadders )
+    local noMoreOptionsMin = params.noMoreOptionsMin or defaults.noMoreOptionsMin
+    local maxOperations = params.maxOperations or defaults.maxOperations
 
-    noMoreOptionsMin = noMoreOptionsMin or 8
-
+    -- openedSequential is a min heap, so it sorts on minus the score
+    -- it compares costs1 + costs2, passing negScores as both just doubles it, same order
     local opened = { [curId] = true }
     local openedSequential = { curId }
     local openedPositions = { [curId] = 1 }
@@ -1186,9 +1202,9 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
     local closedPositions = {}
     local distances = { [curId] = AreaOrLadderGetCenter( cur ):Distance( pos ) }
     local scores = { [curId] = 1 }
+    local negScores = { [curId] = -1 }
     local opCount = 0
     local isLadder = {}
-    local fodder = myTbl.IsFodder
 
     if cur.GetTop then
         isLadder[curId] = true
@@ -1196,28 +1212,12 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
     end
 
     local yieldable = coroutine_running()
+    local yieldPerAdjacent = yieldable and ( params.yieldPerAdjacent or defaults.yieldPerAdjacent )
 
-    while not table_IsEmpty( opened ) do
-        local bestScore = 0
-        local bestArea = nil
-
-        for _, currOpenedId in ipairs( openedSequential ) do
-            local myScore = scores[currOpenedId]
-
-            if isnumber( myScore ) and myScore > bestScore then
-                bestScore = myScore
-                bestArea = currOpenedId
-
-            end
-        end
-        if not bestArea then -- fallback
-            local _
-            _, bestArea = table_Random( opened )
-
-        end
-
-        local areaId = bestArea
-        removeFrom( areaId, openedSequential, opened, openedPositions )
+    while openedSequential[1] do
+        -- every open area scores above 0, anything less gets closed instead
+        local areaId = takeLowestFrom( openedSequential, opened, openedPositions, negScores, negScores )
+        local bestScore = scores[areaId]
         addTo( areaId, closedSequential, closed, closedPositions )
 
         local area = getNavAreaOrLadderById( areaId )
@@ -1226,7 +1226,7 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
         if yieldable then
             coroutine_yield()
 
-            if not IsValid( area ) then
+            if not fastAreaIsValid( area, searchStartedAt ) then
                 -- area was removed while we were yielding, damn areapatcher
                 return nil, NULL, nil, nil
 
@@ -1236,7 +1236,7 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
         local myDist = distances[areaId]
         local noMoreOptions = #openedSequential == 1 and #closedSequential >= noMoreOptionsMin
 
-        if noMoreOptions or opCount >= 600 or bestScore == inf then
+        if noMoreOptions or opCount >= maxOperations or bestScore == inf then
             local _, bestClosedAreaId = table_Random( closed )
             local bestClosedScore = 0
 
@@ -1272,9 +1272,9 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
             local adjID = AreaOrLadderGetID( adjArea )
 
             if not closed[adjID] then
-                if yieldable and fodder then
+                if yieldPerAdjacent then
                     coroutine_yield()
-                    if not ( IsValid( area ) and IsValid( adjArea ) ) then
+                    if not ( fastAreaIsValid( area, searchStartedAt ) and fastAreaIsValid( adjArea, searchStartedAt ) ) then
                         continue
 
                     end
@@ -1299,7 +1299,18 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
 
                 distances[adjID] = distance
                 scores[adjID] = theScore
-                addTo( adjID, openedSequential, opened, openedPositions )
+                negScores[adjID] = -theScore
+
+                local at = openedPositions[adjID]
+                if at then
+                    -- rescored, the latest score wins even if it's lower. addToSorted only handles going up
+                    siftUp( openedSequential, openedPositions, at, negScores, negScores )
+                    siftDown( openedSequential, openedPositions, openedPositions[adjID], #openedSequential, negScores, negScores )
+
+                else
+                    addToSorted( adjID, openedSequential, opened, openedPositions, negScores, negScores )
+
+                end
 
                 if adjArea.GetTop then
                     isLadder[adjID] = true
@@ -1313,9 +1324,25 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
     end
 end
 
+local FindValidNavResult = terminator_Extras.FindValidNavResult
+
+-- FindValidNavResult, with this bot's ladder and yield settings
+function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMin )
+    local myTbl = entMeta.GetTable( self )
+    return FindValidNavResult( {
+        data = data,
+        start = start,
+        radius = radius,
+        scoreFunc = scoreFunc,
+        noMoreOptionsMin = noMoreOptionsMin,
+        canUseLadders = myTbl.CanUseLadders,
+        yieldPerAdjacent = myTbl.IsFodder,
+
+    } )
+end
 
 -- try to replicate default path:Compute behaviour
-local function adjacentAreasSkippingLadders( area, canUseLadders )
+local function buildAdjacentDatas( area, canUseLadders )
     local areaDatas = navMeta.GetAdjacentAreaDistances( area )
 
     if not canUseLadders then return areaDatas end
@@ -1365,8 +1392,37 @@ local function adjacentAreasSkippingLadders( area, canUseLadders )
     return areaDatas
 end
 
+-- the engine's neighbour lists cost hundreds of us each on big navmeshes, but only change when the navmesh does
+-- one cache per ladder setting, keyed by area id
+-- wiped whole when connections change, and every minute so areas bots stopped visiting don't pile up
+local tableCopySimple = terminator_Extras.tableCopySimple
+local NavConnectionsChangedSince = terminator_Extras.NavConnectionsChangedSince
+local adjacentCacheLifetime = 60
+local adjacentCaches
+local adjacentCachesMadeAt = -math.huge
+
+local function adjacentAreasSkippingLadders( area, canUseLadders )
+    local now = SysTime()
+    if now - adjacentCachesMadeAt > adjacentCacheLifetime or NavConnectionsChangedSince( adjacentCachesMadeAt ) then
+        adjacentCaches = { [true] = {}, [false] = {} }
+        adjacentCachesMadeAt = now
+
+    end
+
+    canUseLadders = canUseLadders and true or false
+    local cache = adjacentCaches[canUseLadders]
+    local id = GetID( area )
+    local datas = cache[id]
+    if not datas then
+        datas = buildAdjacentDatas( area, canUseLadders )
+        cache[id] = datas
+
+    end
+    return tableCopySimple( datas ) -- every bot shares the cached list, never hand it out. the entries inside are shared too, read only
+end
+
 -- return "path" of navareas that get us where we're going
-local function reconstruct_path( cameFromId, cameFromArea, goalArea )
+local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStartedAt )
     local total_path_reverse = { goalArea }
     local noCircles = {}
 
@@ -1392,7 +1448,7 @@ local function reconstruct_path( cameFromId, cameFromArea, goalArea )
             --debugoverlay.Line( last, fromArea:GetCenter(), 5, color_white, true )
 
         end
-        if not IsValid( fromArea ) then -- outdated
+        if not fastAreaIsValid( fromArea, searchStartedAt ) then -- outdated
             return false
 
         end
@@ -1445,7 +1501,7 @@ end
 -- we got. areas the cost generator refused get closed with no costsToEnd entry, and those
 -- are skipped, we never confirmed a way into them
 -- areas edited mid search go NULL and get skipped too
-local function getClosestToGoal( seqSearchTbl, costsToEnd, areasById )
+local function getClosestToGoal( seqSearchTbl, costsToEnd, areasById, searchStartedAt )
     local smallestCost = inf
     local bestId
     for i, id in ipairs( seqSearchTbl ) do
@@ -1454,7 +1510,7 @@ local function getClosestToGoal( seqSearchTbl, costsToEnd, areasById )
 
         end
         local cost = costsToEnd[id]
-        if cost and cost < smallestCost and IsValid( areasById[id] ) then
+        if cost and cost < smallestCost and fastAreaIsValid( areasById[id], searchStartedAt ) then
             smallestCost = cost
             bestId = id
 
@@ -1514,6 +1570,7 @@ end
 -- returns... | area, final goal | table, area corridor | bool, if we got there | string, debug status
 
 function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshPathCostGenerator, locoData )
+    local searchStartedAt = SysTime() -- before the start/goal check, see fastAreaIsValid
     if not IsValid( startArea ) or not IsValid( goalArea ) then return nil, nil, false, "fail1" end -- FAIL
     if startArea == goalArea then return goalArea, { startArea, goalArea }, true, "succeed3" end -- already there
 
@@ -1543,6 +1600,8 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
 
     locoData = locoData or buildLocoData( me, myTbl )
 
+    local searchStats = pathProfiler.NewSearch( myTbl ) -- nil unless term_debug_pathsteps is recording us
+
     while #openedSequential > 0 do
         if myTbl.term_cancelPathGen then return goalArea, nil, false, "fail2.5" end -- another part of us says CANCEL THIS!
 
@@ -1556,6 +1615,10 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         end
 
         local bestId = takeLowestFrom( openedSequential, opened, openedPositions, costsSoFar, costsToEnd )
+        if searchStats then
+            searchStats.expansions = searchStats.expansions + 1
+
+        end
 
         local costSoFar = costsSoFar[bestId]
         local ourCameFromId = cameFromId[bestId]
@@ -1564,7 +1627,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
 
         local bestArea = areasById[bestId]
-        if not IsValid( bestArea ) then -- we are in a coroutine, this can happen
+        if not fastAreaIsValid( bestArea, searchStartedAt ) then -- we are in a coroutine, this can happen
             continue
 
         end
@@ -1574,10 +1637,10 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         if maxPathingIterations and currExtent > maxPathingIterations then -- all out :( guess the goal is whatever got closest
             coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
 
-            local bestCompromiseId = getClosestToGoal( closedSequential, costsToEnd, areasById )
+            local bestCompromiseId = getClosestToGoal( closedSequential, costsToEnd, areasById, searchStartedAt )
             local bestCompromiseArea = areasById[bestCompromiseId]
-            if IsValid( bestCompromiseArea ) then -- getClosestToGoal yields, so it can go NULL after being picked
-                local areaCorridor = reconstruct_path( cameFromId, cameFromArea, bestCompromiseArea )
+            if fastAreaIsValid( bestCompromiseArea, searchStartedAt ) then -- getClosestToGoal yields, so it can go NULL after being picked
+                local areaCorridor = reconstruct_path( cameFromId, cameFromArea, bestCompromiseArea, searchStartedAt )
                 if not areaCorridor then
                     return bestCompromiseArea, nil, false, "fail4"
 
@@ -1591,7 +1654,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         elseif bestArea == goalArea then -- got there!
             coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
 
-            return goalArea, reconstruct_path( cameFromId, cameFromArea, goalArea ), true, "succeed1"
+            return goalArea, reconstruct_path( cameFromId, cameFromArea, goalArea, searchStartedAt ), true, "succeed1"
 
         end
 
@@ -1603,18 +1666,25 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
             coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
 
             local neighbor = neighborDat.area
-            if not IsValid( neighbor ) then continue end -- areapatcher!!!
-            if not IsValid( bestArea ) then break end
+            if not fastAreaIsValid( neighbor, searchStartedAt ) then continue end -- areapatcher!!!
+            if not fastAreaIsValid( bestArea, searchStartedAt ) then break end
 
             local neighborsId = GetID( neighbor )
-            -- NavMeshPathCostGenerator
-            local neighborsCost = NavMeshPathCostGenerator( me, locoData, neighbor, bestArea, neighborDat.ladder, neighborDat.dist )
+            local neighborsCost = NavMeshPathCostGenerator( me, locoData, neighbor, bestArea, neighborDat.ladder, neighborDat.dist, searchStartedAt )
 
             local neighborsCostSoFar = costSoFar + neighborsCost
 
             local wasTackled = opened[neighborsId] or closed[neighborsId]
 
             local cannotTraverse = neighborsCost <= -1
+
+            if searchStats then
+                searchStats.edges = searchStats.edges + 1
+                if cannotTraverse then
+                    searchStats.rejected = searchStats.rejected + 1
+
+                end
+            end
 
             if cannotTraverse and wasTackled then -- cant go this way, but there's already a way there
                 continue
@@ -1714,11 +1784,15 @@ local function AstarCompute( path, me, myTbl, goal, goalArea )
     local startArea = myTbl.GetCurrentNavArea( me )
     --debugoverlay.Line( startArea:GetCenter(), goal, 5, Color( 0, 255, 0 ), true )
 
+    pathProfiler.Step( myTbl, "a-Staring" )
+
     local start = SysTime()
-    local newGoalArea, areaCorridor, wasGood, _debugMsg = Astar( me, myTbl, startArea, goal, goalArea )
+    local newGoalArea, areaCorridor, wasGood, debugMsg = Astar( me, myTbl, startArea, goal, goalArea )
     local timeTaken = SysTime() - start
 
-    --print( _debugMsg )
+    pathProfiler.Note( myTbl, "astarStatus", debugMsg )
+    pathProfiler.Note( myTbl, "corridorLength", areaCorridor and #areaCorridor )
+    pathProfiler.Step( myTbl, ":Computing" )
 
     if not areaCorridor then
         path:Invalidate() -- a* failed to find a good path, or even a compromise path, HARD failure
@@ -1728,7 +1802,7 @@ local function AstarCompute( path, me, myTbl, goal, goalArea )
 
     coroutine_yield()
 
-    if not IsValid( startArea ) or not IsValid( newGoalArea ) then -- outdated!
+    if not fastAreaIsValid( startArea, start ) or not fastAreaIsValid( newGoalArea, start ) then -- outdated!
         path:Invalidate() -- outdated, happens when the navmesh is being edited
         return nil, false, "invalidEnds"
 
@@ -1741,7 +1815,7 @@ local function AstarCompute( path, me, myTbl, goal, goalArea )
     local corridorIds = {}
     for _, area in ipairs( areaCorridor ) do
         --debugoverlay.Cross( area:GetCenter(), 10, 5, color_white, true )
-        if not IsValid( area ) then continue end
+        if not fastAreaIsValid( area, start ) then continue end
         corridorIds[#corridorIds + 1] = area
 
     end
@@ -1785,7 +1859,8 @@ local function AstarCompute( path, me, myTbl, goal, goalArea )
 
     end
 
-    if timeTaken > 2 or #areaCorridor > 500 then
+    if timeTaken > 1 or #areaCorridor > 250 then
+        pathProfiler.Step( myTbl, "sharingCorridor" )
         coroutine_yield()
         addToCorridor( areaCorridor ) -- let future bots confidently traverse this valid path corridor
 
@@ -1812,6 +1887,8 @@ function ENT:SetupPath( pos, endArea )
     coroutine_yield()
 
     local myTbl = entMeta.GetTable( self )
+
+    pathProfiler.Step( myTbl, "settingUp" )
 
     -- save path start info for the HunterIsStuck
     myTbl.m_LastPathStartTime = CurTime()
@@ -1887,6 +1964,7 @@ function ENT:SetupPath( pos, endArea )
             myTbl.overrideVeryStuck = true -- alert the reallystuck_handler
 
         elseif old >= 5 then -- start checkin if we're at the bottom of an elevator shaft
+            pathProfiler.Step( myTbl, "amIOrphaned" )
             local currNav = myTbl.GetCurrentNavArea( self, myTbl )
             if not IsValid( currNav ) or self:AreaIsOrphan( currNav, true ) then
                 myTbl.overrideVeryStuck = true -- alert the reallystuck_handler early!
@@ -1904,6 +1982,7 @@ function ENT:SetupPath( pos, endArea )
 
     myTbl.term_ConsecutivePathFailures = 0
 
+    pathProfiler.Step( myTbl, "OnFinishBuildingPath" )
     ProtectedCall( function()
         myTbl.RunTask( self, "OnFinishBuildingPath", path, pos, wasGood )
 

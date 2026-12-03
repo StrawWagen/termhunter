@@ -340,62 +340,199 @@ function ENT:StuckCheck( myTbl )
     end
 end
 
-local function TryStuck( self, endPos, t, tr, fodder, yieldable )
-    -- check if we can fit
-    t.start = endPos
-    t.endpos = endPos
+-- Unstuck search
+-- tries spots around the bot, nearest first, until one fits and isn't behind a wall
 
-    util.TraceHull( t )
+local stuckRadius = 12 -- how far out to look, in steps. OnStuck picks the step size
+local stuckTraceBudget = 6 -- traces between yields
+local fodderTraceBudget = 1 -- fodder come in hordes, so spread them thinner
+local unyieldedCandidateCap = 100 -- outside a coroutine we can't yield, so give up early instead of hitching
+local trustSolidStartSteps = 2 -- a ray starting inside something can't see walls past it, only trust it this close
+local wideBotWidth = 64 -- wider than this gets side rays too, so it can't slip through bars
+local stuckDriftAbortSqr = 16 ^ 2 -- moved this far during a yield? the search is stale
 
-    if not tr.Hit then
-        if yieldable then coroutine_yield() end
+-- every spot within stuckRadius, nearest first
+local stuckOffsets = {}
 
-        -- simple check to see if we're going through something to get there
-        local centerOffset = entMeta.OBBCenter( self )
-        local traceStruct = {
-            start = entMeta.GetPos( self ) + centerOffset,
-            endpos = endPos + centerOffset,
-            mask = MASK_NPCSOLID,
-            filter = TrFilterNoSelf( self ),
-            mins = t.mins * 0.5,
-            maxs = t.maxs * 0.5,
+do
+    local math_abs = math.abs
+    local function dirKey( v ) return math.Round( v * 2 ) + 2 end
 
-        }
+    for x = -stuckRadius, stuckRadius do
+        for y = -stuckRadius, stuckRadius do
+            for z = -stuckRadius, stuckRadius do
+                local len = math.sqrt( x * x + y * y + z * z )
+                if len <= stuckRadius then
+                    -- rough direction, a wall found along it blocks everything further out
+                    local dir = -1
+                    if len > 0 then
+                        dir = dirKey( x / len ) * 25 + dirKey( y / len ) * 5 + dirKey( z / len )
 
-        if yieldable and fodder then coroutine_yield() end
+                    end
+                    stuckOffsets[#stuckOffsets + 1] = { x = x, y = y, z = z, len = len, dir = dir }
 
-        local traceRes = util.TraceHull( traceStruct )
-
-        -- allow setpos if we're inside whats blocking us, or the path is clear
-        local clearPath = traceRes.StartSolid or not traceRes.Hit
-
-        if yieldable and fodder then coroutine_yield() end
-
-        if clearPath then
-
-            self:SetPosNoTeleport( endPos )
-            if yieldable and fodder then coroutine_yield() end
-
-            self.loco:ClearStuck()
-
-            self:OnUnStuck()
-
-            return true
-
-        elseif traceRes.Hit and not traceRes.StartSolid then
-            return false, true
-
+                end
+            end
         end
     end
 
+    -- on ties prefer staying level, then going up
+    table.sort( stuckOffsets, function( a, b )
+        if a.len ~= b.len then return a.len < b.len end
+        local aZ, bZ = math_abs( a.z ), math_abs( b.z )
+        if aZ ~= bZ then return aZ < bZ end
+        return a.z > b.z
+
+    end )
+end
+
+local debugStuckCvar = CreateConVar( "term_debug_onstuck", 0, FCVAR_NONE, "Print and draw terminator unstuck searches? Drawing needs developer 1", 0, 1 )
+local debugStuck = debugStuckCvar:GetBool()
+cvars.AddChangeCallback( "term_debug_onstuck", function( _, _, new )
+    debugStuck = tobool( new )
+
+end, "TerminatorDebugOnStuck" )
+
+local debugDrawTime = 10
+local debugStartColor = Color( 255, 255, 255, 10 )
+local debugLandedColor = Color( 0, 255, 0, 40 )
+local debugPathColor = Color( 0, 255, 0 )
+local debugNoFitColor = Color( 255, 150, 0 )
+local debugRayHitColor = Color( 255, 0, 0 )
+local debugStartSolidColor = Color( 200, 0, 255 )
+
+local function DebugCount( search, key )
+    search.dbg[key] = search.dbg[key] + 1
+
+end
+
+local function DebugResult( search, outcome )
+    local dbg = search.dbg
+    local msg = string.format(
+        "debugonstuck: %s %s after %.2fs, %i traces. Skipped %i behind walls, %i didn't fit, %i rays hit, %i rays started solid",
+        tostring( search.self ), outcome, CurTime() - dbg.startTime, dbg.traces, dbg.pruned, dbg.noFit, dbg.rayHit, dbg.startSolid
+    )
+    permaPrint( msg )
+    debugoverlay.Text( search.pos, outcome, debugDrawTime, false )
+
+end
+
+local function SpendTrace( search )
+    if search.dbg then DebugCount( search, "traces" ) end
+
+    search.used = search.used + 1
+    if search.used < search.budget then return end
+
+    search.used = 0
+    if not search.yieldable then return end
+
+    coroutine_yield()
+    if entMeta.GetPos( search.self ):DistToSqr( search.pos ) > stuckDriftAbortSqr then
+        search.aborted = true
+
+    end
+end
+
+local function RayBlocked( search, offset, startOff )
+    local rt = search.rayTrace
+    local start, endpos = rt.start, rt.endpos
+    local pos, candidate = search.pos, search.candidate
+    start.x = pos.x + startOff.x
+    start.y = pos.y + startOff.y
+    start.z = pos.z + startOff.z
+    endpos.x = candidate.x + startOff.x
+    endpos.y = candidate.y + startOff.y
+    endpos.z = candidate.z + startOff.z
+
+    util.TraceLine( rt )
+    SpendTrace( search )
+
+    local res = search.rayRes
+    if res.StartSolid then
+        local blocked = not ( search.trustSolidStarts or offset.len <= trustSolidStartSteps )
+        if blocked and search.dbg then
+            DebugCount( search, "startSolid" )
+            debugoverlay.Line( start, endpos, debugDrawTime, debugStartSolidColor, true )
+
+        end
+        return blocked
+
+    end
+    if res.Hit then
+        if search.dbg then
+            DebugCount( search, "rayHit" )
+            debugoverlay.Line( start, res.HitPos, debugDrawTime, debugRayHitColor, true )
+
+        end
+        local hitDist = res.Fraction * offset.len
+        local blockedDist = search.blockedDist
+        if hitDist < ( blockedDist[offset.dir] or math.huge ) then
+            blockedDist[offset.dir] = hitDist
+
+        end
+        return true
+
+    end
     return false
 
 end
 
-local function setAsToWorld( vec, pos, x, y, z )
-    vec.x = pos.x + x
-    vec.y = pos.y + y
-    vec.z = pos.z + z
+local function TryStuck( search, offset )
+    if offset.len >= ( search.blockedDist[offset.dir] or math.huge ) then
+        if search.dbg then DebugCount( search, "pruned" ) end
+        return false
+
+    end
+
+    local pos, candidate = search.pos, search.candidate
+    candidate.x = pos.x + offset.x * search.stepXY
+    candidate.y = pos.y + offset.y * search.stepXY
+    candidate.z = pos.z + offset.z * search.stepZ
+
+    -- do we fit there
+    local hullTrace = search.hullTrace
+    hullTrace.start = candidate
+    hullTrace.endpos = candidate
+    util.TraceHull( hullTrace )
+    SpendTrace( search )
+    if search.tr.Hit and search.dbg then
+        DebugCount( search, "noFit" )
+        debugoverlay.Cross( candidate, 2, debugDrawTime, debugNoFitColor, true )
+
+    end
+    if search.tr.Hit or search.aborted then return false end
+
+    -- is anything in the way of getting there
+    for _, startOff in ipairs( search.rayOffsets ) do
+        if RayBlocked( search, offset, startOff ) or search.aborted then return false end
+
+    end
+
+    if search.sideDist and ( offset.x ~= 0 or offset.y ~= 0 ) then
+        local side = search.side
+        local scale = search.sideDist / math.sqrt( offset.x * offset.x + offset.y * offset.y )
+        side.x = -offset.y * scale
+        side.y = offset.x * scale
+        if RayBlocked( search, offset, side ) or search.aborted then return false end
+
+        side.x = -side.x
+        side.y = -side.y
+        if RayBlocked( search, offset, side ) or search.aborted then return false end
+
+    end
+
+    if search.dbg then
+        debugoverlay.Box( candidate, search.hullTrace.mins, search.hullTrace.maxs, debugDrawTime, debugLandedColor )
+        debugoverlay.Line( pos, candidate, debugDrawTime, debugPathColor, true )
+
+    end
+
+    local bot = search.self
+    bot:SetPosNoTeleport( candidate )
+    bot.loco:ClearStuck()
+    bot:OnUnStuck()
+
+    return true
 
 end
 
@@ -411,112 +548,117 @@ function ENT:OnStuck()
 
     myTbl.RunTask( self, "OnStuck" )
 
-    if IsValid( myTbl.terminatorStucker ) then return end
+    if IsValid( myTbl.terminatorStucker ) then
+        if debugStuck then permaPrint( "debugonstuck: " .. tostring( self ) .. " not searching, has terminatorStucker " .. tostring( myTbl.terminatorStucker ) ) end
+        return
+
+    end
 
     local pos = entMeta.GetPos( self )
     local b1, b2 = myTbl.GetSafeCollisionBounds( self )
+    local w = b2.x - b1.x
+    local h = b2.z - b1.z
 
+    local outOfWorld = not util_IsInWorld( pos )
+    local stepXY = math.Clamp( w * 0.2, 8, 32 )
+    local stepZ = math.Clamp( h * 0.2, 8, 32 )
+    if outOfWorld then
+        stepXY = stepXY * 2
+        stepZ = stepZ * 2
+
+    end
+
+    local midHeight = ( b1.z + b2.z ) * 0.5
+    local feetHeight = math.min( b1.z + self.loco:GetStepHeight(), midHeight )
+    local headHeight = math.max( b2.z - 4, midHeight )
+
+    -- a little breathing room around wherever we land
     b1.x = b1.x - 4
     b1.y = b1.y - 4
     b2.x = b2.x + 4
     b2.y = b2.y + 4
 
     local tr = {}
-    local t = {
-        mask = self:GetSolidMask(),
-        collisongroup = entMeta.GetCollisionGroup( self ),
-        output = tr,
-        filter = TrFilterNoSelf( self ),
-        mins = b1,
-        maxs = b2,
+    local rayRes = {}
+    local filter = TrFilterNoSelf( self )
+    local yieldable = coroutine_running() ~= nil
+
+    local center = entMeta.WorldSpaceCenter( self )
+    local centerRes = util.TraceLine( { start = center, endpos = center, mask = MASK_NPCSOLID, filter = filter } )
+    local insideEnt = centerRes.StartSolid and IsValid( centerRes.Entity ) and centerRes.Entity or nil
+
+    local sSearch = {
+        self = self,
+        pos = pos,
+        candidate = Vector( pos.x, pos.y, pos.z ),
+        stepXY = stepXY,
+        stepZ = stepZ,
+
+        hullTrace = {
+            mask = self:GetSolidMask(),
+            collisiongroup = entMeta.GetCollisionGroup( self ),
+            output = tr,
+            filter = filter,
+            mins = b1,
+            maxs = b2,
+
+        },
+        tr = tr,
+        rayTrace = {
+            start = Vector(),
+            endpos = Vector(),
+            mask = MASK_NPCSOLID,
+            filter = filter,
+            output = rayRes,
+
+        },
+        rayRes = rayRes,
+        rayOffsets = {
+            Vector( 0, 0, feetHeight ),
+            Vector( 0, 0, midHeight ),
+            Vector( 0, 0, headHeight ),
+
+        },
+        sideDist = w > wideBotWidth and ( w * 0.5 - 4 ) or nil,
+        side = Vector( 0, 0, midHeight ),
+
+        -- buried in the world, a prop or another bot, so the rays start solid. let them go through stuff to get out
+        trustSolidStarts = outOfWorld or insideEnt ~= nil,
+        blockedDist = {},
+
+        yieldable = yieldable,
+        budget = myTbl.IsFodder and fodderTraceBudget or stuckTraceBudget,
+        used = 0,
+        aborted = false,
 
     }
 
-    local w = b2.x-b1.x
-    if not util_IsInWorld( pos ) then
-        w = w * 2
+    if debugStuck then
+        sSearch.dbg = { startTime = CurTime(), traces = 0, pruned = 0, noFit = 0, rayHit = 0, startSolid = 0 }
+        permaPrint( string.format(
+            "debugonstuck: %s searching. Size %.0f wide %.0f tall, steps %.1f/%.1f, outOfWorld %s, inside %s, yieldable %s, %i traces per yield",
+            tostring( self ), w, h, stepXY, stepZ, tostring( outOfWorld ), tostring( insideEnt or "nothing" ), tostring( yieldable ), sSearch.budget
+        ) )
+        debugoverlay.Box( pos, b1, b2, debugDrawTime, debugStartColor )
 
     end
 
-    local yieldable = coroutine_running()
-    local fodder = myTbl.IsFodder
-    local vec = Vector( pos.x, pos.y, pos.z )
-    local blockedOctants = {}
+    local candidateCap = yieldable and #stuckOffsets or unyieldedCandidateCap
+    for i = 1, candidateCap do
+        if TryStuck( sSearch, stuckOffsets[i] ) then
+            if sSearch.dbg then DebugResult( sSearch, "moved on spot " .. i ) end
+            return
 
-    for z = 0, w * 1.2, w * 0.2 do
-        if yieldable then coroutine_yield() end
-        for x = 0, w * 1.2, w * 0.2 do
-            if yieldable then coroutine_yield() end
-            for y = 0, w * 1.2, w * 0.2 do
-                if yieldable then coroutine_yield() end
-                if not blockedOctants[1] then
-                    setAsToWorld( vec, pos, x, y, z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[1] = true end
-                end
+        end
+        if sSearch.aborted then
+            if sSearch.dbg then DebugResult( sSearch, "aborted, bot drifted, on spot " .. i ) end
+            return
 
-                if yieldable and fodder then coroutine_yield() end
-                if not blockedOctants[2] then
-                    setAsToWorld( vec, pos, -x, y, z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[2] = true end
-                end
-
-                if yieldable then coroutine_yield() end
-                if not blockedOctants[3] then
-                    setAsToWorld( vec, pos, x, -y, z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[3] = true end
-                end
-
-                if yieldable and fodder then coroutine_yield() end
-                if not blockedOctants[4] then
-                    setAsToWorld( vec, pos, -x, -y, z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[4] = true end
-                end
-
-                if yieldable then coroutine_yield() end
-                if not blockedOctants[5] then
-                    setAsToWorld( vec, pos, x, y, -z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[5] = true end
-                end
-
-                if yieldable and fodder then coroutine_yield() end
-                if not blockedOctants[6] then
-                    setAsToWorld( vec, pos, -x, y, -z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[6] = true end
-                end
-
-                if yieldable then coroutine_yield() end
-                if not blockedOctants[7] then
-                    setAsToWorld( vec, pos, x, -y, -z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[7] = true end
-                end
-
-                if yieldable and fodder then coroutine_yield() end
-                if not blockedOctants[8] then
-                    setAsToWorld( vec, pos, -x, -y, -z )
-                    local success, pathBlocked = TryStuck( self, vec, t, tr, fodder, yieldable )
-                    if success then return end
-                    if pathBlocked then blockedOctants[8] = true end
-                end
-
-            end
         end
     end
 
     myTbl.overrideVeryStuck = true -- everything failed, let the reallystuck_handler take over
+    if sSearch.dbg then DebugResult( sSearch, "gave up on all " .. candidateCap .. " spots" ) end
 
 end
 
@@ -2663,6 +2805,7 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
     myTbl = myTbl or self:GetTable()
 
     if myTbl.m_JumpingToPos then return end
+    local isFodder = myTbl.IsFodder
 
     local myPos = entMeta.GetPos( self )
     local dir = terminator_Extras.dirToPos( myPos, pos )
@@ -2732,7 +2875,7 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
                 doJumpTowards = "towards1"
 
             end
-        elseif leaps and not doJumpTowards and not myTbl.GetIsFlatGroundToEnemy( self, myTbl, enemy ) and myTbl.CanJumpToPos( self, myTbl, pos ) then
+        elseif leaps and not doJumpTowards and not myTbl.GetIsFlatGroundToEnemy( self, myTbl ) and myTbl.CanJumpToPos( self, myTbl, pos ) then
             doJumpTowards = "towards2"
             zToPos = zToPos + myTbl.JumpHeight
 
@@ -2762,9 +2905,9 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
         local readyToJump = not myTbl.nextPathJump or myTbl.nextPathJump < CurTime()
         --print( jumpstate, jumpingHeight )
         local adaptBlock = noAdapt
-        if myTbl.IsFodder then
+        if isFodder then
             local hasCached = myTbl.nextBringUsTowardsCache and myTbl.nextBringUsTowardsCache > CurTime()
-            adaptBlock = not hasCached or ( myTbl.IsFodder and math.random( 1, 100 ) > 90 )
+            adaptBlock = not hasCached or ( isFodder and math.random( 1, 100 ) > 90 )
 
         end
         local jump = readyToJump and ( jumpstate == 1 or goalBasedJump or doJumpTowards )
@@ -2833,15 +2976,9 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
                 coroutine_yield()
 
             end
-            local swimmingExitPos
-            local swimmingExitPosHigher
-            local swimmingExitPosHigherForward
-            if swimming then
-                swimmingExitPos = Vector( myPos.x, myPos.y, pos.z ) + dir * 10
-                swimmingExitPosHigher = swimmingExitPos + vector_up * 50
-                swimmingExitPosHigherForward = swimmingExitPosHigher + dir * 100
-
-            end
+            local swimmingExitPos = Vector( myPos.x, myPos.y, pos.z ) + dir * 10
+            local swimmingExitPosHigher = swimmingExitPos + vector_up * 50
+            local swimmingExitPosHigherForward = swimmingExitPosHigher + dir * 100
             local toChoose = {
                 pos,
                 swimmingExitPosHigherForward,

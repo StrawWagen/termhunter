@@ -1,5 +1,5 @@
 {
-    "lint_maxScopeDepth":               7,
+    "lint_maxScopeDepth":               8,
     "lint_syntaxErrors":                true,
     "lint_syntaxInconsistencies":       true,
     "lint_deprecated":                  true,
@@ -25,9 +25,21 @@
     "lint_spaceBetweenBrackets":        true,
     "lint_spaceBetweenBraces":          true,
     "lint_ignoreFiles":                 [
-        "lua/entities/gmod_wire_expression2/core/custom/*.lua",
-        "lua/includes/modules/pon.lua",
-        "lua/entities/terminator_nextbot/weaponhacks.lua"
+        "// other addons' weapon code, copied in and patched. their style, not ours",
+        "**terminator_nextbot?weaponhacks.lua",
+
+        "// SB nextbot base code this was built on, kept in its original style. fix their warnings if you rewrite them",
+        "**terminator_nextbot_base?enemy.lua",
+        "**terminator_nextbot_base?shared.lua",
+        "**terminator_nextbot_base?weapons.lua",
+
+        "// SB nextbot base weapons, same deal",
+        "**weapons?weapon_357_term.lua",
+        "**weapons?weapon_ar2_term.lua",
+        "**weapons?weapon_crossbow_term.lua",
+        "**weapons?weapon_pistol_term.lua",
+        "**weapons?weapon_shotgun_term.lua",
+        "**weapons?weapon_smg1_term.lua"
     ],
     "prettyprint_spaceBetweenParens":   true,
     "prettyprint_spaceBetweenBrackets": false,

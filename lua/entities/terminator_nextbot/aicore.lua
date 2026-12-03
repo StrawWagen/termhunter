@@ -242,184 +242,20 @@ function ENT:BehaveUpdate( interval )
 end
 
 
--- debuggers for finding yields that need TLC
--- every tracker feeds this one table, keyed by yield site
--- [key] = { total, worst, count, pathTotal, pathCount, mem, stack }
-local yieldStats
-local trackerOn = {} -- convar name -> bool, several can watch at once
-local profiling = false -- any tracker, so the hot loop needs one check
-local profilingMem = false -- the only tracker allowed to touch the collector
-local yieldStatFor -- assigned below, called from ENT:Think
+-- debug trackers live in aicore_profilers.lua, Think feeds them every resume
+local profilers = terminator_Extras.term_Profilers
+local profiling = profilers.profiling -- local copies for the hot loop, aicore_profilers owns the real ones
+local profilingMem = profilers.profilingMem
+local resumeStartedAt = 0 -- when the resume running right now began, so a path step can charge itself mid resume
 
-do
-    local function refreshProfilingFlags()
-        profiling = false
-        for _, on in pairs( trackerOn ) do
-            if on then
-                profiling = true
-                break
+hook.Add( "terminator_ProfilingFlagsChanged", "relocalize_profiling", function()
+    profiling = profilers.profiling
+    profilingMem = profilers.profilingMem
 
-            end
-        end
+end )
 
-        profilingMem = trackerOn["term_debug_luamem"] or false
-
-        if profiling then
-            yieldStats = yieldStats or {} -- shared, so turning one tracker off doesnt wipe another
-
-        else
-            yieldStats = nil
-
-        end
-    end
-
-    function yieldStatFor( thread )
-        local here = debug.getinfo( thread, 2, "Sl" ) -- 1 is the C coroutine.yield, 2 is the lua that called it
-        if not here then return end -- thread finished, no stack left to read
-
-        local key = here.short_src .. ":" .. here.currentline
-        local from = debug.getinfo( thread, 3, "Sl" )
-        if from then -- keyed by caller too, so a shared helper doesnt collapse into one row
-            key = key .. "  <- " .. from.short_src .. ":" .. from.currentline
-
-        end
-
-        local stat = yieldStats[key]
-        if not stat then
-            stat = {
-                total = 0,
-                worst = 0,
-                count = 0,
-                overTotal = 0, -- ms past thresh this site is responsible for, not time spent
-                overCount = 0,
-                overWorst = 0,
-                pathTotal = 0,
-                pathCount = 0,
-                mem = 0,
-                stack = debug.traceback( thread ), -- printed only, so once per site instead of once per resume
-
-            }
-            yieldStats[key] = stat
-
-        end
-        return stat
-
-    end
-
-    local reportMax = 20
-
-    local function printYieldReport( heading, valueOf, describe )
-        if not yieldStats then permaPrint( "ERR: File was autorefreshed." ) return end
-
-        local rows = {}
-        for _, stat in pairs( yieldStats ) do
-            if valueOf( stat ) > 0 then
-                rows[#rows + 1] = stat
-
-            end
-        end
-
-        if #rows <= 0 then permaPrint( "No results found." ) return end
-
-        table.sort( rows, function( a, b ) return valueOf( a ) > valueOf( b ) end )
-
-        local shown = math.min( #rows, reportMax )
-        permaPrint( "Found " .. #rows .. " yield sites. Showing the top " .. shown .. "." )
-        permaPrint( heading )
-
-        for i = 1, shown do
-            local stat = rows[i]
-            permaPrint( "-------------------------" )
-            permaPrint( describe( stat ) .. "\n", stat.stack )
-
-        end
-        permaPrint( "-------------------------" )
-
-        if #rows > reportMax then
-            permaPrint( ( #rows - reportMax ) .. " results excluded..." )
-            permaPrint( "-------------------------" )
-
-        end
-    end
-
-    local function ms( seconds )
-        return string.format( "%.3f ms", seconds * 1000 )
-
-    end
-
-    local function addTracker( convar, blurb, heading, valueOf, describe )
-        CreateConVar( convar, "0", FCVAR_NONE, blurb )
-        cvars.AddChangeCallback( convar, function( _, _, newVal )
-            local on = tobool( newVal )
-            trackerOn[convar] = on
-
-            if on then
-                refreshProfilingFlags()
-                permaPrint( "Starting " .. convar .. ".\nRun " .. convar .. " 0 to see results" )
-
-            else
-                printYieldReport( heading, valueOf, describe )
-                refreshProfilingFlags() -- drops yieldStats once the last tracker is off
-
-            end
-        end, "maindebugthinker_" .. convar )
-
-    end
-
-    addTracker(
-        "term_debug_overbudgetyields",
-        "Prints the yields whose work took a bot over its tick budget",
-        "Ranked by how far past CoroutineThresh each site pushed a bot. ADD MORE YIELDS inside the work BEFORE these lines.",
-        function( stat ) return stat.overTotal end,
-        function( stat )
-            return string.format( "overshoot %10s   times %7d   avg %10s   worst %10s   segment avg %10s", ms( stat.overTotal ), stat.overCount, ms( stat.overTotal / stat.overCount ), ms( stat.overWorst ), ms( stat.total / stat.count ) )
-
-        end
-    )
-
-    addTracker(
-        "term_debug_uselessyields",
-        "Prints the yields firing constantly for almost no work",
-        "Ranked by how often they fire. A huge count next to a tiny avg is a yield earning nothing, DELETE it or hoist it out of its loop.",
-        function( stat ) return stat.count end,
-        function( stat )
-            return string.format( "count %7d   avg %10s   total %10s   worst %10s", stat.count, ms( stat.total / stat.count ), ms( stat.total ), ms( stat.worst ) )
-
-        end
-    )
-
-    addTracker(
-        "term_debug_worstyieldcosts",
-        "Prints the yields spiking performance, causing tiny freezes",
-        "Ranked by the single worst segment. These are the stutters.",
-        function( stat ) return stat.worst end,
-        function( stat )
-            return string.format( "worst %10s   total %10s   count %7d", ms( stat.worst ), ms( stat.total ), stat.count )
-
-        end
-    )
-
-    addTracker(
-        "term_debug_pathbudget",
-        "Prints the total costs of every pathing yield",
-        "Ranked by time spent under pathing yields.",
-        function( stat ) return stat.pathTotal end,
-        function( stat )
-            return string.format( "pathing %10s   yields %7d   avg %10s", ms( stat.pathTotal ), stat.pathCount, ms( stat.pathTotal / stat.pathCount ) )
-
-        end
-    )
-
-    addTracker(
-        "term_debug_luamem",
-        "Prints the yields taking up the most lua memory",
-        "Ranked by lua garbage created.",
-        function( stat ) return stat.mem end,
-        function( stat )
-            return string.format( "garbage %9.1f KB   count %7d   avg %8.3f KB", stat.mem, stat.count, stat.mem / stat.count )
-
-        end
-    )
+function profilers.GetResumeStartedAt()
+    return resumeStartedAt
 
 end
 
@@ -494,11 +330,16 @@ function ENT:Think()
         local profilerOverhead = 0
 
         local done
+        local stoppedFor -- why we got cut off this tick, if we did, for the path step tracker
 
         while thread and not done do
             -- the budget is deliberately cumulative for the whole tick. profilerOverhead
             -- comes back off it so a bot runs the same code whether or not youre watching
-            if ( SysTime() - oldTime ) - profilerOverhead > thresh then break end
+            if ( SysTime() - oldTime ) - profilerOverhead > thresh then
+                stoppedFor = "outOfTime"
+                break
+
+            end
 
             if printTasks and index ~= "disabledCor" then
                 myTbl.lastYieldLocation = debug.traceback( thread )
@@ -515,6 +356,7 @@ function ENT:Think()
 
             -- timed tight around the resume, so the profiler never charges itself
             local segmentStart = SysTime()
+            resumeStartedAt = segmentStart
             local noErrors, result = coroutine_resume( thread, self, myTbl )
             local segmentCost = SysTime() - segmentStart
 
@@ -533,40 +375,16 @@ function ENT:Think()
                 -- iteration's, which is what we want, this segment hasnt added to it yet
                 local overshoot = ( overheadStart - oldTime ) - profilerOverhead - thresh
 
-                -- charged to the site it yielded AT, so a row reads as "the work ending here"
-                local stat = yieldStatFor( thread )
-                if stat then
-                    stat.total = stat.total + segmentCost
-                    stat.count = stat.count + 1
-                    if segmentCost > stat.worst then
-                        stat.worst = segmentCost
+                profilers.RecordSegment( {
+                    myTbl = myTbl,
+                    thread = thread,
+                    result = result,
+                    segmentStart = segmentStart,
+                    segmentCost = segmentCost,
+                    overshoot = overshoot,
+                    luaMemUsed = luaMemUsed,
+                } )
 
-                    end
-                    if overshoot > 0 then
-                        -- how far past thresh this segment pushed us, not how long it was.
-                        -- a cheap segment that merely happened to cross the line scores
-                        -- near zero, which is what keeps landing spots off the report
-                        if overshoot > segmentCost then -- cant be blamed for more than its own length
-                            overshoot = segmentCost
-
-                        end
-                        stat.overTotal = stat.overTotal + overshoot
-                        stat.overCount = stat.overCount + 1
-                        if overshoot > stat.overWorst then
-                            stat.overWorst = overshoot
-
-                        end
-                    end
-                    if luaMemUsed then
-                        stat.mem = stat.mem + luaMemUsed
-
-                    end
-                    if result == BOT_COROUTINE_RESULTS.PATHING or result == BOT_COROUTINE_RESULTS.PATHING_DONTWAIT then
-                        stat.pathTotal = stat.pathTotal + segmentCost
-                        stat.pathCount = stat.pathCount + 1
-
-                    end
-                end
                 profilerOverhead = profilerOverhead + ( SysTime() - overheadStart )
 
             end
@@ -593,6 +411,7 @@ function ENT:Think()
 
                 end
                 if not dueling and myPathingCostThisTick >= budgetIGet and costThisTick > probablyLagging then -- hack to stop groups of bots from nuking session perf
+                    stoppedFor = "outOfBudget"
                     break
 
                 end
@@ -633,6 +452,10 @@ function ENT:Think()
                 ErrorNoHalt( "TERM ERROR: " .. tostring( self ) .. " for " .. index .. "\nUnknown yield result: " .. tostring( result ) .. "\n" .. stackAfter .. "\n" )
 
             end
+        end
+        if profiling and stoppedFor then
+            profilers.NoteStop( myTbl, thread, stoppedFor )
+
         end
         if whenBusy and wasBusy then -- move us forward along our path and stuff
             whenBusy( self, myTbl )

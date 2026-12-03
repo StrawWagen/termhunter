@@ -169,11 +169,24 @@ function ENT:BehaviourPlayerControlThink(ply)
         local wantsToPriAttack = self[wep.Primary.Automatic and "ControlPlayerKeyDown" or "ControlPlayerKeyPressed"](self,IN_ATTACK)
         local canPriAttack = wantsToPriAttack and myTbl.CanWeaponPrimaryAttack( self, myTbl, wep )
 
+        -- BehaveUpdate is too slow for fast guns, automatics fire from the shooting timer instead
+        -- fodder never gets that timer
+        local timerFires = wep.Primary.Automatic and myTbl.CreateShootingTimer and not myTbl.IsFodder
+
         --print( canPriAttack, wantsToPriAttack, myTbl.CanWeaponPrimaryAttack( self, myTbl, wep ) )
 
         if wantsToPriAttack and not canPriAttack and wep:Clip1() <= 0 and wep:GetMaxClip1() > 0 then
             self:WeaponReload()
 
+        elseif timerFires then
+            if wantsToPriAttack then
+                myTbl.terminator_LastFiringIsAllowed = CurTime()
+                myTbl.terminator_FiringIsAllowed = true
+
+            else -- the timer only times out after 0.25s, stop the moment they let go
+                myTbl.terminator_FiringIsAllowed = nil
+
+            end
         elseif canPriAttack then
             self:WeaponPrimaryAttack()
             --local wasGood, attackType = self:WeaponPrimaryAttack()

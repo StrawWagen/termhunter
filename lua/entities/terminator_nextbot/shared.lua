@@ -285,6 +285,7 @@ if CLIENT then
     return
 
 elseif SERVER then
+    include( "aicore_profilers.lua" )
     include( "aicore.lua" )
     -- gun stuff
     include( "weapons.lua" )
@@ -392,6 +393,17 @@ local coroutine_yield = coroutine.yield
 local coroutine_isyieldable = coroutine.isyieldable
 -- util funcs end
 
+-- areas recently proven not to be orphans, shared by every bot. a crowd chasing one player keeps asking about the same areas
+-- never holds "is an orphan", the check over-flags those
+-- [jumpHeight] = { expires = { [areaId] = CurTime }, blocked = { [areaId] = encounteredABlockedArea } }
+local notOrphanCache = {}
+local notOrphanCacheTime = 5 -- doors lock and the areapatcher adds areas, so dont trust it for long
+
+hook.Add( "PostCleanupMap", "terminator_clear_notorphancache", function()
+    notOrphanCache = {}
+
+end )
+
 -- detect small areas that don't have incoming connections! stops huuuuge lagspikes on big maps
 function ENT:AreaIsOrphan( potentialOrphan, ignoreMyNav )
 
@@ -400,6 +412,18 @@ function ENT:AreaIsOrphan( potentialOrphan, ignoreMyNav )
     if not IsValid( myNav ) then return nil, nil end
 
     if potentialOrphan == myNav and not ignoreMyNav then return nil, nil end
+
+    local botsJumpHeight = self.loco:GetMaxJumpHeight()
+    local cacheForJump = notOrphanCache[botsJumpHeight]
+    if not cacheForJump then
+        cacheForJump = { expires = {}, blocked = {} }
+        notOrphanCache[botsJumpHeight] = cacheForJump
+
+    end
+
+    local potentialOrphansId = IsValid( potentialOrphan ) and potentialOrphan:GetID()
+    local cachedExpires = potentialOrphansId and cacheForJump.expires[potentialOrphansId]
+    if cachedExpires and cachedExpires > CurTime() then return nil, cacheForJump.blocked[potentialOrphansId] end
 
     local loopedBackAreas = { [myNav] = true }
     for _, area in ipairs( myNav:GetIncomingConnections() ) do
@@ -415,7 +439,7 @@ function ENT:AreaIsOrphan( potentialOrphan, ignoreMyNav )
     scoreData.decreasingScores = {}
     scoreData.encounteredABlockedArea = nil
     scoreData.encounteredALadder = nil
-    scoreData.botsJumpHeight = self.loco:GetMaxJumpHeight()
+    scoreData.botsJumpHeight = botsJumpHeight
     scoreData.loopedBackAreas = loopedBackAreas
 
     --debugoverlay.Cross( myNav:GetCenter(), 10, 10, Color( 255, 255, 0 ), true )
@@ -427,7 +451,7 @@ function ENT:AreaIsOrphan( potentialOrphan, ignoreMyNav )
         local currAreaId = area1:GetID()
         local score = scoreData.decreasingScores[currAreaId] or 10000
 
-        checkedSurfaceArea = area2:GetSizeX() * area2:GetSizeY()
+        checkedSurfaceArea = checkedSurfaceArea + area2:GetSizeX() * area2:GetSizeY()
 
         -- area has shit connection or we left from an area with shit connection
         if not area2:IsConnected( area1 ) or unConnectedAreas[currAreaId] or area1:ComputeAdjacentConnectionHeightChange( area2 ) > scoreData.botsJumpHeight then
@@ -480,7 +504,26 @@ function ENT:AreaIsOrphan( potentialOrphan, ignoreMyNav )
     --print( "orphanstatus", escapable, scoreData.sameGroupAsUs, isPotentiallyPartOfWhole, isSubstantiallySized )
 
     -- could not confirm that it's an orphan
-    if escapable or isPotentiallyPartOfWhole then return nil, scoreData.encounteredABlockedArea end
+    if escapable or isPotentiallyPartOfWhole then
+        -- unlike sameGroupAsUs above, this never looked at where we are, so any bot that jumps as high can reuse it
+        -- every area we walked to from here can walk back, so it shares the verdict. saves rechecking as a fast player moves
+        if potentialOrphansId then
+            local expires = CurTime() + notOrphanCacheTime
+            local blocked = scoreData.encounteredABlockedArea
+            local expiresById = cacheForJump.expires
+            local blockedById = cacheForJump.blocked
+
+            expiresById[potentialOrphansId] = expires
+            blockedById[potentialOrphansId] = blocked
+            for _, connectedId in ipairs( connectedAreasSequential ) do
+                expiresById[connectedId] = expires
+                blockedById[connectedId] = blocked
+
+            end
+        end
+        return nil, scoreData.encounteredABlockedArea
+
+    end
 
     -- is an orphan
     return true, scoreData.encounteredABlockedArea
@@ -1918,12 +1961,13 @@ function ENT:SimpleSearchNearbyAreas( myPos, myShootPos )
     local checkedNavs = self.SearchCheckedNavs
     local PosIsInFov = self.PosIsInFov
 
+    local areasFoundAt = SysTime()
     local walkedAreas = navmesh.Find( myPos, 500, 10, 10 )
     local max = 25
     for ind, area in ipairs( walkedAreas ) do
         if ind > max then break end
         coroutine_yield()
-        if not IsValid( area ) then continue end
+        if not terminator_Extras.fastAreaIsValid( area, areasFoundAt ) then continue end
 
         local areasId = area:GetID()
         local checked = checkedNavs[areasId]
@@ -3217,10 +3261,11 @@ function ENT:DoDefaultTasks()
                         local maxs = Vector( 3000, 3000, 3000 )
                         local bestDist = math.huge
                         local wasVisible
+                        local areasFoundAt = SysTime()
                         for _, area in ipairs( navmesh.FindInBox( myPos + maxs, myPos + -maxs ) ) do -- try and find a good freedomPos
                             if area == nearestNavArea then continue end -- TOO CLOSE, won't unstuck us
                             coroutine_yield() -- TODO; heavy yield
-                            if not IsValid( area ) then continue end
+                            if not terminator_Extras.fastAreaIsValid( area, areasFoundAt ) then continue end
 
                             local areasCenter = area:GetCenter()
 

@@ -53,6 +53,7 @@ end
 
 -- DONT touch terminator_FiringIsAllowed and terminator_LastFiringIsAllowed
 -- use shootAt to set them, anything else is a super hack
+-- (player control's automatic fire is the one other place that sets them)
 -- use blockShoot to make bot just look at the endPos
 function ENT:shootAt( endPos, blockShoot, angTolerance )
     if not endPos then return end

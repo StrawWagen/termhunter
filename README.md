@@ -33,11 +33,13 @@ Bot debugging
 term_debugpath 0/1 "Debug terminator paths? Requires sv_cheats to be 1"
 term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on bot +use."
 
-Perf debugging, finds laggy code running before the found yields.
-term_debug_totaloverbudgetyields 0/1 "Prints the yields that are collectively draining FPS"
-term_debug_worstoverbudgetyields 0/1 "Prints the yields spiking performance, causing tiny freezes"
+Perf debugging, finds laggy code running before the found yields. Each prints its report when turned off.
+term_debug_overbudgetyields 0/1 "Prints the yields whose work took a bot over its tick budget"
+term_debug_uselessyields 0/1 "Prints the yields firing constantly for almost no work"
+term_debug_worstyieldcosts 0/1 "Prints the yields spiking performance, causing tiny freezes"
 term_debug_pathbudget 0/1 "Prints the total costs of every pathing yield"
 term_debug_luamem 0/1 "Prints the yields taking up the most lua memory"
+term_debug_pathsteps 0/1 "Prints how long each step of building a path took, and what kept bots waiting"
 
 Infighting
 terminator_block_random_infighting 0/1 "Block random infighting?"
@@ -79,6 +81,13 @@ Start by copying [the example nextbot](lua/entities/terminator_nextbot_examplene
 
 Register your bot with `terminator_Extras.RegisterNPC( class, ENT, overrides )` instead of `list.Set( "NPC", ... )`.  
 Same idea, but it lets `.Category` and `.SubCategory` be inherited, so they just have to be changed in one place.
+
+Which bot shows what:
+- [The example nextbot](lua/entities/terminator_nextbot_examplenextbot.lua) - every variable, a MyClassTask, MySpecialActions, custom animations.
+- [The combine soldier](lua/entities/terminator_nextbot_csoldier/shared.lua) - a whole custom brain, with `ENT:DoCustomTasks`.
+- [The elite soldier](lua/entities/terminator_nextbot_celitesoldier.lua) - a variant of the soldier, in under 50 lines. How little a variant needs.
+- [wraithcloaking.lua](lua/entities/terminator_nextbot/wraithcloaking.lua) - a special action, and `AddTaskLazy`, added to one bot mid-life.
+- [Nextbot Zambies](https://github.com/StrawWagen/nextbot_zambies) - a full custom brain with custom animations, in its own addon.
 
 
 ## Overriding Animations
@@ -1012,7 +1021,9 @@ end
 
 "That's great, but i want to add a custom brain to my npc!"
 
-Adding custom behaviour is extremely tough, fraught with pitfalls and lag.
+Adding custom behaviour is extremely tough, fraught with pitfalls and lag.  
+Read [THE_SLOP_HOLE.md](THE_SLOP_HOLE.md), "AI-written PRs" and "Hot loops", before you start.  
+They're written for changes to this base, but every lesson in them applies to a brain too.
 
 If you go down this path,
 you'll need to make great use of...
@@ -1119,6 +1130,90 @@ end )
 `ENT.GetSimpleGoalAreas( myNav )` gives you the areas themselves, if you want to choose differently.
 
 
+## Finding a spot nearby, ENT:findValidNavResult
+
+A*, but hunting for the best spot nearby, instead of a path to a spot you already know.  
+Wandering, finding cover, getting away from an enemy.
+
+```lua
+-- run from the enemy, but stay out of the water
+local function scoreFunc( data, fromArea, toArea )
+    if toArea:IsUnderwater() then return 0 end -- 0 or less, and the search won't go through it
+    return toArea:GetCenter():Distance( data.enemyPos ) -- further from the enemy scores higher
+
+end
+
+local data = { enemyPos = self.EnemyLastPos, blockRadiusEnd = true }
+local pos, area = self:findValidNavResult( data, self:GetPos(), 2000, scoreFunc )
+if pos then
+    self:SetupPathShell( pos )
+
+end
+```
+
+It spreads out from the start, highest scores first, and returns the best scoring area's center, and the area.  
+`scoreFunc( data, fromArea, toArea )` scores each area as it's reached. `data` is handed to it as is.
+
+- **Return `math.huge`** to stop right there, and take that area.
+- **Without `data.blockRadiusEnd`** it takes the first area it reaches past the radius, and the third return is `true`. Good for "get away from here".
+- **Ladders** are walked through, they just copy the score of the area before them. Only with `ENT.CanUseLadders`.
+- **It gives up** after 600 areas, and returns the best so far.
+
+<details>
+<summary><b>Advanced</b> · <i>outside a bot, terminator_Extras.FindValidNavResult</i></summary>
+
+The bot method is a wrapper. Gamemodes and other addons can call the real thing.
+
+```lua
+local pos, area, escaped, closedIds = terminator_Extras.FindValidNavResult( {
+    data = data,
+    start = startPos, -- a Vector or an area
+    radius = 2000,
+    scoreFunc = scoreFunc,
+} )
+```
+
+Optional fields, with their defaults:
+- `maxOperations = 600` - areas checked before settling for the best so far
+- `noMoreOptionsMin = 8` - areas checked before it can stop for running out of options
+- `canUseLadders = false`
+- `yieldPerAdjacent = false` - yield for every neighbour too, for bots with tiny coroutine budgets
+- `startArea` - when `start` is a Vector, begin here instead of the nearest area to it
+
+It yields when called from a coroutine, so call it from a bot's coroutine, or your own.
+
+</details>
+
+
+## Looping over navareas
+
+```lua
+local areasFoundAt = SysTime() -- before you fetch the areas
+local areas = navmesh.Find( pos, 2000, 50, 50 )
+
+for _, area in ipairs( areas ) do
+    coroutine.yield()
+    if not terminator_Extras.fastAreaIsValid( area, areasFoundAt ) then continue end
+    -- area is safe to use
+end
+```
+
+On big maps, `IsValid` on a navarea is slow, about 20µs on a 72k area navmesh.  
+A loop over a few thousand areas spends most of its time just checking them.
+
+`fastAreaIsValid` skips the check when no navarea was created or removed since `areasFoundAt`.  
+Something changed, or no `areasFoundAt`? It does a real `IsValid`.
+
+**Notes:**
+1. Take `areasFoundAt` *before* you fetch the areas. Taken after, an area removed in between gets through.
+2. Keeping the areas for later? Keep `areasFoundAt` with them.
+3. Areas made by `navmesh.CreateNavArea`, removed by `:Remove()`, and so on, are seen from any addon.  
+   Editing with `nav_edit 1` turns the fast path off.  
+   The one thing it misses is `nav_generate` or `nav_load` typed into console with `nav_edit 0`.
+4. `terminator_Extras.NavAreasChangedSince( time )` and `NavConnectionsChangedSince( time )` are there for caches of your own.  
+   See [terminator_navchanges.lua](lua/autorun/server/terminator_navchanges.lua).
+
+
 ## Implimenting DoCustomTasks
 
 Small snippet from the `terminator_nextbot_csoldier` NPC
@@ -1159,10 +1254,11 @@ When you're reverse engineering the above examples
     (start reasons exist for easy debugging of logic flow with `term_debugtasks 1`, thanks [l4d2 ai design doc](https://steamcdn-a.akamaihd.net/apps/valve/2009/ai_systems_of_l4d_mike_booth.pdf))
 4. All the movement tasks start with `movement_`, because ai logic in the code expects moving tasks to start with it.
 5. They sometimes use `BehaveUpdatePriority` callbacks to bail path calculations and not just stand there when someones shooting them!
-6. They use the fickle `ENT:findValidNavResult` function to find navareas, to path to, in wandering routines, and more!
+6. They use the fickle `ENT:findValidNavResult` function to find navareas, to path to, in wandering routines, and more! (more info above)
 7. They call `coroutine.yield()`... seemingly everywhere, but not too much?
-    (The placement of coroutine_yields is usually honed with the `term_debug_worstoverbudgetyields` and `term_debug_totaloverbudgetyields` commands)
+    (The placement of coroutine_yields is usually honed with the `term_debug_worstyieldcosts` and `term_debug_overbudgetyields` commands)
 8. They put all big actions inside MySpecialActions, so players driving the bots can trigger them too.
+9. They loop over navareas with `terminator_Extras.fastAreaIsValid`, not `IsValid`. (more info above)
 
 *But most importantly...*
 ### have fun!
