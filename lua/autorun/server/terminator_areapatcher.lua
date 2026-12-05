@@ -929,7 +929,8 @@ local function processVoxel( voxel, mins, _maxs, vecsToPlace, closedVoxels, head
     end
 end
 
-local oldGenCenter
+-- the last spot the small grid found nothing to place
+local emptyGenCenter
 
 -- Coroutine function to handle patching regions one-by-one
 local function patchCoroutine()
@@ -944,11 +945,14 @@ local function patchCoroutine()
         local newGenCenter = region.pos1 + region.pos2
         newGenCenter = newGenCenter / 2
 
-        if oldGenCenter and patchTbl.gridSize < smallGridSize and oldGenCenter:Distance( newGenCenter ) < ( patchTbl.gridSize * 4 ) then -- we are stuck regenerating one point, try shuffling this
-            local offset = math.random( -4, 4 )
-            offset = offset * smallGridSize / 2
-
-            patchTbl.gridOffset = smallGridSize / 2
+        -- we are stuck regenerating one point, try shuffling this
+        -- half a cell over fits narrow gaps the usual grid misses
+        -- only every other try though, the usual grid is the one that lines up with the navmesh
+        local isSmallGrid = patchTbl.gridSize <= smallGridSize
+        local isShuffled = isSmallGrid and emptyGenCenter and emptyGenCenter:Distance( newGenCenter ) < ( patchTbl.gridSize * 4 )
+        if isShuffled then
+            emptyGenCenter = nil
+            patchTbl.gridOffset = patchTbl.gridOffset - patchTbl.halfGrid
             debugPrint( "Area generation is stuck, offsetting grid by " .. patchTbl.gridOffset )
 
         end
@@ -957,8 +961,6 @@ local function patchCoroutine()
         local pos2 = VectorMax( region.pos1, region.pos2 )
         SnapToGrid( pos1 )
         SnapToGrid( pos2 )
-
-        oldGenCenter = newGenCenter
 
         debugPrint( "Patching region from", pos1, "to", pos2 )
 
@@ -1143,6 +1145,11 @@ local function patchCoroutine()
 
         local areaCreatedCount = #validatedAreas
         if areaCreatedCount <= 0 then
+            if isSmallGrid and not isShuffled then
+                emptyGenCenter = newGenCenter
+
+            end
+
             -- callers queue raw positions, so duplicates only show once snapped
             local doneKey = vecAsKey( pos1 ) .. vecAsKey( pos2 )
             for ind = #regionsQueue, 1, -1 do

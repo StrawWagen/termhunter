@@ -347,7 +347,6 @@ local stuckRadius = 12 -- how far out to look, in steps. OnStuck picks the step 
 local stuckTraceBudget = 6 -- traces between yields
 local fodderTraceBudget = 1 -- fodder come in hordes, so spread them thinner
 local unyieldedCandidateCap = 100 -- outside a coroutine we can't yield, so give up early instead of hitching
-local trustSolidStartSteps = 2 -- a ray starting inside something can't see walls past it, only trust it this close
 local wideBotWidth = 64 -- wider than this gets side rays too, so it can't slip through bars
 local stuckDriftAbortSqr = 16 ^ 2 -- moved this far during a yield? the search is stale
 
@@ -356,7 +355,7 @@ local stuckOffsets = {}
 
 do
     local math_abs = math.abs
-    local function dirKey( v ) return math.Round( v * 2 ) + 2 end
+    local function dirKey( axis ) return math.Round( axis * 8 ) + 8 end -- coarser than this and a low ceiling rules out good spots under it
 
     for x = -stuckRadius, stuckRadius do
         for y = -stuckRadius, stuckRadius do
@@ -366,7 +365,7 @@ do
                     -- rough direction, a wall found along it blocks everything further out
                     local dir = -1
                     if len > 0 then
-                        dir = dirKey( x / len ) * 25 + dirKey( y / len ) * 5 + dirKey( z / len )
+                        dir = dirKey( x / len ) * 289 + dirKey( y / len ) * 17 + dirKey( z / len )
 
                     end
                     stuckOffsets[#stuckOffsets + 1] = { x = x, y = y, z = z, len = len, dir = dir }
@@ -399,7 +398,6 @@ local debugLandedColor = Color( 0, 255, 0, 40 )
 local debugPathColor = Color( 0, 255, 0 )
 local debugNoFitColor = Color( 255, 150, 0 )
 local debugRayHitColor = Color( 255, 0, 0 )
-local debugStartSolidColor = Color( 200, 0, 255 )
 
 local function DebugCount( search, key )
     search.dbg[key] = search.dbg[key] + 1
@@ -448,14 +446,9 @@ local function RayBlocked( search, offset, startOff )
     SpendTrace( search )
 
     local res = search.rayRes
-    if res.StartSolid then
-        local blocked = not ( search.trustSolidStarts or offset.len <= trustSolidStartSteps )
-        if blocked and search.dbg then
-            DebugCount( search, "startSolid" )
-            debugoverlay.Line( start, endpos, debugDrawTime, debugStartSolidColor, true )
-
-        end
-        return blocked
+    if res.StartSolid then -- this part of us is inside something, let it through and leave walls to the other rays
+        if search.dbg then DebugCount( search, "startSolid" ) end
+        return false
 
     end
     if res.Hit then
@@ -488,6 +481,9 @@ local function TryStuck( search, offset )
     candidate.x = pos.x + offset.x * search.stepXY
     candidate.y = pos.y + offset.y * search.stepXY
     candidate.z = pos.z + offset.z * search.stepZ
+
+    -- before the hull, so walls rule out everything behind them without big hull traces
+    if RayBlocked( search, offset, search.midOffset ) or search.aborted then return false end
 
     -- do we fit there
     local hullTrace = search.hullTrace
@@ -583,10 +579,6 @@ function ENT:OnStuck()
     local filter = TrFilterNoSelf( self )
     local yieldable = coroutine_running() ~= nil
 
-    local center = entMeta.WorldSpaceCenter( self )
-    local centerRes = util.TraceLine( { start = center, endpos = center, mask = MASK_NPCSOLID, filter = filter } )
-    local insideEnt = centerRes.StartSolid and IsValid( centerRes.Entity ) and centerRes.Entity or nil
-
     local sSearch = {
         self = self,
         pos = pos,
@@ -615,15 +607,13 @@ function ENT:OnStuck()
         rayRes = rayRes,
         rayOffsets = {
             Vector( 0, 0, feetHeight ),
-            Vector( 0, 0, midHeight ),
             Vector( 0, 0, headHeight ),
 
         },
+        midOffset = Vector( 0, 0, midHeight ),
         sideDist = w > wideBotWidth and ( w * 0.5 - 4 ) or nil,
         side = Vector( 0, 0, midHeight ),
 
-        -- buried in the world, a prop or another bot, so the rays start solid. let them go through stuff to get out
-        trustSolidStarts = outOfWorld or insideEnt ~= nil,
         blockedDist = {},
 
         yieldable = yieldable,
@@ -636,8 +626,8 @@ function ENT:OnStuck()
     if debugStuck then
         sSearch.dbg = { startTime = CurTime(), traces = 0, pruned = 0, noFit = 0, rayHit = 0, startSolid = 0 }
         permaPrint( string.format(
-            "debugonstuck: %s searching. Size %.0f wide %.0f tall, steps %.1f/%.1f, outOfWorld %s, inside %s, yieldable %s, %i traces per yield",
-            tostring( self ), w, h, stepXY, stepZ, tostring( outOfWorld ), tostring( insideEnt or "nothing" ), tostring( yieldable ), sSearch.budget
+            "debugonstuck: %s searching. Size %.0f wide %.0f tall, steps %.1f/%.1f, outOfWorld %s, yieldable %s, %i traces per yield",
+            tostring( self ), w, h, stepXY, stepZ, tostring( outOfWorld ), tostring( yieldable ), sSearch.budget
         ) )
         debugoverlay.Box( pos, b1, b2, debugDrawTime, debugStartColor )
 
@@ -3147,6 +3137,8 @@ end
     Arg1: 
     Ret1: 
 --]]------------------------------------
+local jumpRoofOvershoot = 1.5 -- a jump can go this much higher than the space under a ceiling
+
 function ENT:Jump( height, fakeJump )
     if not fakeJump and not self.loco:IsOnGround() then return end
 
@@ -3164,9 +3156,22 @@ function ENT:Jump( height, fakeJump )
     heightInternal = math.Clamp( heightInternal, 0, self.JumpHeight )
 
     local vel = self.loco:GetVelocity()
-    vel.z = ( 2.5 * self.loco:GetGravity() * heightInternal ) ^ 0.4986
+    local gravity = self.loco:GetGravity()
+    vel.z = ( 2.5 * gravity * heightInternal ) ^ 0.4986
 
     local pos = self:GetPos()
+
+    -- we overshoot on purpose, so touching a ceiling is fine
+    -- but a jump way past one wedges us into it
+    local apex = vel.z ^ 2 / ( 2 * gravity )
+    local roofClear, roofTrace = self:ClearOrBreakable( pos, pos + Vector( 0, 0, apex ) )
+    if not roofClear and not roofTrace.StartSolid then
+        local maxApex = roofTrace.Fraction * apex * jumpRoofOvershoot
+        if apex > maxApex then
+            vel.z = ( 2 * gravity * maxApex ) ^ 0.5
+
+        end
+    end
 
     self.loco:Jump()
     self.loco:SetVelocity( vel )

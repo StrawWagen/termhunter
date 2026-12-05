@@ -2243,7 +2243,7 @@ hook.Add( "OnNPCKilled", "terminator_markkillers", function( npc, attacker, infl
 
     end
 
-    if attacker:GetPos():Distance( npc:GetPos() ) < 350^2 then
+    if attacker:GetPos():DistToSqr( npc:GetPos() ) < 350^2 then
         local isLethalInMelee = attacker.terminator_IsLethalInMelee or 0
         attacker.terminator_IsLethalInMelee = isLethalInMelee + 1
 

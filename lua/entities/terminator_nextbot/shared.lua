@@ -1750,7 +1750,7 @@ function ENT:EnemyAcquired( currentTask )
     local campIsGood = ( boredOrRand and not veryHighHealth ) or weapRange > 6000
 
     -- when we haven't watched before, be very lenient with the distance
-    local beginFirstWatch = self.watchCount == 0 and not reallyAngry and enemy and not enemy.terminator_endFirstWatch and not tooDangerousToApproach
+    local beginFirstWatch = ( self.watchCount or 0 ) == 0 and not reallyAngry and enemy and not enemy.terminator_endFirstWatch and not tooDangerousToApproach
     local stillInFirstWatch = enemy and ( enemy.terminator_endFirstWatch or 0 ) > CurTime() and not reallyAngry and not tooDangerousToApproach
     local doNormalWatch = veryHighHealth and enemyIsNotClose and not self.boredOfWatching and not reallyAngry and not tooDangerousToApproach
     local doBaitWatch = not reallyAngry and enemyIsNotVeryClose and self:AnotherHunterIsHeadingToEnemy() and enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching < 1
@@ -5327,6 +5327,7 @@ function ENT:DoDefaultTasks()
                 if killerrr and self:IsRangedWeapon() then -- ok u deserve to be sniped
                     self:TaskComplete( "movement_watch" )
                     self:StartTask( "movement_camp", { maxNoSeeing = 400 }, "i want to kill this thing" )
+                    return
 
                 else
                     self.PreventShooting = true -- this is not a SNIPING behaviour!
@@ -5452,7 +5453,7 @@ function ENT:DoDefaultTasks()
 
                 -- move forward if enemy moves around!
                 -- slinkAwayTime check means it only happens if enemy has looked directly at us at least once
-                if not data.Unreachable and goodEnemy and slinkAwayTime > CurTime() and not self:EnemyIsLethalInMelee( self, enemy ) then
+                if not data.Unreachable and goodEnemy and slinkAwayTime > CurTime() and not self:EnemyIsLethalInMelee( enemy ) then
                     local walkedInStepWant = self.walkedInStepWant or math.random( 1, 4 )
                     local walkedInStepChance = walkedInStepWant * 0.1
                     local canWalkInStep = IsValid( enemy ) and enemy:GetVelocity():Length() > self.WalkSpeed and math.Rand( 0, 100 ) < walkedInStepChance
@@ -5580,9 +5581,9 @@ function ENT:DoDefaultTasks()
 
                     end
                 -- too close bub!
-                elseif not beingFooled and ( self.DistToEnemy < tooCloseDist or ( enemy and enemy.isTerminatorHunterKiller ) ) then
+                elseif not beingFooled and ( self.DistToEnemy < tooCloseDist or ( enemy and enemy.isTerminatorHunterKiller and not self:EnemyIsLethalInMelee( enemy ) ) ) then
                     local reachable = self:EnemyIsReachable()
-                    if reachable and self:EnemyIsLethalInMelee( self, enemy ) then
+                    if reachable and self:EnemyIsLethalInMelee( enemy ) then
                         self:GetTheBestWeapon()
                         self:TaskComplete( "movement_watch" )
                         self:StartTask( "movement_backthehellup", nil, "it's too close, aah!" )

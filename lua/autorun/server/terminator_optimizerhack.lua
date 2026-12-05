@@ -47,21 +47,19 @@ end
 
 local function navAreaGetCloseCorners( pos, areaToCheck )
 
-    if not IsValid( areaToCheck ) then return end
-    local toReturn = nil
     local closeCorners = {}
+    if not IsValid( areaToCheck ) then return closeCorners end
 
     for _, biggestCornerIndex in ipairs( cornerIndexes ) do
         local biggestAreaCorner = GetCorner( areaToCheck, biggestCornerIndex )
 
         if DistToSqr( pos, biggestAreaCorner ) < fiveSqared then
-            toReturn = true
             table.insert( closeCorners, biggestAreaCorner )
 
         end
     end
 
-    return toReturn, closeCorners
+    return closeCorners
 
 end
 
@@ -297,7 +295,7 @@ function terminator_Extras.navmeshAttemptMerge( start, next )
         if not IsValid( next ) then continue end
         if not IsValid( twoWayArea ) then continue end
 
-        if ( IsConnected( start, twoWayArea ) or IsConnected( next, twoWayArea ) ) or ( IsConnected( twoWayArea, start ) or IsConnected( twoWayArea, next ) ) then
+        if IsConnected( twoWayArea, start ) or IsConnected( twoWayArea, next ) then
             table.insert( twoWayConnections, #twoWayConnections + 1, twoWayArea )
             connectionsFrom[ key ] = nil
         end
@@ -308,6 +306,8 @@ function terminator_Extras.navmeshAttemptMerge( start, next )
     local biggestArea = NULL
 
     for _, potentiallyBiggestArea in ipairs( twoWayConnections ) do
+        if potentiallyBiggestArea == start then continue end -- next connects back to start
+
         local surfaceArea = navSurfaceArea( potentiallyBiggestArea )
         if surfaceArea > largestSurfaceArea then
             largestSurfaceArea = surfaceArea
@@ -318,21 +318,18 @@ function terminator_Extras.navmeshAttemptMerge( start, next )
     -- make sure this doesnt break anythin
     if biggestArea ~= next then
 
-        local sameCornerAsBiggestArea = nil
         local offendingCorners = {}
-        local newOffendingCorners = {}
 
         for _, startCornerIndex in ipairs( cornerIndexes ) do
             local currStartCorner = GetCorner( start, startCornerIndex )
 
-            sameCornerAsBiggestArea, newOffendingCorners = navAreaGetCloseCorners( currStartCorner, biggestArea )
-
-            terminator_Extras.tableAdd( offendingCorners, newOffendingCorners )
+            terminator_Extras.tableAdd( offendingCorners, navAreaGetCloseCorners( currStartCorner, biggestArea ) )
 
         end
 
         -- start the cancelling checks when we could potentially merge with a way bigger neighbor
-        if sameCornerAsBiggestArea then
+        -- only ever block from the bigger side, so the smaller one can still do this merge later
+        if #offendingCorners > 0 and navSurfaceArea( start ) > navSurfaceArea( next ) then
 
             -- are we out of options?
             local mergingOptions = 0
@@ -343,14 +340,14 @@ function terminator_Extras.navmeshAttemptMerge( start, next )
                 end
             end
 
-            -- allow blocking when there's more than 1 option, and we're not the smaller area
-            if mergingOptions > 1 and navSurfaceArea( start ) > navSurfaceArea( next ) then
+            -- allow blocking when there's more than 1 option
+            if mergingOptions > 1 then
                 -- cancel the merge if it will delete the corner we have in common with the biggest area
                 for _, theOffendingCorner in ipairs( offendingCorners ) do
                     local startAreaEncapsulatesCorner = theOffendingCorner:DistToSqr( start:GetClosestPointOnArea( theOffendingCorner ) )
                     local nextAreaEncapsulatesCorner = theOffendingCorner:DistToSqr( next:GetClosestPointOnArea( theOffendingCorner ) )
 
-                    if nextAreaEncapsulatesCorner and startAreaEncapsulatesCorner then
+                    if nextAreaEncapsulatesCorner < fiveSqared and startAreaEncapsulatesCorner < fiveSqared then
                         --debugoverlay.Cross( theOffendingCorner, 5, 5 )
                         --debugoverlay.Line( start:GetCenter() + Vector( 0,0,20 ), next:GetCenter(), 5, 20 )
                         return false, 0, NULL end
