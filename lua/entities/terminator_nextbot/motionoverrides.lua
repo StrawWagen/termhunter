@@ -1727,12 +1727,24 @@ function ENT:GetJumpBlockState( myTbl, dir, goal )
     return 0
 end
 
+local debugPathCvar = CreateConVar( "term_debug_movealongpath", 0, FCVAR_NONE, "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1", 0, 1 )
+local debugPath = debugPathCvar:GetBool()
+cvars.AddChangeCallback( "term_debug_movealongpath", function( _, _, new )
+    debugPath = tobool( new )
+
+end, "TerminatorDebugMoveAlongPath" )
+
+local debugFollowColor = Color( 255, 255, 255 )
+local debugFollowGoodColor = Color( 0, 255, 0 )
+local debugFollowJumpColor = Color( 0, 200, 255 )
+local debugBlockedColor = Color( 255, 0, 0 )
+local debugBlockedBoxColor = Color( 255, 255, 255, 25 )
+
 function ENT:ChooseBasedOnVisible( check, potentiallyVisible )
     local b1, b2 = self:BoundsAdjusted()
     local mask = self:GetSolidMask()
-    local collisiongroup = nil
     local enemy = self:GetEnemy()
-    collisiongroup = self:GetCollisionGroup()
+    local collisiongroup = self:GetCollisionGroup()
 
     local minsBelow = b1 * 0.5
     local maxsBelow = b2 * 0.5
@@ -1774,18 +1786,18 @@ function ENT:ChooseBasedOnVisible( check, potentiallyVisible )
         local result = util.TraceHull( theTrace )
         local hitBreakable = self:hitBreakable( theTrace, result )
         if not result.Hit or hitBreakable or result.Entity == enemy then
-            --debugoverlay.Line( check, potentialVisible, 0.1, Color( 0, 255, 0 ), true )
-            --debugoverlay.Text( result.HitPos, tostring( index ), 0.25, false )
+            if debugPath then
+                debugoverlay.Line( check, potentialVisible, 0.1, debugFollowGoodColor, true )
+                debugoverlay.Text( result.HitPos, tostring( index ), 0.25, false )
+
+            end
             return potentialVisible, index, hitBreakable
 
-        --[[
-        else
-            print( not result.Hit, hitBreakable, result.Entity == enemy )
-            debugoverlay.Line( check, result.HitPos, 0.1, Color( 255, 0, 0 ), true )
-            debugoverlay.Box( result.HitPos, theTrace.mins, theTrace.maxs, 0.1, Color( 255, 255, 255, 25 ) )
+        elseif debugPath then
+            debugoverlay.Line( check, result.HitPos, 0.1, debugBlockedColor, true )
+            debugoverlay.Box( result.HitPos, theTrace.mins, theTrace.maxs, 0.1, debugBlockedBoxColor )
             debugoverlay.Text( result.HitPos, tostring( index ), 0.25, false )
 
-        --]]
         end
     end
 
@@ -1804,7 +1816,7 @@ function ENT:MoveOffGroundTowardsVisible( myTbl, toChoose, destinationArea )
 
         local myVel = myTbl.loco:GetVelocity()
         local subtProduct = nextPos - myPos
-        local subtFlattened = subtProduct
+        local subtFlattened = Vector( subtProduct )
         local swimming, level = myTbl.IsSwimming( self, myTbl )
         if swimming then
             local desiredSwimSpeed = nextPos.z - myPos.z
@@ -1818,14 +1830,15 @@ function ENT:MoveOffGroundTowardsVisible( myTbl, toChoose, destinationArea )
 
         end
 
-        local dir = ( subtProduct ):GetNormalized()
+        local dir = subtProduct:GetNormalized()
+        local moveDir = subtFlattened:GetNormalized() -- flat out of water, a goal far below us shouldn't slow us sideways
         local dist2d = subtFlattened:Length2D()
         local dist2dMaxed = math.Clamp( dist2d, 0, myTbl.RunSpeed )
 
         local desiredSpeed = myTbl.RunSpeed * 0.8 -- bit less than run speed
         local minSpeed = myTbl.WalkSpeed / 5 -- we have to get to the goal, never 0
         local maxSpeed = dist2dMaxed + 50 -- always have some extra speed here too, so we dont just stop short
-        local desiredVel = dir * math.Clamp( desiredSpeed, minSpeed, maxSpeed )
+        local desiredVel = moveDir * math.Clamp( desiredSpeed, minSpeed, maxSpeed )
 
         local accelSpeed = myTbl.loco:GetAcceleration() * 0.8
 
@@ -1851,12 +1864,12 @@ function ENT:MoveOffGroundTowardsVisible( myTbl, toChoose, destinationArea )
         local beginSetposCrouchJump = IsValid( destinationArea ) and indexThatWasVisible <= 4 and destinationArea:HasAttributes( NAV_MESH_CROUCH ) and not hitBreakable
         local justSetposUsThere = IsValid( destinationArea ) and ( myTbl.WasSetposCrouchJump or beginSetposCrouchJump ) and myPos:DistToSqr( destinationArea:GetClosestPointOnArea( myPos ) ) < 40^2
 
-        --print( beginSetposCrouchJump, justSetposUsThere )
+        if debugPath and justSetposUsThere then debugoverlay.Text( myPos, "setpos crouch jump", 0.25, false ) end
         -- i HATE VENTS!
         if justSetposUsThere then
             local setPosDist = math.Clamp( dist2d, 5, 35 )
-            myTbl.SetPosNoTeleport( self, myPos + dir * setPosDist )
-            myTbl.loco:SetVelocity( dir * setPosDist )
+            myTbl.SetPosNoTeleport( self, myPos + moveDir * setPosDist )
+            myTbl.loco:SetVelocity( moveDir * setPosDist )
             myTbl.WasSetposCrouchJump = true
             myTbl.overrideCrouch = CurTime() + 4
 
@@ -1902,6 +1915,410 @@ terminator_Extras.term_SpeedToConsiderSmallJumps = 30^2
 terminator_Extras.term_DefaultSpeedToAimAtProps = 30^2
 terminator_Extras.term_InterruptedSpeedToAimAtProps = 100^2
 
+
+--[[ Steering around obstacles ]]
+
+-- a spot off the path to get around something, set when we're blocked, or dropping down
+-- returns true when it steered us this tick, false to follow the path
+local function followObstacleAvoid( self, myTbl, aheadSegment )
+    local obstacleAvoid = myTbl.m_PathObstacleAvoidPos
+    if not obstacleAvoid then return false end
+
+    local myPos = entMeta.GetPos( self )
+    local cur = CurTime()
+    local isFodder = myTbl.IsFodder
+
+    local obstacleTarget = myTbl.m_PathObstacleAvoidTarget
+
+    local obstacleGoal = myTbl.m_PathObstacleGoal
+    if not obstacleGoal then
+        obstacleGoal = aheadSegment.pos
+        myTbl.m_PathObstacleGoal = obstacleGoal
+
+    end
+
+    -- it got us along the path
+    local progressed = obstacleGoal and obstacleGoal ~= aheadSegment.pos
+    if progressed then
+        if myTbl.m_PathObstacleRebuild then
+            self:InvalidatePath( "obstacle avoid 1 " .. myTbl.m_PathObstacleRebuild )
+            return true
+
+        end
+        myTbl.m_PathObstacleGoal = nil
+        myTbl.m_PathObstacleAvoidPos = nil
+        myTbl.m_PathObstacleAvoidTarget = nil
+        myTbl.m_PathObstacleAvoidTimeout = 0
+        return true
+
+    end
+
+    local seeGoal = true
+
+    if entMeta.IsSolid( self ) then
+        -- failed
+        local _, _, seePos = self:ClearOrBreakable( myPos + vec_up15, obstacleAvoid + vec_up15 )
+        _, _, seeGoal = self:ClearOrBreakable( myPos + vec_up15, obstacleTarget + vec_up15 )
+
+        if not ( seePos or seeGoal ) then
+            if debugPath then
+                debugoverlay.Line( myPos + vec_up15, obstacleAvoid + vec_up15, 5, debugFollowColor, true )
+                debugoverlay.Line( myPos + vec_up15, obstacleTarget + vec_up15, 5, debugFollowGoodColor, true )
+                debugoverlay.Text( myPos, "lost sight of obstacle avoid", 5, false )
+
+            end
+            self:InvalidatePath( "obstacle avoid 2" )
+            return true
+
+        end
+    end
+
+    if isFodder then coroutine_yield() end
+
+    local goingTo = obstacleAvoid
+
+    -- cut the corner if we can
+    if seeGoal then
+        local offsetDist = math.Clamp( myPos:Distance( obstacleAvoid ), 50, math.huge ) * 2
+        local offset = terminator_Extras.dirToPos( obstacleAvoid, obstacleTarget ) * offsetDist
+        local correctedPos = obstacleAvoid + offset
+        goingTo = correctedPos
+
+    end
+
+    local distToPos = self:NearestPoint( goingTo ):DistToSqr( goingTo )
+    local atAvoidPos = not seeGoal and distToPos < 1
+    if seeGoal then -- see goal, obstacle avoid is working so we should stop sooner
+        myTbl.m_PathObstacleAvoidTimeout = myTbl.m_PathObstacleAvoidTimeout + -0.2
+
+    end
+
+    local timeout = myTbl.m_PathObstacleAvoidTimeout < cur
+
+    if timeout or atAvoidPos then -- got to avoid pos, new path since we're probably off the old one
+        if myTbl.m_PathObstacleRebuild then
+            self:InvalidatePath( "obstacle avoid 3 " .. myTbl.m_PathObstacleRebuild )
+            return true
+
+        end
+        myTbl.m_PathObstacleGoal = nil
+        myTbl.m_PathObstacleRebuild = nil
+        myTbl.m_PathObstacleAvoidPos = nil
+        myTbl.m_PathObstacleAvoidTarget = nil
+        myTbl.m_PathObstacleAvoidTimeout = 0
+
+    else
+        if debugPath then
+            debugoverlay.Line( myPos, goingTo, 0.5, debugFollowColor, true )
+            debugoverlay.Line( myPos, obstacleAvoid, 0.5, debugFollowGoodColor, true )
+            debugoverlay.Cross( obstacleAvoid, 15, 0.5, debugFollowColor, true )
+
+        end
+
+        if isFodder then coroutine_yield() end
+        myTbl.GotoPosSimple( self, myTbl, goingTo, 0, true )
+        return true
+
+    end
+    return false
+
+end
+
+
+--[[ Back around holes in the navmesh ]]
+
+-- the engine moves our goal on when we're near it, without checking the navmesh between us and the next one
+-- when that line crosses a hole, we head back to the goal we just passed, the line from there runs along the path
+local detourReach = 150 -- the goal we passed has to be this close, or it's from some older path
+local detourTimeout = 3 -- seconds to get back there before we give up, and repath
+
+-- returns true when it steered us this tick
+local function detourAroundHole( self, myTbl, segData, currSegment )
+    local myPos = entMeta.GetPos( self )
+    local cur = CurTime()
+    local currType = currSegment.type
+    local iAmOnGround = myTbl.loco:IsOnGround()
+
+    -- once per goal, before term_LastPathGoal moves on to it
+    if segData.cameFrom == nil then
+        segData.cameFrom = false
+        local lastGoal = myTbl.term_LastPathGoal
+        if currType == 0 and iAmOnGround and lastGoal and myPos:DistToSqr( lastGoal ) < detourReach^2 then
+            local _, edge = myTbl.CanWalkLineTo( self, myTbl, currSegment.pos )
+            if edge then
+                segData.cameFrom = lastGoal
+                segData.cameFromGiveUp = cur + detourTimeout
+
+            end
+        end
+    end
+
+    local cameFrom = segData.cameFrom
+    if cameFrom then
+        if myPos:DistToSqr( cameFrom ) < myTbl.PathGoalTolerance^2 then
+            segData.cameFrom = false
+
+        elseif segData.cameFromGiveUp < cur then
+            self:InvalidatePath( "couldn't get back around a hole in the navmesh" )
+            return true
+
+        else
+            if debugPath then
+                debugoverlay.Line( myPos, cameFrom, 0.1, debugFollowGoodColor, true )
+                debugoverlay.Line( cameFrom, currSegment.pos, 0.1, debugFollowColor, true )
+                debugoverlay.Text( myPos, "back around a hole", 0.1, false )
+
+            end
+            myTbl.GotoPosSimple( self, myTbl, cameFrom, 0, true )
+            return true
+
+        end
+    end
+    return false
+
+end
+
+
+--[[ What kind of gap is this, the path's segment types lie ]]
+
+-- the walk and gap checks run once per segment, MoveAlongPath caches them in segData. the drop check runs every tick
+
+-- the path says walk, but is there floor between these two segments?
+-- returns whether there isn't, where we'd land, the far segment, and where we'd take off
+local function isReallyJustAGap( self, myTbl, currSegment, aheadSegment )
+    if myTbl.IsFodder then coroutine_yield() end
+
+    local filterTbl = TrFilterNoSelf( self )
+    local middle = ( aheadSegment.pos + currSegment.pos ) / 2
+    local reallyJustAGap
+
+    local floorTraceDat = {
+        start = middle + vector_up * 50,
+        endpos = middle + down * 125,
+        filter = filterTbl,
+        maxs = gapJumpHull,
+        mins = -gapJumpHull,
+    }
+
+    local result = util.TraceHull( floorTraceDat )
+    local lowestSegmentsZ = math.min( currSegment.pos.z, aheadSegment.pos.z )
+
+    -- if hit but started solid?
+    if result.StartSolid then
+        reallyJustAGap = false
+
+    elseif not result.Hit then
+        reallyJustAGap = true
+
+    elseif result.HitPos.z < lowestSegmentsZ + -myTbl.loco:GetStepHeight() * 2 then
+        reallyJustAGap = true
+
+    else
+        reallyJustAGap = false
+
+    end
+
+    if debugPath then
+        local color = reallyJustAGap and debugFollowJumpColor or debugFollowGoodColor
+        debugoverlay.Line( floorTraceDat.start, result.HitPos, 10, color, true )
+        debugoverlay.Text( middle, reallyJustAGap and "really just a gap" or "floor", 10, false )
+
+    end
+    return reallyJustAGap, aheadSegment.pos, currSegment.pos
+
+end
+
+-- the path says drop down, but is it a gap we jump, with the floor way below where we land?
+-- returns whether it is, and the segment after the drop. nil when the path ends too soon to tell
+local function dropIsReallyJustAGap( self, myTbl, myArea, currSegment )
+    if myTbl.IsFodder then coroutine_yield() end
+
+    local filterTbl = TrFilterNoSelf( self )
+    local _, jumpBottomSeg = self:GetNextPathArea( myArea )
+    local _, segAfterTheDrop = self:GetNextPathArea( myArea, 2 )
+    if not ( jumpBottomSeg and segAfterTheDrop ) then return end
+
+    local middleWeighted = ( currSegment.pos + ( jumpBottomSeg.pos * 0.5 ) ) / 1.5
+
+    local floorTraceDat = {
+        start = middleWeighted + vec_up25,
+        endpos = middleWeighted + down * 3000,
+        filter = filterTbl,
+        maxs = gapJumpHull,
+        mins = -gapJumpHull,
+    }
+
+    local result = util.TraceHull( floorTraceDat )
+    local hitBelowDest = result.HitPos.z < ( segAfterTheDrop.pos.z + -65 )
+
+    if debugPath then
+        local color = hitBelowDest and debugFollowJumpColor or debugFollowGoodColor
+        debugoverlay.Line( floorTraceDat.start, result.HitPos, 10, color, true )
+        debugoverlay.Cross( segAfterTheDrop.pos, 10, 10, debugFollowColor, true )
+        debugoverlay.Text( middleWeighted, hitBelowDest and "drop is really just a gap" or "real drop", 10, false )
+
+    end
+
+    return hitBelowDest and not result.StartSolid, segAfterTheDrop
+
+end
+
+-- the path says jump a gap, but is it one? should stop jumping up krangled stairs
+-- returns whether it is, where we'd land, the gap segment's own pos, and where we'd take off
+local function isRealGapJump( self, myTbl, currSegment, aheadSegment )
+    if myTbl.IsFodder then coroutine_yield() end
+
+    local myPos = entMeta.GetPos( self )
+    local currType = currSegment.type
+    local filterTbl = TrFilterNoSelf( self )
+    local realGapJump
+
+    -- the gap's own two ends. when its segment is current, it's the landing, and the takeoff is the segment before it
+    -- curr to ahead would be landing to past the next gap, with this gap's landing in the middle
+    local gapFrom, gapTo = currSegment.pos, aheadSegment.pos
+    if currType == 3 then
+        gapTo = currSegment.pos
+        gapFrom = myPos
+        local pathSegs = myTbl.getCachedPathSegments( self, myTbl )
+        for index = 2, #pathSegs do
+            if pathSegs[index].pos == gapTo then
+                gapFrom = pathSegs[index - 1].pos
+                break
+
+            end
+        end
+    end
+    local gapMiddle = ( gapFrom + gapTo ) / 2
+
+    local middleOfGapHighestPoint = Vector( gapMiddle )
+    middleOfGapHighestPoint.z = math.max( gapFrom.z, gapTo.z )
+
+    -- from the takeoff, not from us. this runs once per segment, from wherever we happened to be, and from back there it hits the far ledge
+    local noWallToJumpOverTrace = {
+        start = gapFrom + vec_up25,
+        endpos = middleOfGapHighestPoint,
+        filter = filterTbl,
+        maxs = gapJumpHull,
+        mins = -gapJumpHull,
+    }
+
+    local noWallResult = util.TraceHull( noWallToJumpOverTrace )
+
+    if noWallResult.Hit then
+        realGapJump = noWallResult.HitPos:DistToSqr( noWallToJumpOverTrace.start ) < 40^2 -- well there's something to jump over!
+
+    else
+        local floorTraceDat = {
+            start = middleOfGapHighestPoint,
+            endpos = gapMiddle + down * 40,
+            filter = filterTbl,
+            maxs = gapJumpHull,
+            mins = -gapJumpHull,
+        }
+
+        local result = util.TraceHull( floorTraceDat )
+        if debugPath then debugoverlay.Line( floorTraceDat.start, result.HitPos, 10, debugFollowColor, true ) end
+
+        if result.StartSolid then -- might happen idk
+            realGapJump = false
+
+        elseif not result.Hit then
+            realGapJump = true
+
+        elseif result.HitPos.z < gapTo.z + -myTbl.loco:GetStepHeight() then
+            realGapJump = true
+
+        else
+            realGapJump = false
+
+        end
+    end
+
+    if debugPath then
+        local color = realGapJump and debugFollowJumpColor or debugFollowGoodColor
+        debugoverlay.Line( noWallToJumpOverTrace.start, noWallResult.HitPos, 10, color, true )
+        debugoverlay.Text( middleOfGapHighestPoint, realGapJump and "real gap jump" or "fake gap jump", 10, false )
+
+    end
+    return realGapJump, gapTo, gapFrom
+
+end
+
+
+--[[ In the air ]]
+
+-- where we could steer towards mid jump, MoveOffGroundTowardsVisible takes the first one it can see
+-- slots can be nil. 1 to 4 are close enough to setpos into a crouch area
+local function airCandidates( myTbl, myPos, myArea, nextPathArea, aheadSegment )
+    local jumpEnd = nil
+    local desiredSegmentPos = aheadSegment.pos
+    local nextAreaCenter = nil
+    local closestPoint = nil
+    local closestPointForgiving = nil
+    local jumpingDestinationOffset = nil
+    local destinationRelativeToBot = nil
+    local validJumpableBotRelative = nil
+    local validJumpablePathRelative = nil
+    local validJumpableHeightOffset = myTbl.moveAlongPathJumpingHeight
+
+    local gapJumpLanding = myTbl.term_GapJumpLanding
+    if gapJumpLanding then
+        jumpEnd = gapJumpLanding + vector25Z
+
+    elseif myTbl.wasDoingJumpOverSmallObstacle then
+        jumpEnd = myTbl.jumpBlockClearPos
+
+    end
+
+    if IsValid( nextPathArea ) then
+        local alreadyInTheArea = myArea and nextPathArea == myArea and myArea:Contains( myPos )
+        if not alreadyInTheArea then
+            nextAreaCenter = nextPathArea:GetCenter() + ( fivePositiveZ * 2 )
+            local big = math.max( nextPathArea:GetSizeX(), nextPathArea:GetSizeY() ) > 35
+
+            if big then
+                desiredSegmentPos = nil
+                closestPoint = nextPathArea:GetClosestPointOnArea( myPos )
+                closestPointForgiving = closestPoint + vector25Z
+            end
+            if big and ( nextAreaCenter.z - 20 ) < myPos.z then
+                destinationRelativeToBot = Vector( nextAreaCenter.x, nextAreaCenter.y, myPos.z + 15 )
+
+            end
+        end
+    end
+    if validJumpableHeightOffset then
+        local offset = Vector( 0, 0, validJumpableHeightOffset + simpleJumpMinHeight )
+        validJumpableBotRelative = myPos + offset
+        if desiredSegmentPos then
+            validJumpablePathRelative = desiredSegmentPos + offset
+
+        end
+        if nextAreaCenter then
+            jumpingDestinationOffset = nextAreaCenter + offset
+
+        end
+    end
+
+    -- build choose table, smaller num ones are checked first
+    -- each check here was added to fix bot traversing some kind of jump shape
+    return {
+        jumpEnd, -- 1
+        desiredSegmentPos, -- 2
+        nextAreaCenter, -- 3
+        closestPoint, -- 4
+        closestPointForgiving, -- 5
+        jumpingDestinationOffset, -- 6
+        destinationRelativeToBot, -- 7
+        validJumpablePathRelative, -- 8
+        validJumpableBotRelative, -- 9
+    }
+
+end
+
+
+--[[ Following the path ]]
+
 --[[------------------------------------
     Name: NEXTBOT:MoveAlongPath
     Desc: (INTERNAL) Process movement along path.
@@ -1916,13 +2333,11 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
     if isFodder then coroutine_yield() end
 
     local path = myTbl.GetPath( self )
-    --local drawingPath
 
     if myTbl.m_JumpingToPos then return end
 
     if myTbl.DrawPath:GetBool() and cheats:GetBool() == true then
         path:Draw()
-        --drawingPath = true
 
     end
     local myPos = entMeta.GetPos( self )
@@ -1937,16 +2352,16 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
     local iAmSwimming = myTbl.IsSwimming( self, myTbl )
     if isFodder then coroutine_yield() end
 
+    if not currSegment then return false end
+
     if not aheadSegment then
         aheadSegment = currSegment
         nextPathArea = aheadSegment.area
 
     end
 
-    if not currSegment then return false end
-
     local segData = myTbl.term_CurrPathSegData
-    if not segData or ( segData and segData.segment ~= currSegment.pos ) then
+    if not segData or segData.segment ~= currSegment.pos then
         segData = {
             segment = currSegment.pos
         }
@@ -1963,6 +2378,7 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
     local aheadType = aheadSegment.type
     local currType = currSegment.type
 
+    -- the path can't be followed here: the navmesh changed, a ladder, a transient area
     if not IsValid( nextPathArea ) then
         self:Anger( 10 )
         self:InvalidatePath( "Navmesh was modified!" )
@@ -1996,248 +2412,91 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
     end
 
-    local doPathUpdate = nil
-    local obstacleAvoid = myTbl.m_PathObstacleAvoidPos
-    if obstacleAvoid then
-        local obstacleTarget = myTbl.m_PathObstacleAvoidTarget
+    -- steering that takes over from the path
+    if followObstacleAvoid( self, myTbl, aheadSegment ) then return end
+    if detourAroundHole( self, myTbl, segData, currSegment ) then return end
 
-        local obstacleGoal = myTbl.m_PathObstacleGoal
-        if not obstacleGoal then
-            obstacleGoal = aheadSegment.pos
-            myTbl.m_PathObstacleGoal = obstacleGoal
-
-        end
-
-        -- it got us along the path
-        local progressed = obstacleGoal and obstacleGoal ~= aheadSegment.pos
-        if progressed then
-            if myTbl.m_PathObstacleRebuild then
-                self:InvalidatePath( "obstacle avoid 1 " .. myTbl.m_PathObstacleRebuild )
-                return
-
-            end
-            myTbl.m_PathObstacleGoal = nil
-            myTbl.m_PathObstacleAvoidPos = nil
-            myTbl.m_PathObstacleAvoidTarget = nil
-            myTbl.m_PathObstacleAvoidTimeout = 0
-            return
-
-        end
-
-        local seeGoal, _ = true, nil
-
-        if entMeta.IsSolid( self ) then
-            -- failed
-            local _, _, seePos = self:ClearOrBreakable( myPos + vec_up15, obstacleAvoid + vec_up15 )
-            _, _, seeGoal = self:ClearOrBreakable( myPos + vec_up15, obstacleTarget + vec_up15 )
-
-            if not ( seePos or seeGoal ) then
-                --debugoverlay.Line( myPos + vec_up15, obstacleAvoid + vec_up15, 5, color_white, true )
-                --debugoverlay.Line( myPos + vec_up15, obstacleTarget + vec_up15, 5, color_green, true )
-                self:InvalidatePath( "obstacle avoid 2" )
-                return
-
-            end
-        end
-
-        if isFodder then coroutine_yield() end
-
-        local goingTo = obstacleAvoid
-
-        -- cut the corner if we can
-        if seeGoal then
-            local offsetDist = math.Clamp( myPos:Distance( obstacleAvoid ), 50, math.huge ) * 2
-            local offset = terminator_Extras.dirToPos( obstacleAvoid, obstacleTarget ) * offsetDist
-            local correctedPos = obstacleAvoid + offset
-            goingTo = correctedPos
-
-        end
-
-        local distToPos = self:NearestPoint( goingTo ):DistToSqr( goingTo )
-        local atAvoidPos = not seeGoal and distToPos < 1
-        if seeGoal then -- see goal, obstacle avoid is working so we should stop sooner
-            myTbl.m_PathObstacleAvoidTimeout = myTbl.m_PathObstacleAvoidTimeout + -0.2
-
-        end
-
-        local timeout = myTbl.m_PathObstacleAvoidTimeout < cur
-
-        if timeout or atAvoidPos then -- got to avoid pos, new path since we're probably off the old one
-            if myTbl.m_PathObstacleRebuild then
-                self:InvalidatePath( "obstacle avoid 3 " .. myTbl.m_PathObstacleRebuild )
-                return
-
-            end
-            myTbl.m_PathObstacleGoal = nil
-            myTbl.m_PathObstacleRebuild = nil
-            myTbl.m_PathObstacleAvoidPos = nil
-            myTbl.m_PathObstacleAvoidTarget = nil
-            myTbl.m_PathObstacleAvoidTimeout = 0
-
-        else
-            --debugoverlay.Line( myPos, goingTo, 0.5, color_white, true )
-            --debugoverlay.Line( myPos, obstacleAvoid, 0.5, color_green, true )
-            --debugoverlay.Cross( obstacleAvoid, 15, 0.5, color_white, true )
-
-            if isFodder then coroutine_yield() end
-            myTbl.GotoPosSimple( self, myTbl, goingTo, 0, true )
-            return
-
-        end
-    end
-
-    local checkTolerance = myTbl.PathGoalTolerance * 3
-
-    --figuring out what kind of terrian we passing
-    -- filter with me + my children
-    local filterTbl = TrFilterNoSelf( self )
-
-    -- check if normal path is actually gap
+    -- what kind of terrain we're passing, the walk and gap checks once per segment
     local reallyJustAGap = segData.reallyJustAGap
-    local middle = ( aheadSegment.pos + currSegment.pos ) / 2
     if currType == 0 and reallyJustAGap == nil then
-        if isFodder then coroutine_yield() end
-
-        local floorTraceDat = {
-            start = middle + vector_up * 50,
-            endpos = middle + down * 125,
-            filter = filterTbl,
-            maxs = gapJumpHull,
-            mins = -gapJumpHull,
-        }
-
-        local result = util.TraceHull( floorTraceDat )
-        local lowestSegmentsZ = math.min( currSegment.pos.z, aheadSegment.pos.z )
-
-        -- if hit but started solid?
-        if result.StartSolid then
-            reallyJustAGap = false
-
-        elseif not result.Hit then
-            reallyJustAGap = true
-
-        elseif result.HitPos.z < lowestSegmentsZ + -myTbl.loco:GetStepHeight() * 2 then
-            reallyJustAGap = true
-            --debugoverlay.Cross( aheadSegment.pos, 10, 10, color_white, true )
-            --debugoverlay.Cross( middle, 10, 10, color_white, true )
-            --debugoverlay.Cross( result.HitPos, 10, 10, color_white, true )
-
-        else
-            reallyJustAGap = false
-
-        end
+        reallyJustAGap, segData.reallyJustAGapLanding, segData.reallyJustAGapTakeoff = isReallyJustAGap( self, myTbl, currSegment, aheadSegment )
         segData.reallyJustAGap = reallyJustAGap
 
     end
 
     -- check if dropping down is actually a gap
     local droppingType = aheadType == 1 or currType == 1
-    local dropIsReallyJustAGap = nil
+    local dropIsGap = nil
     if droppingType then
-        if isFodder then coroutine_yield() end
+        local isGap, segAfterTheDrop = dropIsReallyJustAGap( self, myTbl, myArea, currSegment )
+        if isGap then
+            dropIsGap = true
+            aheadSegment = segAfterTheDrop
+            nextPathArea = aheadSegment.area
+            myTbl.m_PathObstacleAvoidPos = nil
+            myTbl.wasADropTypeInterpretedAsAGap = true
 
-        local _, jumpBottomSeg = self:GetNextPathArea( myArea )
-        local _, segAfterTheDrop = self:GetNextPathArea( myArea, 2 )
-        if jumpBottomSeg and segAfterTheDrop then
-            local middleWeighted = ( currSegment.pos + ( jumpBottomSeg.pos * 0.5 ) ) / 1.5
+        elseif segAfterTheDrop and iAmOnGround and myPos.z < segAfterTheDrop.pos.z + 25 and myTbl.wasADropTypeInterpretedAsAGap then
+            self:InvalidatePath( "did a fake dropdown gap jump" )
+            return false
 
-            local floorTraceDat = {
-                start = middleWeighted + vec_up25,
-                endpos = middleWeighted + down * 3000,
-                filter = filterTbl,
-                maxs = gapJumpHull,
-                mins = -gapJumpHull,
-            }
-
-            local result = util.TraceHull( floorTraceDat )
-            local hitBelowDest = result.HitPos.z < ( segAfterTheDrop.pos.z + -65 )
-
-            --debugoverlay.Line( floorTraceDat.start, result.HitPos, 10, color_white, true )
-            --debugoverlay.Cross( segAfterTheDrop.pos, 10, 10, color_white, true )
-
-            if hitBelowDest and not result.StartSolid then
-                dropIsReallyJustAGap = true
-                aheadSegment = segAfterTheDrop
-                nextPathArea = aheadSegment.area
-                myTbl.m_PathObstacleAvoidPos = nil
-                myTbl.wasADropTypeInterpretedAsAGap = true
-
-            elseif iAmOnGround and myPos.z < segAfterTheDrop.pos.z + 25 and myTbl.wasADropTypeInterpretedAsAGap then
-                self:InvalidatePath( "did a fake dropdown gap jump" )
-                return false
-
-            end
         end
     end
 
-    -- check if jumping over a gap is ACTUALLY jumping over a gap, should stop jumping up krangled stairs.
+    -- check if jumping over a gap is ACTUALLY jumping over a gap
     local realGapJump = segData.realGapJump
     if ( aheadType == 3 or currType == 3 ) and realGapJump == nil then
-        if isFodder then coroutine_yield() end
-
-        local middleOfGapHighestPoint = middle
-        middleOfGapHighestPoint.z = math.max( currSegment.pos.z, aheadSegment.pos.z )
-
-        local noWallToJumpOverTrace = {
-            start = myPos + vec_up25,
-            endpos = middleOfGapHighestPoint,
-            filter = filterTbl,
-            maxs = gapJumpHull,
-            mins = -gapJumpHull,
-        }
-
-        local noWallResult = util.TraceHull( noWallToJumpOverTrace )
-
-        if noWallResult.Hit then
-            realGapJump = noWallResult.HitPos:DistToSqr( noWallToJumpOverTrace.start ) < 40^2 -- well there's something to jump over!
-
-        else
-            local floorTraceDat = {
-                start = middleOfGapHighestPoint,
-                endpos = middle + down * 40,
-                filter = filterTbl,
-                maxs = gapJumpHull,
-                mins = -gapJumpHull,
-            }
-
-            local result = util.TraceHull( floorTraceDat )
-            --debugoverlay.Cross( middle, 10, 1, color_white, true )
-
-            if result.StartSolid then -- might happen idk
-                realGapJump = false
-
-            elseif not result.Hit then
-                realGapJump = true
-
-            elseif result.HitPos.z < aheadSegment.pos.z + -myTbl.loco:GetStepHeight() then
-                realGapJump = true
-
-            else
-                realGapJump = false
-
-            end
-        end
+        realGapJump, segData.realGapJumpLanding, segData.realGapJumpTakeoff = isRealGapJump( self, myTbl, currSegment, aheadSegment )
         segData.realGapJump = realGapJump
 
     end
 
+    -- where the check that found the gap saw its two ends, cached with it
+    -- not aheadSegment, that follows whichever area we're in, by the edge it can be a step away, or past the next gap
+    local gapLanding, gapTakeoff = aheadSegment.pos, nil -- a drop that's really a gap already swapped aheadSegment for the segment after it
+    if realGapJump then
+        gapLanding, gapTakeoff = segData.realGapJumpLanding, segData.realGapJumpTakeoff
+
+    elseif reallyJustAGap then
+        gapLanding, gapTakeoff = segData.reallyJustAGapLanding, segData.reallyJustAGapTakeoff
+
+    end
+
+    -- across the gap, but it's still our goal, we stopped updating the path while we ran at it
+    -- forget it was a gap, or we jump straight back. updating the path moves the goal on
+    if gapTakeoff and iAmOnGround and ( myPos - gapLanding ):Length2DSqr() < ( myPos - gapTakeoff ):Length2DSqr() then
+        realGapJump = false
+        reallyJustAGap = false
+        gapLanding = aheadSegment.pos
+
+    end
+
+    local checkTolerance = myTbl.PathGoalTolerance * 3
     local sqrDistToGoal = myPos:DistToSqr( currSegment.pos )
     local closeToGoal = sqrDistToGoal < ( checkTolerance ^ 2 )
-    local validDroptypeInterpretedAsGap = dropIsReallyJustAGap and ( sqrDistToGoal < ( checkTolerance * 4 ) ^ 2 )
+    local validDroptypeInterpretedAsGap = dropIsGap and ( sqrDistToGoal < ( checkTolerance * 4 ) ^ 2 )
     local gapping = realGapJump or reallyJustAGap or validDroptypeInterpretedAsGap
     if gapping then
         checkTolerance = checkTolerance * 0.25
 
     end
 
+    -- a gap's own segment sits on the far side, we'd never get close to it before jumping. judge from where we take off instead
+    if gapping and currType == 3 and IsValid( myArea ) then
+        local takeoff = myArea:GetClosestPointOnArea( gapLanding )
+        closeToGoal = myPos:DistToSqr( takeoff ) < checkTolerance ^ 2
+
+    end
+
     local myHeightToNext = aheadSegment.pos.z - myPos.z
     local jumpableHeight = myHeightToNext < myTbl.JumpHeight
 
+    local doPathUpdate = nil
     local isHandlingJump = false
     local doingJump = nil
 
     local jumptype = aheadType == 2 or currType == 2 or realGapJump or reallyJustAGap or validDroptypeInterpretedAsGap
-    local droptype = droppingType and not dropIsReallyJustAGap
+    local droptype = droppingType and not dropIsGap
     local potentialdropTypeToDealWith = droptype and closeToGoal and not validDroptypeInterpretedAsGap
     local dropTypeToDealWith
     local segAfterTheDrop
@@ -2248,6 +2507,7 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
     end
 
+    -- jumping from the ground
     local good = self:PathIsValid() and iAmOnGround
     local areaSimple = myTbl.GetCurrentNavArea( self, myTbl ) or myArea
 
@@ -2260,10 +2520,10 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
             tryingToJumpUpStairs = nextPathArea:IsFlat() or areaSimple:IsFlat() or nextPathArea:HasAttributes( NAV_MESH_STAIRS )
 
         end
-        local blockJump = areaSimple:HasAttributes( NAV_MESH_NO_JUMP ) or tryingToJumpUpStairs or prematureGapJump
+        local blockJump = areaSimple:HasAttributes( NAV_MESH_NO_JUMP ) or tryingToJumpUpStairs
 
         coroutine_yield()
-        if IsValid( areaSimple ) and jumpableHeight and not blockJump and ( myTbl.nextPathJump or 0 ) < cur then
+        if jumpableHeight and not blockJump and ( myTbl.nextPathJump or 0 ) < cur then
             local dir = aheadSegment.pos - myPos
             dir.z = 0
             dir:Normalize()
@@ -2273,13 +2533,13 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
             myTbl.moveAlongPathJumpingHeight = jumpingHeight or myTbl.moveAlongPathJumpingHeight
 
             -- jump height that matches gap we're jumping over
-            if gapping and aheadSegment then
-                jumpingHeight = ( myPos - aheadSegment.pos ):Length2D() * 0.8
+            if gapping then
+                jumpingHeight = ( myPos - gapLanding ):Length2D() * 0.8
                 if jumpingHeight > 0 then
-                    jumpingHeight = jumpingHeight + myHeightToNext
+                    -- landing lower doesn't make the gap any shorter, only higher ones need more
+                    jumpingHeight = jumpingHeight + math.max( myHeightToNext, 0 )
 
                 end
-                --debugoverlay.Line( currSegment.pos, aheadSegment.pos, 10, color_white, true )
 
             end
             -- jumping and GetJumpBlockState didnt give us a jump height
@@ -2313,9 +2573,18 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
             end
 
-            --print( myHeightToNext, myTbl.loco:GetStepHeight() )
-            --print( aheadType == 2, currType == 2, realGapJump, reallyJustAGap, validDroptypeInterpretedAsGap )
-            --print( jumpstate, smallObstacle, jumptype, dropTypeToDealWith, smallObstacleBlocking, areaSimple:HasAttributes( NAV_MESH_JUMP ), droptype and jumpstate == 1, myTbl.m_PathJump and jumpstate == 1, jumpstate == 2, needsToFeelAround )
+            if debugPath then
+                local lines = {
+                    "jumpstate " .. jumpstate .. ", height to next " .. math.Round( myHeightToNext ),
+                    "jumptype " .. tostring( jumptype ) .. ", gapping " .. tostring( gapping ) .. ", droptype " .. tostring( droptype ),
+                    "close to goal " .. tostring( closeToGoal ) .. ", been close " .. tostring( myTbl.beenCloseToTheBottomOfTheJump ),
+                    "small obstacle blocking " .. tostring( smallObstacleBlocking ) .. ", feel around " .. tostring( needsToFeelAround ),
+                }
+                for i, line in ipairs( lines ) do
+                    debugoverlay.EntityTextAtPosition( myPos, i, line, 0.1 )
+
+                end
+            end
             if
                 jumptype or                                                     -- jump segment
                 dropTypeToDealWith or
@@ -2343,8 +2612,11 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
                     end
 
-                    --debugoverlay.Cross( bitFurtherAheadSegment.pos, 10, 5, color_white, true )
+                    if debugPath then
+                        debugoverlay.Cross( bitFurtherAheadSegment.pos, 10, 5, debugFollowColor, true )
+                        debugoverlay.Text( bitFurtherAheadSegment.pos, "blocked, feeling around towards", 5, false )
 
+                    end
 
                     local reverseOffs = -dir * 15
 
@@ -2390,7 +2662,15 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
                     myTbl.wasDoingJumpOverSmallObstacle = smallObstacle
                     myTbl.jumpBlockClearPos = jumpBlockClearPos
+                    myTbl.term_GapJumpLanding = gapping and gapLanding or nil -- what we steer at in the air, the path's next area flips as we fly over it
 
+                    if debugPath then
+                        local speed = math.Round( myTbl.loco:GetVelocity():Length2D() )
+                        debugoverlay.Line( myPos, aheadSegment.pos, 5, debugFollowJumpColor, true )
+                        debugoverlay.Text( myPos, "jumped, height " .. math.Round( jumpingHeight or 0 ) .. ", speed " .. speed .. ", types " .. currType .. " to " .. aheadType .. ", gapping " .. tostring( gapping ), 5, false )
+                        if gapping then debugoverlay.Line( myPos, gapLanding, 5, debugFollowColor, true ) end
+
+                    end
                     self:Jump( jumpingHeight )
                     if nextPathArea:HasAttributes( NAV_MESH_CROUCH ) then
                         self.overrideCrouch = CurTime() + 0.25
@@ -2400,7 +2680,6 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
                 end
 
-                -- Trying deal with jump, don't update path
                 isHandlingJump = true
                 doingJump = closeToGoal
 
@@ -2436,87 +2715,13 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
         end
     end
 
+    -- in the air, steering towards somewhere we can see. or on the ground, letting the path steer
     local inAirNoDestination = nil
     coroutine_yield()
-    -- off ground
-    if not iAmOnGround and aheadSegment then
+    if not iAmOnGround then
 
         if myTbl.IsJumping( self, myTbl ) or iAmSwimming then
-            local myNav = myTbl.GetTrueCurrentNavArea( self )
-            if not IsValid( myNav ) and currSegment then
-                myNav = currSegment.area
-
-            end
-
-            local smallJumpEnd = nil
-            local desiredSegmentPos = nil
-            local desiredSegmentMyHeight = nil
-            local nextAreaCenter = nil
-            local closestPoint = nil
-            local closestPointForgiving = nil
-            local jumpingDestinationOffset = nil
-            local destinationRelativeToBot = nil
-            local validJumpableBotRelative = nil
-            local validJumpablePathRelative = nil
-            local validJumpableHeightOffset = myTbl.moveAlongPathJumpingHeight
-
-            if myTbl.wasDoingJumpOverSmallObstacle then
-                smallJumpEnd = myTbl.jumpBlockClearPos
-
-            end
-            if aheadSegment.pos then
-                desiredSegmentPos = aheadSegment.pos
-
-            elseif currSegment.pos and not gapping then
-                desiredSegmentPos = currSegment.pos
-                desiredSegmentMyHeight = Vector( desiredSegmentPos.x, desiredSegmentPos.y, myPos.z )
-
-            end
-
-            if IsValid( nextPathArea ) then
-                local alreadyInTheArea = myArea and nextPathArea == myArea and myArea:Contains( myPos )
-                if not alreadyInTheArea then
-                    nextAreaCenter = nextPathArea:GetCenter() + ( fivePositiveZ * 2 )
-                    local big = math.max( nextPathArea:GetSizeX(), nextPathArea:GetSizeY() ) > 35
-
-                    if big then
-                        desiredSegmentPos = nil
-                        closestPoint = nextPathArea:GetClosestPointOnArea( myPos )
-                        closestPointForgiving = closestPoint + vector25Z
-                    end
-                    if big and ( nextAreaCenter.z - 20 ) < myPos.z then
-                        destinationRelativeToBot = Vector( nextAreaCenter.x, nextAreaCenter.y, myPos.z + 15 )
-
-                    end
-                end
-            end
-            if validJumpableHeightOffset then
-                local offset = Vector( 0, 0, validJumpableHeightOffset + simpleJumpMinHeight )
-                validJumpableBotRelative = myPos + offset
-                if desiredSegmentPos then
-                    validJumpablePathRelative = desiredSegmentPos + offset
-
-                end
-                if nextAreaCenter then
-                    jumpingDestinationOffset = nextAreaCenter + offset
-
-                end
-            end
-
-            -- build choose table, smaller num ones are checked first
-            -- each check here was added to fix bot traversing some kind of jump shape
-            local toChoose = {
-                smallJumpEnd, -- 1
-                desiredSegmentPos, -- 2
-                nextAreaCenter, -- 3
-                closestPoint, -- 4
-                closestPointForgiving, -- 5
-                jumpingDestinationOffset, -- 6
-                destinationRelativeToBot, -- 7
-                desiredSegmentMyHeight, -- 8
-                validJumpablePathRelative, -- 9
-                validJumpableBotRelative, -- 10
-            }
+            local toChoose = airCandidates( myTbl, myPos, myArea, nextPathArea, aheadSegment )
 
             if isFodder then coroutine_yield() end
 
@@ -2533,11 +2738,17 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
         coroutine_yield()
 
+    -- updating the path makes the engine jump the gap itself, a weak hop that also moves our goal past the gap
+    -- so we run at it ourselves, until our own jump goes
+    elseif iAmOnGround and gapping and not doPathUpdate then
+        myTbl.loco:Approach( gapLanding, 10000 )
+        if debugPath then debugoverlay.Line( myPos, gapLanding, 0.1, debugFollowJumpColor, true ) end
+
     elseif not isHandlingJump and iAmOnGround then
         myTbl.WasSetposCrouchJump = nil
         myTbl.wasADropTypeInterpretedAsAGap = nil
         doPathUpdate = true
-        --debugoverlay.Cross( aheadSegment.pos, 100, 0.1, color_white, true )
+        if debugPath then debugoverlay.Cross( aheadSegment.pos, 10, 0.1, debugFollowGoodColor, true ) end
 
     elseif isHandlingJump and not droptype and iAmOnGround then
         doPathUpdate = true
@@ -2552,17 +2763,17 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
 
         -- dampen sideways vel when in air
         local myVel = myTbl.loco:GetVelocity()
-        local newVel = myVel * 1
-        newVel.x = newVel.x * 0.9
-        newVel.y = newVel.y * 0.9
+        myVel.x = myVel.x * 0.9
+        myVel.y = myVel.y * 0.9
 
-        myTbl.loco:SetVelocity( newVel )
+        myTbl.loco:SetVelocity( myVel )
 
         coroutine_yield()
 
     end
 
-    if doPathUpdate then -- we're making progress!
+    -- making progress, or done
+    if doPathUpdate then
         if isFodder then coroutine_yield() end
 
         local distAhead = myPos:DistToSqr( currSegment.pos )
@@ -2571,12 +2782,13 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
         local catchupAfterAJump = aheadSegment.type ~= 0 and distAhead < myPos:DistToSqr( aheadSegment.pos ) and aheadSegment.length^2 < distAhead and terminator_Extras.PosCanSee( self:GetShootPos(), currSegment.pos )
 
         -- don't backtrack, we're already here!
-        if catchupAfterAJump or invalidJump then
-            self:InvalidatePath( "did a fake dropdown gap jump" )
+        if catchupAfterAJump then
+            self:InvalidatePath( "caught up to my path after a jump" )
             return false -- pls recalculate path!
 
         else
             myTbl.term_LastApproachPos = currSegment.pos
+            myTbl.term_LastPathGoal = currSegment.pos -- only ever a goal of our path, unlike term_LastApproachPos
 
             myTbl.DemandPathUpdates( self, myTbl ) -- tell aicore to update our path
 
@@ -2586,7 +2798,7 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
             local changeToSegment = currSegment.pos.z - myPos.z
 
             if changeToSegment > maxHeightChange * 1.25 then
-                --print( "invalid", changeToSegment, maxHeightChange * 2 )
+                if debugPath then debugoverlay.Text( myPos, "fell off my path, " .. math.Round( changeToSegment ) .. " below it", 5, false ) end
                 myTbl.terminator_FellOffPath = true
                 self:InvalidatePath( "i fell off my path" )
 
@@ -2595,8 +2807,8 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
     end
 
     local oldPathSegment = myTbl.oldWasClosePathSegment
-    if oldPathSegment ~= aheadSegment then -- moved along path, reset this
-        myTbl.oldWasClosePathSegment = aheadSegment
+    if oldPathSegment ~= aheadSegment.pos then -- moved along path, reset this
+        myTbl.oldWasClosePathSegment = aheadSegment.pos
         myTbl.beenCloseToTheBottomOfTheJump = nil
 
     end
@@ -2865,7 +3077,7 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
                 doJumpTowards = "towards1"
 
             end
-        elseif leaps and not doJumpTowards and not myTbl.GetIsFlatGroundToEnemy( self, myTbl ) and myTbl.CanJumpToPos( self, myTbl, pos ) then
+        elseif leaps and not doJumpTowards and not myTbl.CanGoStraightTo( self, myTbl, pos ) and myTbl.CanJumpToPos( self, myTbl, pos ) then
             doJumpTowards = "towards2"
             zToPos = zToPos + myTbl.JumpHeight
 
@@ -3606,6 +3818,7 @@ function ENT:OnLandOnGround( ent )
     if jumping then
         self.m_Jumping = false
         self.m_JumpingToPos = false
+        self.term_GapJumpLanding = nil
         self.nextPathJump = CurTime() + 0.15
 
         -- Restoring from jump
@@ -3968,20 +4181,60 @@ end
     Arg1: 
     Ret1: 
 --]]------------------------------------
+local cliffCheckInterval = 0.1 -- seconds, SetupSpeed runs every think, for every bot
+local fodderCliffCheckInterval = 0.4 -- fodder come in hordes
+
+ENT.CliffLookAheadMul = 2 -- how many stopping distances ahead we look for cliffs, past 1 so we slow before we're already braking at the edge
+
+-- are we heading off a cliff? looks CliffLookAheadMul stopping distances ahead, plus our own width
+-- stopping distance is from the speed we want, not the speed we're going
+-- or slowing down shrinks the look ahead, the cliff drops out of it, and we speed back up
+local function cliffAhead( self, myTbl, desiredSpeed )
+    local cur = CurTime()
+    if ( myTbl.term_NextCliffCheck or 0 ) > cur then return myTbl.term_CliffAhead end
+    myTbl.term_NextCliffCheck = cur + ( myTbl.IsFodder and fodderCliffCheckInterval or cliffCheckInterval )
+
+    local velocity = myTbl.loco:GetVelocity()
+    velocity.z = 0
+    local speed = velocity:Length()
+
+    local cliff = false
+    if speed > 10 then
+        local maxs = entMeta.OBBMaxs( self )
+        local stoppingDistance = desiredSpeed * desiredSpeed / ( 2 * math.max( myTbl.DecelerationSpeed, 1 ) )
+        local lookAhead = stoppingDistance * myTbl.CliffLookAheadMul + maxs.x * 2
+        local ahead = entMeta.GetPos( self ) + velocity * ( lookAhead / speed )
+        cliff = myTbl.IsAboutToRunOffCliff( self, myTbl, ahead )
+
+    end
+    myTbl.term_CliffAhead = cliff
+    return cliff
+
+end
+
 function ENT:SetupSpeed( myTbl )
     local speed = 0
 
     if myTbl.IsCrouching( self ) then
         speed = myTbl.ShouldWalk( self, myTbl ) and math.min( myTbl.WalkSpeed, myTbl.CrouchSpeed ) or myTbl.CrouchSpeed
     else
-        if myTbl.ShouldRun( self, myTbl ) then
+        local running = myTbl.ShouldRun( self, myTbl )
+        local walking = not running and myTbl.ShouldWalk( self, myTbl )
+
+        if running then
             speed = myTbl.RunSpeed
 
-        elseif myTbl.ShouldWalk( self, myTbl ) then
+        elseif walking then
             speed = myTbl.WalkSpeed
 
         else
             speed = myTbl.MoveSpeed
+
+        end
+
+        -- walk when we're about to run off a cliff, so we stop at the edge instead of sliding off it
+        if not walking and ( not myTbl.IsFodder or myTbl.HasBrains ) and not myTbl.IsControlledByPlayer( self, myTbl ) and cliffAhead( self, myTbl, speed ) then
+            speed = myTbl.WalkSpeed
 
         end
     end

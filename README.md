@@ -32,6 +32,7 @@ termhunter_dropuselessweapons 0/1 "Detect and drop useless weapons? Does not sto
 Bot debugging
 term_debugpath 0/1 "Debug terminator paths? Requires sv_cheats to be 1"
 term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on bot +use."
+term_debug_movealongpath 0/1 "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1"
 
 Perf debugging, finds laggy code running before the found yields. Each prints its report when turned off.
 term_debug_overbudgetyields 0/1 "Prints the yields whose work took a bot over its tick budget"
@@ -1128,6 +1129,47 @@ local area, pos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
 end )
 ```
 `ENT.GetSimpleGoalAreas( myNav )` gives you the areas themselves, if you want to choose differently.
+
+### Running around pits, ENT:SimplePathTo
+`GotoPosSimple` runs in a straight line, even when there's a pit in the way.
+`SimplePathTo` takes the same arguments, but runs around it.
+```lua
+ENT.SimplePathSettings = {
+    range = 1600, -- only start routing when the goal's this close
+}
+
+-- every think, while chasing
+myTbl.SimplePathTo( self, myTbl, enemyPos, 35, true )
+```
+It finds a short A* route on foot, pulls a string through it, and runs at each corner.
+It's cheap enough to rebuild every half second, so it keeps up with a moving enemy.
+When the navmesh says it can run straight there, it does, and doesn't search at all.
+Until there's a route, or when there's no way there on foot, it runs straight too, same as `GotoPosSimple`.
+
+When a new search fails, it keeps running the old route, as long as that still ends near the goal.
+
+`myTbl.IsOnSimplePath( self, myTbl )` is true while it's running a route, not straight at the goal.
+`myTbl.SimplePathDistanceLeft( self, myTbl )` is how far it has left to run, around corners. Measure progress with it, a route can lead away before it leads there.
+Every setting, and its default, is at the top of [simplepaths.lua](lua/entities/terminator_nextbot/simplepaths.lua).
+
+`myTbl.CanGoStraightTo( self, myTbl, pos )` is the check it runs, a raycast over the navmesh, through its connections. Its second return is where the line fell off the edge of the navmesh, if it did.
+`myTbl.CanWalkLineTo( self, myTbl, pos )` is only its middle line, right up to pos, uncached. Paths use it when their goal moves on, to catch the way to the next one cutting across a hole.
+`myTbl.IsAboutToRunOffCliff( self, myTbl, pos )` probes past that edge with a few hull traces. A wall isn't a cliff, nor is floor within `JumpHeight`, they could jump back up.
+Non-fodder bots, and fodder with `HasBrains`, use it while moving, they slow to a walk when a cliff is closer than they can stop.
+`ENT.CliffLookAheadMul` (2) is how many stopping distances ahead they look, stopping from the speed they want, not the speed they are going.
+
+`terminator_simplepath_debug 1` draws the routes, with `developer 1`.
+- Green is the string. Dark green is an old route it kept, because the latest search failed.
+- Cyan is running straight, because it can. Yellow is still searching, red is no route, running straight anyway.
+- Above the bot's head, how the last search went, and how many connections it checked.
+
+`terminator_straightline_debug` draws `CanGoStraightTo` checks, with `developer 1`. Any bot's, not just ones running `SimplePathTo`.
+- `1` is for watching a horde, one line per check, from the bot to where it asked about. Green when it can go straight, red when it can't.
+- `2` is for debugging the check itself, every line it tries: the middle one, one either side our half width out, and the short sideways walks finding where those start. It tries them all, even after one says no.
+  - Green along the floor as far as a line got, with a small cross at every area crossing. Steps show as short vertical lines.
+  - Red from where it fell off to where it was going, with a big cross where it fell off.
+  - "other floor" at the goal means the line got under them, but they're up on an overpass, or down under one.
+  - Cliff probes, down from past the edge. Green hit floor, orange is a wall, red found nothing, a cliff.
 
 
 ## Finding a spot nearby, ENT:findValidNavResult

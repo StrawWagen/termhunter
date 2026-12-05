@@ -296,6 +296,8 @@ elseif SERVER then
     include( "motionoverrides.lua" )
     -- pathing, flanking support
     include( "pathoverrides.lua" )
+    -- GotoPosSimple, but around pits, uses pathoverrides' A*
+    include( "simplepaths.lua" )
     -- enemyoverrides, crouching to look at enemies, hating killers, etc 
     include( "enemyoverrides.lua" )
     -- looking at things
@@ -1470,7 +1472,7 @@ function ENT:beatUpEnt( myTbl, ent, unstucking )
             local doorPos = myTbl.getBestPos( self, door )
             if terminator_Extras.PosCanSee( self:GetShootPos(), doorPos ) then
                 ent = door
-                myTbl.GotoPosSimple( self, myTbl, nil, doorPos, 10 )
+                myTbl.GotoPosSimple( self, myTbl, doorPos, 10 )
                 myTbl.ReallyAnger( self, 10 )
                 break
 
@@ -2438,6 +2440,21 @@ local function keepBackingUp( data, getBackupFrom )
             away:Normalize()
             goal = myPos + away * 100
 
+            -- straight back can be off a ledge, or into a pit, try sidestepping instead
+            if not meTbl.CanGoStraightTo( me, meTbl, goal ) then
+                local side = Vector( -away.y, away.x, 0 )
+                local left, right = myPos + side * 100, myPos - side * 100
+                if meTbl.CanGoStraightTo( me, meTbl, left ) then
+                    goal = left
+
+                elseif meTbl.CanGoStraightTo( me, meTbl, right ) then
+                    goal = right
+
+                else
+                    return -- cornered, standing still beats falling
+
+                end
+            end
         end
         meTbl.GotoPosSimple( me, meTbl, goal, 5 )
 
@@ -7199,10 +7216,16 @@ function ENT:DoDefaultTasks()
 
                             end
 
+                            local myTbl = entMeta.GetTable( self )
+
+                            -- the spots around them can be across a pit, or off a ledge
+                            if gotoPos ~= enemyPos and not myTbl.CanGoStraightTo( self, myTbl, gotoPos ) then
+                                gotoPos = enemyPos
+
+                            end
+
                             --debugoverlay.Cross( gotoPos, 10, 1, Color( 255,255,0 ) )
                             --print( self, duelType )
-
-                            local myTbl = entMeta.GetTable( self )
 
                             myTbl.GotoPosSimple( self, myTbl, gotoPos, 10 )
                             if self.DistToEnemy < 100 then

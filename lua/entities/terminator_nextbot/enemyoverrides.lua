@@ -1229,111 +1229,24 @@ function ENT:EnemyIsReachable( enemy )
 
 end
 
-do
-    local betweenPosVec = Vector( 0, 0, 0 )
-    local bottomPosVec = Vector( 0, 0, 0 )
-    local aheadPosOffsetMul = 2 -- 2x runspeed 
-    local resultTbl = {}
+--[[------------------------------------
+    Name: ENT:CanMoveRightUpToEnemy
+    Desc: Can we walk straight at the enemy, over the navmesh, without falling into a pit?
+        Made for deciding whether to start GotoPosSimple (ing) towards an enemy.
+        Leaping bots will simply jump over the gap.
+        See ENT:CanGoStraightTo, in simplepaths.lua.
+    Arg1: Entity | enemy | Enemy to check. Defaults to the current enemy.
+    Ret1: bool | true if we can, or the enemy's invalid. false if there's a pit, or a wall, in the way.
+--]]------------------------------------
+function ENT:CanMoveRightUpToEnemy( enemy )
+    local myTbl = entMeta.GetTable( self )
+    if myTbl.Term_Leaps then return true end
 
-    local posIsDisplacement = terminator_Extras.posIsDisplacement
-    local posIsUnderDisplacement = terminator_Extras.posIsUnderDisplacement
+    enemy = enemy or self:GetEnemy()
+    if not IsValid( enemy ) then return true end
 
-    --[[------------------------------------
-        Name: ENT:GetIsFlatGroundToEnemy
-        Desc: Is there ground under the point halfway to the enemy, or a drop we'd fall into?
-            Enemy pos is clamped to RunSpeed * aheadPosOffsetMul away first, so far-off pits we won't reach soon don't count.
-            Traces down 2x StepHeight from that single midpoint, so it only samples that one spot, not the whole path.
-            Cached per caller for 0.5s.
-            Cache persists if enemy changes, very lazy check.
-            NOTE: use CanMoveRightUpToEnemy instead for bots that might have children classes that can .Term_Leaps
-        Arg1: table | myTbl | Optimisation, entMeta.GetTable( self )
-        Arg2: Entity | enemy | Enemy to check. Defaults to the current enemy. Only read on a cache miss.
-        Ret1: bool | true if there's ground there, false if it's a drop. nil if the enemy is invalid.
-    --]]------------------------------------
-    function ENT:GetIsFlatGroundToEnemy( myTbl, enemy )
-        local nextCache = myTbl.term_NextWasFlatToEnemyCache
+    return myTbl.CanGoStraightTo( self, myTbl, entMeta.GetPos( enemy ) )
 
-        if nextCache and nextCache > CurTime() then
-            local cachedWasFlat = myTbl.term_CachedWasFlatGroundToEnemy
-            if cachedWasFlat ~= nil then return cachedWasFlat end
-
-        end
-
-        myTbl.term_NextWasFlatToEnemyCache = CurTime() + 0.5
-
-        enemy = enemy or self:GetEnemy()
-        if not IsValid( enemy ) then
-            myTbl.term_CachedWasFlatGroundToEnemy = true
-            return true
-
-        end
-
-        local enemyPos = entMeta.GetPos( enemy )
-        local myPos = entMeta.GetPos( self )
-        local offsX = enemyPos.x - myPos.x
-        local offsY = enemyPos.y - myPos.y
-        local offsZ = enemyPos.z - myPos.z
-
-        local dist = math.sqrt( offsX * offsX + offsY * offsY + offsZ * offsZ )
-        local maxDist = myTbl.RunSpeed * aheadPosOffsetMul
-        local halfScale = 0.5
-        if dist > maxDist then
-            halfScale = halfScale * ( maxDist / dist )
-
-        end
-
-        betweenPosVec.x = myPos.x + offsX * halfScale
-        betweenPosVec.y = myPos.y + offsY * halfScale
-        betweenPosVec.z = myPos.z + offsZ * halfScale
-
-        bottomPosVec.x = betweenPosVec.x
-        bottomPosVec.y = betweenPosVec.y
-        bottomPosVec.z = betweenPosVec.z + -( myTbl.StepHeight * 2 )
-
-        local traceDat = {
-            mask = bit.bor( MASK_SOLID_BRUSHONLY, CONTENTS_MONSTERCLIP ),
-            start = betweenPosVec,
-            endpos = bottomPosVec,
-            output = resultTbl,
-        }
-
-        util.TraceLine( traceDat )
-
-        local flatTo = resultTbl.Hit or resultTbl.StartSolid
-        if not flatTo and posIsDisplacement( myPos ) then
-            -- expensive!
-            myTbl.term_NextWasFlatToEnemyCache = CurTime() + 1
-            local underDisplacement = posIsUnderDisplacement( resultTbl.HitPos )
-            if underDisplacement then
-                flatTo = true
-
-            end
-        end
-        myTbl.term_CachedWasFlatGroundToEnemy = flatTo
-        return flatTo
-
-    end
-
-    --[[------------------------------------
-        Name: ENT:CanMoveRightUpToEnemy
-        Desc: Can we walk straight at the enemy without falling into a drop?
-            Made for deciding whether to start GotoPosSimple (ing) towards an enemy
-            Leaping enemies will simply jump over the gap
-        Arg1: Entity | enemy | Enemy to check. Defaults to the current enemy.
-        Ret1: bool | true if we can, false if there's a drop in the way.
-    --]]------------------------------------
-    function ENT:CanMoveRightUpToEnemy( enemy )
-        local myTbl = entMeta.GetTable( self )
-        if myTbl.Term_Leaps then return true end
-
-        return myTbl.GetIsFlatGroundToEnemy( self, myTbl, enemy )
-
-    end
-
-    hook.Add( "terminator_nextbot_noterms_exist", "term_cleanup_flatground_resulttbl", function()
-        table.Empty( resultTbl )
-
-    end )
 end
 
 do

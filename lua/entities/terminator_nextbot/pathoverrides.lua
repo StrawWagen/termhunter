@@ -63,8 +63,8 @@ function ENT:getCachedPathSegments( myTbl )
     myTbl = myTbl or entMeta.GetTable( self )
     local path = myTbl.GetPath( self, myTbl )
     local pathEnd = path:GetEnd()
-    local lastEnd = self.lastCachedPathEnd or vector_origin
-    if pathEnd == lastEnd then return self.cachedPathSegments end
+    local lastEnd = self.lastCachedPathEnd
+    if lastEnd and pathEnd == lastEnd then return self.cachedPathSegments end
 
     local segments = path:GetAllSegments()
     self.cachedPathSegments = segments
@@ -685,6 +685,10 @@ function ENT:NavMeshPathCostGenerator( locoData, toArea, fromArea, ladder, connD
     end
 
     local deltaZ = navMeta.ComputeAdjacentConnectionHeightChange( fromArea, toArea )
+
+    -- simple paths walk around big drops, full paths only dislike them, see below
+    local maxDrop = locoData.maxDrop
+    if maxDrop and deltaZ < -maxDrop then return -1 end
 
     local stepHeight = locoData.stepHeight
     local jumpHeight = locoData.jumpHeight
@@ -1401,7 +1405,8 @@ local adjacentCacheLifetime = 60
 local adjacentCaches
 local adjacentCachesMadeAt = -math.huge
 
-local function adjacentAreasSkippingLadders( area, canUseLadders )
+-- the cached list itself, every bot shares it. read only, entries and all
+local function sharedAdjacentDatas( area, canUseLadders )
     local now = SysTime()
     if now - adjacentCachesMadeAt > adjacentCacheLifetime or NavConnectionsChangedSince( adjacentCachesMadeAt ) then
         adjacentCaches = { [true] = {}, [false] = {} }
@@ -1418,7 +1423,20 @@ local function adjacentAreasSkippingLadders( area, canUseLadders )
         cache[id] = datas
 
     end
-    return tableCopySimple( datas ) -- every bot shares the cached list, never hand it out. the entries inside are shared too, read only
+    return datas
+
+end
+-- { area, dist, dir } per neighbour, see CNavArea:GetAdjacentAreaDistances. read only
+terminator_Extras.SharedAdjacentDatas = sharedAdjacentDatas
+
+hook.Add( "terminator_nextbot_noterms_exist", "clear_adjacentcaches", function()
+    adjacentCaches = nil
+    adjacentCachesMadeAt = -math.huge
+
+end )
+
+local function adjacentAreasSkippingLadders( area, canUseLadders )
+    return tableCopySimple( sharedAdjacentDatas( area, canUseLadders ) ) -- the entries inside are still shared, read only
 end
 
 -- return "path" of navareas that get us where we're going
@@ -1563,6 +1581,8 @@ local function buildLocoData( me, myTbl )
 
     }
 end
+-- for searches that start from a bot's usual costs, then change some, see simplepaths.lua
+terminator_Extras.BuildPathLocoData = buildLocoData
 
 -- actually finds the paths, on coroutine
 -- to use this without a term, supply a NavMeshPathCostGenerator ( see ENT:NavMeshPathCostGenerator ) and a locoData for it to read
