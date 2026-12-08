@@ -131,7 +131,7 @@ function ENT:BehaveUpdate( interval )
             threads.motionCor = nil
             threads.playerControlCor = nil
             threads.disabledCor = {
-                cor = coroutine.create( function( self, myTbl ) myTbl.DisabledBehaviourCoroutine( self, myTbl ) end, self:GetClass() ),
+                cor = coroutine.create( function( self, myTbl ) myTbl.DisabledBehaviourCoroutine( self, myTbl ) end ),
 
             }
         end
@@ -165,7 +165,7 @@ function ENT:BehaveUpdate( interval )
             threads.motionCor = nil
             threads.disabledCor = nil
             threads.playerControlCor = {
-                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPlayerControlCoroutine( self, myTbl ) end, self:GetClass() ),
+                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPlayerControlCoroutine( self, myTbl ) end ),
 
             }
         end
@@ -176,14 +176,14 @@ function ENT:BehaveUpdate( interval )
         if not threads.priorityCor then
             updated = true
             threads.priorityCor = {
-                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPriorityCoroutine( self, myTbl ) end, self:GetClass() ),
+                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPriorityCoroutine( self, myTbl ) end ),
 
             }
         end
         if not threads.motionCor then
             updated = true
             threads.motionCor = {
-                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourMotionCoroutine( self, myTbl ) end, self:GetClass() ),
+                cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourMotionCoroutine( self, myTbl ) end ),
                 onDone = function( self, myTbl )
                     local demanded = myTbl.m_PathUpdatesDemanded
                     if demanded <= 0 then return end
