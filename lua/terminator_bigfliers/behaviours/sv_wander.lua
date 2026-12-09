@@ -1,6 +1,6 @@
 -- where a flyer goes when it's got nothing better to do
 -- left alone it drifts off to the map's edge, so it spends some of its time heading for where players hang out
-local flightNavigator = terminator_Extras.flightNavigator
+local navigator = terminator_Extras.bigFliersNavigator
 
 -- a spot players have been, picked at random weighted by how much
 -- it's not trying to get there, just to stay near people
@@ -101,8 +101,8 @@ end
 
 -- call each think while wandering, then Steer to what it returns
 -- uses cfg.wanderHeight, how high above the floor to wander
-function flightNavigator.WanderPos( ent )
-    local navData = ent.term_FlightNav
+function navigator.WanderPos( ent )
+    local navData = ent.term_BigFliersNav
     local cfg = navData.cfg
 
     -- hot and lazy take turns, lazy fills in when there's no heat
@@ -129,7 +129,7 @@ function flightNavigator.WanderPos( ent )
 end
 
 -- call when Steer gives up on a wander pos, it picks a fresh phase
-function flightNavigator.RestartWander( ent )
-    ent.term_FlightNav.wanderPhaseEnd = 0
+function navigator.RestartWander( ent )
+    ent.term_BigFliersNav.wanderPhaseEnd = 0
 
 end

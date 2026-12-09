@@ -73,6 +73,13 @@ terminator_areapatching_debugging 0/1 "Enable areapatcher debug-prints/visualize
 Workshop content
 terminator_myworkshopcontentids_ondemand 0/1 "Should clients download terminator nextbots' ENT.MyWorkshopContentIds when they first see one, instead of at join? For dedicated servers that don't want everyone downloading everything. Needs a map change."
 terminator_workshopcontent_download 0/1 "Clientside. Download and mount workshop content the server or bots need? Without it some models and materials may be missing."
+
+Big vehicles, footholds and routes for striders and the like. Drawing needs developer 1.
+terminator_bigvehicle_debug_footholds 0/1 "Draw the footholds near each climber?"
+terminator_bigvehicle_debug_routes 0/2 "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're in too"
+terminator_bigvehicle_route <body name> "Admin. A route from where you stand to where you're looking, redrawn while it bakes"
+terminator_bigvehicle_rebuildroutes "Admin. Builds every body's routes over, keeps the footholds"
+terminator_bigvehicle_rebuildfootholds "Admin. Forgets every foothold, and the routes with them"
 ```
 
 

@@ -1,5 +1,5 @@
-local flightNavigator = terminator_Extras.flightNavigator
-local rayHitsTriggerPush = flightNavigator.RayHitsTriggerPush
+local navigator = terminator_Extras.bigFliersNavigator
+local rayHitsTriggerPush = navigator.RayHitsTriggerPush
 
 -- finds a hull-sized corridor from a point out to the skybox, somewhere a flyer can enter the map from
 -- one random attempt per Step, each failure loosens the search, so call it every think until it finds one
@@ -18,7 +18,7 @@ local triggerPushHitsBeforeIgnoring = 25
 --   corridorHull  half-width of the widest corridor we look for
 --   minHull       half-width of the narrowest, also the corridor's half-height
 --   debugConVar   optional, draws the traces
-function flightNavigator.NewSkyCorridorSearch( cfg )
+function navigator.NewSkyCorridorSearch( cfg )
     local search = setmetatable( { cfg = cfg }, SkyCorridorSearch )
     search:Reset()
 

@@ -1,0 +1,40 @@
+terminator_Extras = terminator_Extras or {}
+
+-- every number you'd tune on what big vehicles share, the footholds and the routes over them, grouped by what it changes
+-- nothing here is one body's, a body's own numbers go to routes.Register, or live with the body
+-- saving this file reaches every bigvehicle file, they all read these same tables
+local cfg = terminator_Extras.bigVehicleCfg or {}
+terminator_Extras.bigVehicleCfg = cfg
+
+-- refills the table in place, so a file holding it sees the new numbers
+local function define( name, values )
+    local tbl = cfg[name] or {}
+    table.Empty( tbl )
+    for key, value in pairs( values ) do tbl[key] = value end
+    cfg[name] = tbl
+
+end
+
+define( "Foothold", {
+    -- what a foothold's on, a door, a breakable wall, moved this far or turned this much, it's gone, and a foot on it lets go
+    -- a loose prop settling shouldn't count
+    hostMovedDistance = 2,
+    hostMovedDegrees = 2,
+    -- a coarse build traces every this many lattice lines each way, 2 is a quarter of them, see Coarse in sv_footholds.lua
+    -- has to divide a chunk's 30 cells, changed live, chunks already built keep the old lines, terminator_bigvehicle_rebuildfootholds after
+    coarseEvery = 2,
+} )
+
+-- the routes, over chunks of footholds, see sv_routes.lua
+-- how a body prices its chunks is its own, see weights in routes.Register
+define( "Routes", {
+    portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
+    buildSecondsPerTick = 0.002, -- building the routes, shared by every body
+    expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
+    penaltyFadeSeconds = 60, -- routes.Penalize's extra cost fades to nothing over this
+} )
+
+-- how much it costs the server
+define( "Cost", {
+    buildSecondsPerTick = 0.003, -- building footholds, shared by every body
+} )

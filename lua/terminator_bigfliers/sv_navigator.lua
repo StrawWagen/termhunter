@@ -2,11 +2,11 @@ terminator_Extras = terminator_Extras or {}
 
 -- bump-roomba steering for path_track flyers, npc_helicopter, npc_combinegunship, npc_combinedropship
 -- every think, fan out hull traces around where we want to go, score where they land, point the track at the best
--- start at flightNavigator.Attach, once, then each think UpdateVelocity, then Steer, they're at the bottom
+-- start at navigator.Attach, once, then each think UpdateVelocity, then Steer, they're at the bottom
 
 -- kept across autorefresh, the sky corridor and the wander add their functions to this
-local flightNavigator = terminator_Extras.flightNavigator or {}
-terminator_Extras.flightNavigator = flightNavigator
+local navigator = terminator_Extras.bigFliersNavigator or {}
+terminator_Extras.bigFliersNavigator = navigator
 
 local function isDebugging( navData )
     local debugConVar = navData.cfg.debugConVar
@@ -22,7 +22,7 @@ end
 local cachedTriggerPushes = {}
 local triggerPushCacheTime = 0
 
-function flightNavigator.RayHitsTriggerPush( origin, offset )
+function navigator.RayHitsTriggerPush( origin, offset )
     local cur = CurTime()
     if triggerPushCacheTime < cur then
         cachedTriggerPushes = ents.FindByClass( "trigger_push" )
@@ -47,7 +47,7 @@ function flightNavigator.RayHitsTriggerPush( origin, offset )
 
 end
 
-local rayHitsTriggerPush = flightNavigator.RayHitsTriggerPush
+local rayHitsTriggerPush = navigator.RayHitsTriggerPush
 
 --[[------------------------------------
     The track
@@ -163,7 +163,7 @@ local function escapeTheVoid( ent, navData )
     navData.lastBestPenalty = nil
 
     if isDebugging( navData ) then
-        permaPrint( "flightnav escaped the void" )
+        permaPrint( "bigfliers escaped the void" )
 
     end
     return true
@@ -282,20 +282,20 @@ end
 --   wanderHeight               above the floor, for WanderPos, see behaviours/sv_wander
 --   debugConVar                optional, draws the traces
 -- call after Spawn, ent has to take the SetTrack input
-function flightNavigator.Attach( ent, cfg, firstGoalPos )
+function navigator.Attach( ent, cfg, firstGoalPos )
     local navData = {
         cfg = cfg,
-        trackName = "terminator_flightnav_track_" .. ent:GetCreationID(),
+        trackName = "terminator_bigfliers_track_" .. ent:GetCreationID(),
         measuredVel = Vector( 0, 0, 0 ),
         unstuckDist = 0,
         awayFromIdealTime = 0,
     }
-    ent.term_FlightNav = navData
+    ent.term_BigFliersNav = navData
 
     -- hard unstuck and the wander head where players have been
     terminator_Extras.PopularAreas.Want( ent )
 
-    ent:CallOnRemove( "terminator_flightnav_removetrack", function()
+    ent:CallOnRemove( "terminator_bigfliers_removetrack", function()
         SafeRemoveEntity( navData.track )
 
     end )
@@ -311,8 +311,8 @@ end
 
 -- call once per think, before Steer
 -- measured from position, not GetVelocity
-function flightNavigator.UpdateVelocity( ent )
-    local navData = ent.term_FlightNav
+function navigator.UpdateVelocity( ent )
+    local navData = ent.term_BigFliersNav
     local myPos = ent:GetPos()
     local now = CurTime()
 
@@ -329,14 +329,14 @@ function flightNavigator.UpdateVelocity( ent )
 end
 
 -- flat out at this speed, walls or not, nil goes back to the cfg's limits
-function flightNavigator.SetSpeedOverride( ent, speed )
-    ent.term_FlightNav.speedOverride = speed
+function navigator.SetSpeedOverride( ent, speed )
+    ent.term_BigFliersNav.speedOverride = speed
 
 end
 
 -- grows while we're stuck, shrinks back to 0 once we're moving
-function flightNavigator.GetUnstuckDist( ent )
-    return ent.term_FlightNav.unstuckDist
+function navigator.GetUnstuckDist( ent )
+    return ent.term_BigFliersNav.unstuckDist
 
 end
 
@@ -417,7 +417,7 @@ local function unstick( ent, navData, loveSkybox )
     if colliding and curSpeed < 250 and seeSoft then
         teleportTo( ent, navData, unstuckEscapePos )
         if debugging then
-            permaPrint( "flightnav unstuck 1" )
+            permaPrint( "bigfliers unstuck 1" )
             debugoverlay.SweptBox(
                 collideTrStruc.start,
                 collideTrStruc.endpos,
@@ -440,7 +440,7 @@ local function unstick( ent, navData, loveSkybox )
         damageInfo:SetDamagePosition( collisionCheckTrace.HitPos )
         ent:TakeDamageInfo( damageInfo )
         if debugging then
-            permaPrint( "flightnav unstuck 2" )
+            permaPrint( "bigfliers unstuck 2" )
             debugoverlay.SweptBox(
                 collideTrStruc.start,
                 collideTrStruc.endpos,
@@ -458,7 +458,7 @@ local function unstick( ent, navData, loveSkybox )
     elseif not colliding and curSpeed <= 5 then
 
         if debugging then
-            permaPrint( "flightnav unstuck 3 ", navData.unstuckDist )
+            permaPrint( "bigfliers unstuck 3 ", navData.unstuckDist )
             debugoverlay.SweptBox(
                 collideTrStruc.start,
                 collideTrStruc.endpos,
@@ -509,8 +509,8 @@ end
 -- moves us towards idealMovePos, around whatever's in the way
 -- loveSkybox, flying into the skybox is the goal, not an obstacle
 -- returns true when we've spent too long heading away from idealMovePos, it's probably unreachable
-function flightNavigator.Steer( ent, idealMovePos, loveSkybox )
-    local navData = ent.term_FlightNav
+function navigator.Steer( ent, idealMovePos, loveSkybox )
+    local navData = ent.term_BigFliersNav
     local cfg = navData.cfg
     local debugging = isDebugging( navData )
 
