@@ -1,13 +1,14 @@
 -- the task runner, the terminator's, for anything with a brain made of tasks, terminators and big vehicles alike
 --
--- terminator_Extras.Tasks.Attach( ENT ) -- as its file loads, StartTask, RunTask, TaskComplete and the rest become its methods
--- terminator_Extras.Tasks.Init( self, taskList ) -- in its Initialize, a body that builds its own task list, the terminator has SetupTasks
--- terminator_Extras.Tasks.Behave( self ) -- every think, a body that isn't a nextbot, the terminator runs its tasks from its coroutines
+-- terminator_Extras.Tasks.Init( ent, taskList ) -- first thing when it spawns, readies the runner's tables, no callbacks run
+-- terminator_Extras.Tasks.Startup( ent ) -- once it's ready for its tasks' OnStarts, starts every one marked StartsOnInitialize, the terminator's is in SetupTasks
+-- terminator_Extras.Tasks.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the runner's methods without a copy each
+-- terminator_Extras.Tasks.Behave( ent ) -- every think, a body that isn't a nextbot, the terminator runs its tasks from its coroutines
 --
 -- a task is a table of callbacks, OnStart, OnEnd, OnComplete, OnFail, BehaveUpdateMotion, any event RunTask is asked to run
 -- each gets the entity and the task's own data, see StartTask, and whatever RunTask was handed
 -- term_debugtasks prints every start, and keeps a history of movement tasks, +use dumps it
--- entities attach as they load, after every autorun, saving this file gives every attached class the new functions
+-- classes attach as they load, after every autorun, saving this file gives everything attached the new functions
 terminator_Extras = terminator_Extras or {}
 
 local Tasks = terminator_Extras.Tasks or {}
@@ -54,14 +55,24 @@ local methods = {}
 function methods:RunTask( event, ... )
     local myTbl = entMeta.GetTable( self )
     local m_ActiveTasksNum = myTbl.m_ActiveTasksNum
-    if not m_ActiveTasksNum then return end
 
+    -- cached as hollow, no callbacks in here, cache is reset after some time, or when a new task is started
     local hollowEvents = myTbl.m_HollowEventCache
-    if hollowEvents and hollowEvents[event] then return end -- cached as hollow, no callbacks in here, cache is reset after some time, or when a new task is started below
+    if hollowEvents then
+        if CurTime() >= myTbl.m_HollowEventCacheExpires then
+            hollowEvents = nil
+            myTbl.m_HollowEventCache = nil
+
+        elseif hollowEvents[event] then
+            return
+
+        end
+    end
 
     local m_TaskList = myTbl.m_TaskList
     local passedTasks = {}
     local yieldable
+    -- TODO: remove the isfunction check when gmod updates to make coroutine_isyieldable reliably exist
     if not isfunction( coroutine_isyieldable ) or not myTbl.IsFodder then
         yieldable = false
 
@@ -72,10 +83,10 @@ function methods:RunTask( event, ... )
     local wasCallback
     local k = 1
     while true do
-        local currTask = m_ActiveTasksNum[k]
-        if not currTask then break end -- no more tasks
+        local data = m_ActiveTasksNum[k]
+        if not data then break end -- no more tasks
 
-        local task = currTask[1]
+        local task = data.myTaskName
 
         if passedTasks[task] then -- already passed this task
             k = k + 1
@@ -97,7 +108,6 @@ function methods:RunTask( event, ... )
 
             end
 
-            local data = currTask[2] -- task data
             local beforeCalledCount = #m_ActiveTasksNum
             if yieldable and not before then
                 before = SysTime()
@@ -109,7 +119,7 @@ function methods:RunTask( event, ... )
                 before = SysTime()
 
                 -- the other coroutine can end or start tasks while we're yielded, dont run a dead task's callback
-                if m_ActiveTasksNum[k] ~= currTask then continue end
+                if m_ActiveTasksNum[k] ~= data then continue end
 
             end
 
@@ -126,7 +136,7 @@ function methods:RunTask( event, ... )
             if #m_ActiveTasksNum == beforeCalledCount then continue end -- no tasks were added/removed, dont need to retrace
             while k > 0 do -- tasks were added/removed, retrace to find the current task
                 local cv = m_ActiveTasksNum[k]
-                if cv == currTask then break end
+                if cv == data then break end
 
                 k = k - 1
 
@@ -146,15 +156,10 @@ function methods:RunTask( event, ... )
                 cacheTime = 10 -- fodder bots are not important, so we can cache them longer
 
             end
-            timer.Simple( cacheTime, function()
-                myTbl.m_HollowEventCache = nil -- reset cache eventually
-
-            end )
-        end
-        if not hollowEvents[event] then
-            hollowEvents[event] = true
+            myTbl.m_HollowEventCacheExpires = CurTime() + cacheTime
 
         end
+        hollowEvents[event] = true
     end
 end
 
@@ -214,8 +219,8 @@ end
     Name: NEXTBOT:StartTask
     Desc: Starts a task with given name and data.
     Arg1: string | task | Task name.
-    Arg2: table | data | Task data.
-    Arg3: string | reason | Reason for starting task, used for debugging, can also be passed as Arg2 if no data is needed.
+    Arg2: table | data | Task data. The task keeps this table while it runs, hand each start a fresh one.
+    Arg3: string | reason | Why it's starting, for term_debugtasks. Required, starting one without a reason errors. Can be passed as Arg2 if no data is needed.
 --]]------------------------------------
 function methods:StartTask( task, data, reason )
     if isstring( data ) then -- if data is a string, it is the reason for starting the task
@@ -237,7 +242,7 @@ function methods:StartTask( task, data, reason )
             ErrorNoHaltWithStack( self, " tried to start already active task: ", task, " with reason: ", reason )
             permaPrint( "-------------------------------------------------" )
 
-            local fragment = { time = SysTime(), isAlready = true, taskReason = "!!!! TRIED TO START ALREADY" .. task .. " " .. reason }
+            local fragment = { time = SysTime(), isAlready = true, taskReason = "!!!! TRIED TO START ALREADY" .. task .. " " .. tostring( reason ) }
 
             -- put it in there too
             table.insert( myTbl.taskHistory, fragment )
@@ -247,8 +252,8 @@ function methods:StartTask( task, data, reason )
 
     end
 
-    if not reason then -- This is an essential debugging tool, Use it.
-        ErrorNoHaltWithStack( "NEXTBOT:StartTask with NO reason!" .. task )
+    if not reason then -- This is an essential debugging tool, Use it. Errors, but still starts, a missing reason shouldn't break a bot
+        ErrorNoHaltWithStack( "NEXTBOT:StartTask with NO reason! " .. task )
 
     end
 
@@ -262,11 +267,7 @@ function methods:StartTask( task, data, reason )
     myTbl.m_ActiveTasks[task] = data
 
     local m_ActiveTasksNum = myTbl.m_ActiveTasksNum
-    if not m_ActiveTasksNum then
-        m_ActiveTasksNum = {}
-        myTbl.m_ActiveTasksNum = m_ActiveTasksNum
-    end
-    m_ActiveTasksNum[#m_ActiveTasksNum + 1] = { task, data }
+    m_ActiveTasksNum[#m_ActiveTasksNum + 1] = data
 
     myTbl.m_HollowEventCache = nil -- reset hollow event cache
 
@@ -283,7 +284,7 @@ function methods:StartTask( task, data, reason )
     -- yes, memory leak, never activates under normal circumstances tho, only if term_debugtasks is 1
     myTbl.taskHistory = myTbl.taskHistory or {}
 
-    local fragment = { time = SysTime(), taskReason = task .. " " .. reason }
+    local fragment = { time = SysTime(), taskReason = task .. " " .. tostring( reason ) }
 
     table.insert( myTbl.taskHistory, fragment )
 
@@ -291,11 +292,13 @@ end
 
 -- Removes a task from both the lookup table and the ordered list.
 local function removeActiveTask( self, task )
-    self.m_ActiveTasks[task] = nil
+    local m_ActiveTasks = self.m_ActiveTasks
+    local data = m_ActiveTasks[task]
+    m_ActiveTasks[task] = nil
 
     local m_ActiveTasksNum = self.m_ActiveTasksNum
     for i = 1, #m_ActiveTasksNum do
-        if m_ActiveTasksNum[i][1] == task then
+        if m_ActiveTasksNum[i] == data then
             table.remove( m_ActiveTasksNum, i )
             break
 
@@ -305,8 +308,13 @@ end
 
 -- Shared body of TaskComplete/TaskFail: run the end event ( OnComplete or OnFail ),
 -- then OnEnd, then delete the task. Callbacks run while the task is still active.
-local function endTask( self, task, endEvent )
+local function endTask( self, task, endEvent, reason )
     if not self:IsTaskActive( task ) then return end
+
+    if printTasks then
+        permaPrint( self:EntIndex(), endEvent, task, tostring( reason ) )
+
+    end
 
     self:RunCurrentTask( task, endEvent )
     self:RunCurrentTask( task, "OnEnd" )
@@ -319,10 +327,11 @@ end
     Name: NEXTBOT:TaskComplete
     Desc: Calls 'OnComplete' and 'OnEnd' task callbacks and deletes task. Does nothing if given task not started.
     Arg1: any | task | Task name.
+    Arg2: string | reason | Optional, why it's ending, term_debugtasks prints it.
     Ret1:
 --]]------------------------------------
-function methods:TaskComplete( task )
-    endTask( self, task, "OnComplete" )
+function methods:TaskComplete( task, reason )
+    endTask( self, task, "OnComplete", reason )
 
 end
 
@@ -330,10 +339,11 @@ end
     Name: NEXTBOT:TaskFail
     Desc: Calls 'OnFail' and 'OnEnd' task callbacks and deletes task. Does nothing if given task is not started.
     Arg1: any | task | Task name.
+    Arg2: string | reason | Optional, why it's ending, term_debugtasks prints it.
     Ret1:
 --]]------------------------------------
-function methods:TaskFail( task )
-    endTask( self, task, "OnFail" )
+function methods:TaskFail( task, reason )
+    endTask( self, task, "OnFail", reason )
 
 end
 
@@ -345,7 +355,7 @@ local function endInto( self, endFn, data, task, newData, reason )
         return
 
     end
-    endFn( self, from )
+    endFn( self, from, reason )
     self:StartTask( task, newData, reason )
 
 end
@@ -386,12 +396,11 @@ end
 --]]------------------------------------
 function methods:KillAllTasksWith( withStr )
     local m_ActiveTasksNum = self.m_ActiveTasksNum
-    if not m_ActiveTasksNum then return end
 
     -- TaskFail removes from m_ActiveTasksNum, and OnEnd callbacks can start new tasks, so pick them out first
     local toKill = {}
     for _, activeTaskDat in ipairs( m_ActiveTasksNum ) do
-        local taskName = activeTaskDat[1]
+        local taskName = activeTaskDat.myTaskName
         if string_find( taskName, withStr ) then
             toKill[#toKill + 1] = taskName
 
@@ -414,46 +423,64 @@ end
     Attaching
 --------------------------------------]]
 
--- every class table Attach copied onto, so saving this file reaches them, weak, a class's old table goes when it's refreshed
+-- every table Attach copied onto, classes and engine npcs, so saving this file reaches them
+-- weak, a class's old table goes when it's refreshed, an npc's when it's removed
 Tasks.attached = Tasks.attached or setmetatable( {}, { __mode = "k" } )
--- every function Attach has ever copied, so a class's own override is never overwritten by a refresh
+-- every function Attach has ever copied, so a table's own override is never overwritten by a refresh
 Tasks.ours = Tasks.ours or setmetatable( {}, { __mode = "k" } )
 for _, fn in pairs( methods ) do Tasks.ours[fn] = true end
 
 --[[---
     Tasks.Attach
-    @desc Makes the runner ENT's, StartTask, RunTask, TaskComplete and the rest, as it loads.
-        Copied, not wrapped, they cost what they always have. A method ENT defines itself is left alone.
-    @param ENT table, the class's
+    @desc Makes the runner a table's methods, StartTask, RunTask, TaskComplete and the rest.
+        Hand it a class's ENT as its file loads, every one of that class gets them.
+        Or one entity's GetTable(), for an engine npc with no class, Init does this for you.
+        Copied, not wrapped, they cost what they always have. A method the table defines itself is left alone.
+    @param tbl table, a class's ENT, or an entity's GetTable()
 ---]]
-function Tasks.Attach( ENT )
-    Tasks.attached[ENT] = true
+function Tasks.Attach( tbl )
+    Tasks.attached[tbl] = true
     for name, fn in pairs( methods ) do
-        local own = rawget( ENT, name )
-        if own == nil or Tasks.ours[own] then ENT[name] = fn end
+        local own = rawget( tbl, name )
+        if own == nil or Tasks.ours[own] then tbl[name] = fn end
 
     end
 end
 
-for ENT in pairs( Tasks.attached ) do Tasks.Attach( ENT ) end
+for tbl in pairs( Tasks.attached ) do Tasks.Attach( tbl ) end
 
 --[[------------------------------------
     Bodies
-    for anything with tasks that isn't a terminator, the terminator builds its own list, see its SetupTasks
+    how anything runs its tasks, Init when it spawns, Startup once it's ready, Behave every think if it isn't a nextbot
 --------------------------------------]]
 
 --[[---
     Tasks.Init
-    @desc Readies ent's tasks, and starts every one marked StartsOnInitialize. Once, in its Initialize.
-    @param ent Entity, its class Attached
-    @param taskList table, [name] = task. It's read by name every call, a list shared by every one of a kind, and refilled in place when its file's saved, reaches tasks already running.
+    @desc Readies ent's runner, the only place its tables are made. No callbacks run, Startup starts its tasks.
+        First thing when it spawns, so anything running or adding its tasks early finds them empty, not missing.
+        Its class didn't Attach, it gets its own copy of the runner's methods, how an engine npc gets them.
+    @param ent Entity
+    @param taskList table, optional, [name] = task. Kept, not copied, it's read by name every call, so refilling it in place reaches tasks already running.
+        Without one it starts empty, to fill before Startup, the terminator copies its TaskList in.
 ---]]
 function Tasks.Init( ent, taskList )
     local myTbl = entMeta.GetTable( ent )
-    myTbl.m_TaskList = taskList
-    myTbl.m_ActiveTasks = {}
-    myTbl.m_ActiveTasksNum = {}
-    for name, task in SortedPairs( taskList ) do
+    if not ent.StartTask then Tasks.Attach( myTbl ) end
+    myTbl.m_TaskList = taskList or {}
+    myTbl.m_ActiveTasks = {} -- [name] = data
+    myTbl.m_ActiveTasksNum = {} -- the same data tables, in the order they started, the order RunTask runs them in
+
+end
+
+--[[---
+    Tasks.Startup
+    @desc Starts every task marked StartsOnInitialize, their OnStarts run here. Once, after Init, when ent's ready for them.
+    @param ent Entity
+---]]
+function Tasks.Startup( ent )
+    local myTbl = entMeta.GetTable( ent )
+    -- in no particular order, no task relies on starting before another
+    for name, task in pairs( myTbl.m_TaskList ) do
         if task.StartsOnInitialize then myTbl.StartTask( ent, name, nil, "StartsOnInitialize" ) end
 
     end
@@ -474,6 +501,11 @@ function Tasks.Behave( ent )
 
 end
 
+--[[------------------------------------
+    Debugging
+    term_debugtasks, and the +use dump
+--------------------------------------]]
+
 --[[---
     Tasks.PrintHistory
     @desc Prints ent's movement task history and the tasks it's running, for a +use dump. Only kept while term_debugtasks is on.
@@ -486,7 +518,7 @@ function Tasks.PrintHistory( ent )
 
     end
     permaPrint( "activetasks", ent )
-    for taskName in pairs( ent.m_ActiveTasks or {} ) do
+    for taskName in pairs( ent.m_ActiveTasks ) do
         permaPrint( "    " .. taskName )
 
     end

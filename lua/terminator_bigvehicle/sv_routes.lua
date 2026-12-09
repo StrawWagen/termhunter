@@ -27,7 +27,7 @@ local math_floor = math.floor
 local band, bor, lshift = bit.band, bit.bor, bit.lshift
 
 -- built chunks outlive autorefresh, each is a thousand spotOk calls
-routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }
+routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }, settling = { [chunkKey] = readyAt }
 routes.queue = routes.queue or {} -- { name, key } each, every body's chunks to build, oldest first
 routes.nextEndId = routes.nextEndId or 0
 
@@ -202,6 +202,7 @@ local moveTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
     mask = footholds.SolidMask,
+    collisiongroup = footholds.SolidGroup,
     output = trResult,
 }
 
@@ -226,6 +227,7 @@ local sightTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
     mask = footholds.SolidMask,
+    collisiongroup = footholds.SolidGroup,
     output = trResult,
 }
 
@@ -684,14 +686,26 @@ local function wake( body, key )
 
 end
 
--- built over, its footholds changed, one mid build goes again once it's done
+-- built over, its footholds changed, once they've settled, see settleSeconds
+-- the old chunk is read till then, one mid build finishes and is built over after
 local function rebuild( body, key )
-    if isBuilding( body, key ) then
-        routes.building.again = true
+    -- the timing report's churn, footholds changing under what's built, a prop moved, a wall broke
+    if timing.On then timing.Work( "routes rebuilt", 1 ) end
+    if not body.chunks[key] and not isBuilding( body, key ) then return end
+    body.settling[key] = CurTime() + routesCfg.settleSeconds
 
-    elseif body.chunks[key] then
-        queueBuild( body, key )
+end
 
+-- queues every chunk that's settled
+local function queueSettled()
+    local now = CurTime()
+    for _, body in pairs( routes.bodies ) do
+        for key, readyAt in pairs( body.settling ) do
+            if now < readyAt then continue end
+            body.settling[key] = nil
+            queueBuild( body, key )
+
+        end
     end
 end
 
@@ -749,18 +763,15 @@ local function nextJob()
 end
 
 local function finishJob( job )
+    if timing.On then timing.Work( "routes build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
     routes.building = nil
-    if job.again then
-        queueBuild( job.body, job.key )
+    -- its footholds could have gone full while it built coarse
+    wake( job.body, job.key )
 
-    else
-        -- its footholds could have gone full while it built coarse
-        wake( job.body, job.key )
-
-    end
 end
 
 local buildTick = timing.Wrap( "routes build", function()
+    queueSettled()
     if not routes.building and #routes.queue == 0 then return end
 
     local giveUpAt = SysTime() + routesCfg.buildSecondsPerTick
@@ -785,6 +796,8 @@ local buildTick = timing.Wrap( "routes build", function()
     end
 end )
 hook.Add( "Tick", "terminator_bigvehicle_buildroutes", buildTick )
+-- still queued when the report's printed, draining or not
+timing.CountOut( "route chunks queued", function() return #routes.queue end )
 
 -- a full build is where a body really is, the chunks reading it ask for the rest of what they read, coarse
 -- a body only asks for footholds about its reach out, a chunk reads its box plus reach, so on their own they never all landed
@@ -812,6 +825,7 @@ local function forgetAll()
     for _, body in pairs( routes.bodies ) do
         table.Empty( body.chunks )
         table.Empty( body.queued )
+        table.Empty( body.settling )
         wakeAll( body )
 
     end
@@ -866,6 +880,7 @@ local function dropLayout( body )
     end
     table.Empty( body.chunks )
     table.Empty( body.queued )
+    table.Empty( body.settling )
 
 end
 
@@ -904,6 +919,7 @@ function routes.Register( name, def )
     end
 
     local body = routes.bodies[name] or { chunks = {}, queued = {} }
+    body.settling = body.settling or {} -- a body kept through autorefresh from before settling
     body.name = name
     if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then dropLayout( body ) end
 
@@ -998,7 +1014,7 @@ end
 local startNode, goalNode = {}, {} -- stand ins for the start and goal spots
 local startDist, startParent, goalDist, goalParent = {}, {}, {}, {}
 local gScore, came, closed = {}, {}, {}
-local goalPos -- what the estimate's toward, nil for a Flood, it spreads out cheapest first
+local goalPos -- what the estimate's toward, see beginSearch
 
 -- path, a route's points for the move, or "start", "goal" or "direct", worked out only for the route that's kept
 local function relax( node, g, previous, path )
@@ -1018,8 +1034,9 @@ local function noRoute( status )
 end
 
 -- a search from the spot from attaches to, the ends of that spot's island relaxed
+-- goal, Vector, what the estimate's toward, nil for a Flood, it spreads out cheapest first
 -- returns the start chunk and spot index, or, when there's nowhere to start, nil, nil and the result to hand back
-local function beginSearch( body, from, costs )
+local function beginSearch( body, from, costs, goal )
     local startChunk, startIndex = attach( body, from )
     if not startChunk then
         local key = chunkKey( chunkAt( body, from ) )
@@ -1034,6 +1051,7 @@ local function beginSearch( body, from, costs )
     table.Empty( closed )
     table.Empty( heapNodes )
     heapSize = 0
+    goalPos = goal
     spread( body, startChunk, startIndex, startDist, startParent )
 
     local startIsland = startChunk.island[startIndex]
@@ -1139,9 +1157,8 @@ function routes.Route( name, from, to, costs )
     local goalChunk, goalIndex = attach( body, to )
     local goalIsland = goalChunk and goalChunk.island[goalIndex]
     goalNode.pos = goalChunk and spotPos( body, goalChunk, goalIndex ) or to
-    goalPos = goalNode.pos
 
-    local startChunk, startIndex, failed = beginSearch( body, from, costs )
+    local startChunk, startIndex, failed = beginSearch( body, from, costs, goalNode.pos )
     if failed then return failed end
     local search = { body = body, from = from, to = to, startChunk = startChunk, startIndex = startIndex, goalChunk = goalChunk, goalIndex = goalIndex }
 
@@ -1218,9 +1235,8 @@ local floodInfo = {}
 function routes.Flood( name, args )
     local body = bodyNamed( name )
     local costs = args.costs
-    goalPos = nil
 
-    local startChunk, startIndex, failed = beginSearch( body, args.from, costs )
+    local startChunk, startIndex, failed = beginSearch( body, args.from, costs, nil )
     if failed then return failed end
 
     local most, score = args.most, args.score

@@ -2075,6 +2075,9 @@ function ENT:Initialize()
 
     myTbl.heardThingCounts = {} -- so we can ignore stuff that's distracted us alot
 
+    -- before the base class, so anything running or adding tasks early finds the runner's tables, SetupTasks fills and starts them below
+    terminator_Extras.Tasks.Init( self )
+
     BaseClass.Initialize( self )
 
     myTbl.SetNPCClass( self, myTbl.Term_NPCCLASS )
@@ -4974,8 +4977,8 @@ function ENT:DoDefaultTasks()
                 local soundHintDistNeeded = ( checkedNavsCount ^ 1.5 ) * 120
                 soundHintDistNeeded = soundHintDistNeeded^2
 
-                local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 20
-                valuableSoundDistNeeded = soundHintDistNeeded^2
+                local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 200 -- further than any other sound, gunshots and the like are worth the walk
+                valuableSoundDistNeeded = valuableSoundDistNeeded^2
 
                 local nextCheck = data.nextCheck or 0
 
@@ -8236,6 +8239,7 @@ function ENT:DoDefaultTasks()
                             for _, checkPos in ipairs( checkPositions ) do
                                 local dist = checkPos:DistToSqr( preferredPos )
                                 if dist < bestDist then
+                                    bestDist = dist
                                     bestPos = checkPos
 
                                 end

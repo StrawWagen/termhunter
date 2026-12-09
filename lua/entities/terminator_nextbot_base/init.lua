@@ -159,8 +159,6 @@ function ENT:Initialize()
 	myTbl.m_FootstepTime = ct
 	myTbl.m_LastMoveTime = ct
 	myTbl.m_FallSpeed = 0
-	myTbl.m_TaskList = {}
-	myTbl.m_ActiveTasks = {}
 	myTbl.m_Stuck = false
 	myTbl.m_StuckTime = ct
 	myTbl.m_StuckTime2 = 0

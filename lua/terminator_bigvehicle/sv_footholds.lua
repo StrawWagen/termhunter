@@ -335,11 +335,15 @@ end
 --[[------------------------------------
     What's solid
     every trace that decides where a body can go sees what footholds stand on, the world and what's footholds.Steppable
-    a loose prop's looked through, it'd be swatted aside, a player or an npc too, they're not in the mask
-    local result = footholds.SolidTrace( trData, util.TraceHull ) -- trData.mask = footholds.SolidMask, with an output, no filter
+    a loose prop's looked through, it'd be swatted aside, players, npcs and nextbots too, the collision group skips them
+    local result = footholds.SolidTrace( trData, util.TraceHull ) -- trData.mask = footholds.SolidMask, collisiongroup = footholds.SolidGroup, with an output, no filter
 --------------------------------------]]
 
-footholds.SolidMask = bit.band( MASK_SOLID, bit.bnot( CONTENTS_MONSTER ) )
+-- props are only hit by masks with CONTENTS_MONSTER, a brush only mask sees the world and brush entities alone
+-- CONTENTS_ORIGIN is only ever on brushes while a map compiles, it hits nothing, it marks the trace as a footholds one
+-- a body's own pieces let it through by that, so they're never in its way, see the TestCollision of Brutal Combine's brutalcombine_strider_part.lua
+footholds.SolidMask = bit.bor( MASK_SOLID, CONTENTS_ORIGIN )
+footholds.SolidGroup = COLLISION_GROUP_DEBRIS -- traces with this skip players, npcs and nextbots, still hit props
 
 -- footholds.Steppable's answers, asked again after steppableRecheckSeconds, a physics object's no free ask
 local steppableAnswer = {} -- [ent] = bool
@@ -366,7 +370,7 @@ local mostLoose = 8 -- loose things on one trace, then whatever's next counts, l
 --[[---
     footholds.SolidTrace
     @desc A trace that only stops at what footholds stand on, straight through anything loose.
-    @param data table, the trace's, mask footholds.SolidMask, with output, and no filter, it uses its own
+    @param data table, the trace's, mask footholds.SolidMask, collisiongroup footholds.SolidGroup, with output, and no filter, it uses its own
     @param traceFn function or nil, util.TraceLine when nil, util.TraceHull, footholds.GlassSmashingTrace
     @return table, data.output
 ---]]
@@ -392,9 +396,12 @@ function footholds.SolidTrace( data, traceFn )
 
     end
     if filtering then data.filter = nil end
+    -- the work's every loose thing it traced again past
+    if timing.On and filtering then timing.Work( "SolidTrace", #solidFilter ) end
     return result
 
 end
+footholds.SolidTrace = timing.Wrap( "SolidTrace", footholds.SolidTrace )
 
 --[[------------------------------------
     Building
@@ -411,6 +418,7 @@ local trData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
     mask = footholds.SolidMask,
+    collisiongroup = footholds.SolidGroup,
     filter = filter,
     output = trResult,
 }
@@ -807,13 +815,13 @@ function footholds.Refresh( key )
 end
 
 -- what Gather is asked for, set as it starts, read by gatherBucket
-local gatherX, gatherY, gatherZ, gatherMinSqr, gatherMaxSqr, gatherTick
+local gatherX, gatherY, gatherZ, gatherMinSqr, gatherMaxSqr, gatherNow
 
--- whether host is still there, looked at once a tick, gone, it's forgotten then and there, see Ground that breaks
+-- whether host is still there, looked at every hostRecheckSeconds, gone, it's forgotten then and there, see Ground that breaks
 local function stillHeld( host )
     if host.gone then return false end
-    if host.checked == gatherTick then return true end
-    host.checked = gatherTick
+    if gatherNow < ( host.recheckAt or 0 ) then return true end
+    host.recheckAt = gatherNow + footholdCfg.hostRecheckSeconds
     if footholds.HostThere( host ) then return true end
     forgetHost( host )
     return false
@@ -857,7 +865,7 @@ function footholds.Gather( pos, minDist, maxDist, out )
     local px, py, pz = pos.x, pos.y, pos.z
     gatherX, gatherY, gatherZ = px, py, pz
     gatherMinSqr, gatherMaxSqr = minDist * minDist, maxDist * maxDist
-    gatherTick = engine.TickCount()
+    gatherNow = CurTime()
     local n = 0
 
     for bx = math_floor( ( px - maxDist ) / bucketSize ), math_floor( ( px + maxDist ) / bucketSize ) do

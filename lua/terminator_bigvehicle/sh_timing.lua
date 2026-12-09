@@ -1,7 +1,8 @@
 terminator_Extras = terminator_Extras or {}
 
--- what a big vehicle's hot spots really cost on the server, a hook profiler charges its own overhead to every small call, and these are made of them
+-- what a big vehicle's hot spots really cost, a hook profiler charges its own overhead to every small call, and these are made of them
 -- turn terminator_bigvehicle_debug_timing on, play, turn it off, the report prints to the server console
+-- the client's own, what it draws and poses, terminator_bigvehicle_debug_timing_cl, per frame, to your console
 -- names nest, a body's Think holds everything it calls, so don't add rows up
 -- every call over spikeSeconds is listed under the table, in the order they happened, so a spike reads top to bottom, outermost last
 --
@@ -12,8 +13,12 @@ terminator_Extras = terminator_Extras or {}
 local timing = terminator_Extras.bigVehicleTiming or {}
 terminator_Extras.bigVehicleTiming = timing
 
-local spikeSeconds = 0.005 -- a third of a 66 tick server's tick
+local spikeSeconds = 0.005 -- a third of a 66 tick server's tick, and of a 60 fps frame
 local mostSpikes = 200 -- listed, past this they're only counted
+
+-- the server's counted in ticks, the client's in frames, what each one stutters by
+local unit = SERVER and "tick" or "frame"
+local unitCount = SERVER and engine.TickCount or FrameNumber
 
 -- [name] = { calls, seconds, worst, work, spikes }
 timing.Samples = timing.Samples or {}
@@ -40,10 +45,10 @@ end
 
 local function report()
     local elapsed = SysTime() - startedAt
-    local ticks = math.max( engine.TickCount() - startedTick, 1 )
-    print( string.format( "bigvehicle timing, %d ticks over %.1fs, map %s, %s, jit %s",
-        ticks, elapsed, game.GetMap(), countsLine(), jit.status() and "on" or "off" ) )
-    print( string.format( "%-16s %8s %10s %10s %9s %9s %7s %10s %9s", "name", "calls", "total ms", "ms/tick", "avg us", "worst ms", "spikes", "work", "us/work" ) )
+    local ticks = math.max( unitCount() - startedTick, 1 )
+    print( string.format( "bigvehicle timing, %s, %d %ss over %.1fs, map %s, %s, jit %s",
+        SERVER and "server" or "client", ticks, unit, elapsed, game.GetMap(), countsLine(), jit.status() and "on" or "off" ) )
+    print( string.format( "%-16s %8s %10s %10s %9s %9s %7s %10s %9s", "name", "calls", "total ms", "ms/" .. unit, "avg us", "worst ms", "spikes", "work", "us/work" ) )
 
     local names = table.GetKeys( timing.Samples )
     table.sort( names, function( a, b ) return timing.Samples[a].seconds > timing.Samples[b].seconds end )
@@ -75,14 +80,16 @@ local function sampleOf( name )
 
 end
 
-timing.Debugging = CreateConVar( "terminator_bigvehicle_debug_timing", "0", { FCVAR_NONE }, "Time big vehicles' hot spots on the server, and print the report when turned off?" )
+-- its own name on the client, one name on both would be ambiguous on a listen server's host
+local convarName = SERVER and "terminator_bigvehicle_debug_timing" or "terminator_bigvehicle_debug_timing_cl"
+timing.Debugging = CreateConVar( convarName, "0", { FCVAR_NONE }, "Time big vehicles' hot spots on this side, and print the report when turned off?" )
 
 local function toggled( on )
     if on == timing.On then return end
     if on then
         timing.Samples = {}
         timing.Spikes = {}
-        startedAt, startedTick = SysTime(), engine.TickCount()
+        startedAt, startedTick = SysTime(), unitCount()
 
     else
         report()
@@ -92,7 +99,7 @@ local function toggled( on )
 
 end
 
-cvars.AddChangeCallback( "terminator_bigvehicle_debug_timing", function( _, _, new )
+cvars.AddChangeCallback( convarName, function( _, _, new )
     toggled( tobool( new ) )
 
 end, "terminator_bigvehicle_timing" )

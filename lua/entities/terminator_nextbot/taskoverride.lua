@@ -165,7 +165,7 @@ end
 
 --[[------------------------------------
     Name: ENT:SetupTasks
-    Desc: Sets up all tasks for the entity.
+    Desc: Sets up all tasks for the entity, then starts them.
     add .StartsOnInitialize = true to task tbl to make it start on spawn.
     Override at your own risk.
     Ret1:
@@ -177,21 +177,22 @@ function ENT:SetupTasks( myTbl )
     myTbl.DoClassTasks( self, myTbl ) -- adds class-specific behaviour for every class in the baseclass tree
 
     local taskListStatic = myTbl.m_TaskList
-    for k,v in pairs( myTbl.TaskList ) do
+    for k, v in pairs( myTbl.TaskList ) do
         taskListStatic[k] = v
 
     end
 
-    for taskName, taskDat in pairs( self.TaskList ) do
-        if Tasks.Debugging() and taskDat.StopsWhenPlayerControlled and string.StartsWith( taskName, "movement_" ) then
-            ErrorNoHaltWithStack( "movement task, " .. taskName .. " initialized with unnecessary taskDat.StopsWhenPlayerControlled" )
+    if Tasks.Debugging() then
+        for taskName, taskDat in pairs( myTbl.TaskList ) do
+            if taskDat.StopsWhenPlayerControlled and string.StartsWith( taskName, "movement_" ) then
+                ErrorNoHaltWithStack( "movement task, " .. taskName .. " initialized with unnecessary taskDat.StopsWhenPlayerControlled" )
 
-        end
-        if taskDat.StartsOnInitialize then
-            self:StartTask( taskName, nil, "StartsOnInitialize" )
-
+            end
         end
     end
+
+    Tasks.Startup( self )
+
 end
 
 --[[------------------------------------

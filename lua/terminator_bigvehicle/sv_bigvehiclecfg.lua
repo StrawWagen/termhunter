@@ -20,6 +20,9 @@ define( "Foothold", {
     -- a loose prop settling shouldn't count
     hostMovedDistance = 2,
     hostMovedDegrees = 2,
+    -- how often Gather asks whether a host's still there, ~115 near a house of props, ~7 engine calls each, every tick was a third of a Gather
+    -- a foot asks for its own every think, see groundGone in Brutal Combine's sv_striderlegs.lua
+    hostRecheckSeconds = 0.1,
     -- the map's own loose entities only count as ground this long along their longest side, bridges and beams, not barrels and crates
     looseMapEntityMinSize = 200,
     -- whether something's still ground is asked again after this long, for the traces deciding where a body can go, see footholds.SolidTrace
@@ -37,6 +40,9 @@ define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
     buildSecondsPerTick = 0.002, -- building the routes, shared by every body
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
+    -- a chunk whose footholds changed is built again once they've stopped changing this long
+    -- props tumbling and a wall coming down change them over and over, every rebuild in between was thrown away
+    settleSeconds = 0.5,
 } )
 
 -- how much it costs the server
