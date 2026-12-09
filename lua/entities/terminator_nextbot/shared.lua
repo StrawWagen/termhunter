@@ -3401,7 +3401,7 @@ function ENT:DoDefaultTasks()
                     data.NeedsToDoInform = nil
 
                     for _, ally in ipairs( self:GetNearbyAllies() ) do
-                        if not IsValid( ally ) then continue end
+                        if not IsValid( ally ) or not ally.isTerminatorHunterBased then continue end
                         ally:RunTask( "InformReceive", informData )
 
                     end
@@ -3424,7 +3424,7 @@ function ENT:DoDefaultTasks()
 
                     for _, ally in ipairs( self:GetNearbyAllies() ) do
                         coroutine_yield()
-                        if not IsValid( ally ) then continue end
+                        if not IsValid( ally ) or not ally.isTerminatorHunterBased then continue end
                         ally:RunTask( "InformReceive", data.NeedsToDoInform )
 
                     end
@@ -8260,35 +8260,14 @@ function ENT:DoDefaultTasks()
                             local flooredPos = trace.HitPos
                             checkPos = flooredPos + plus25Z
 
-                            local nookScore = 1
-                            local distance = checkPos:Distance( myPos ) * data.distanceWeight
-                            local canSeeTargetMul = 1
-
-                            if requiredTarget then
-                                local _, canSeeTr = terminator_Extras.PosCanSeeComplex( checkPos, requiredTarget, self )
-                                local hitNearby = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( requiredTarget ), 300 )
-                                local hitAlmost = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( requiredTarget ), 50 )
-                                if hitAlmost then -- probably hit it
-                                    canSeeTargetMul = 200
-
-                                elseif hitNearby then -- hit nearby it
-                                    canSeeTargetMul = 8
-
-                                else
-                                    canSeeTargetMul = 0.01
-
-                                end
-                                --debugoverlay.Line( checkPos, requiredTarget, 10, color_white, true )
-
-                            else
-                                nookScore = terminator_Extras.GetNookScore( checkPos, 6000, data.nookOverrideDirections )
-
-                            end
-                            local zOffset = checkPos.z - myPos.z
-
-                            local score = ( ( distance * 0.01 ) + zOffset * 4 ) / nookScore
-                            score = score * canSeeTargetMul
-
+                            local score = terminator_Extras.PerchScore( {
+                                pos = checkPos,
+                                from = myPos,
+                                target = requiredTarget,
+                                filter = self,
+                                distanceWeight = data.distanceWeight,
+                                nookDirections = data.nookOverrideDirections,
+                            } )
                             data.scoredPerchables[ score ] = checkPos
 
                         end

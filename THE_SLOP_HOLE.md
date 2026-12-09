@@ -2,7 +2,7 @@
 
 How to work in this codebase, for AI agents.
 Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first.
-Building your own bot on the base, not changing it? "AI-written PRs" and "Hot loops" still apply to you, the rest is mostly about PRs here.
+Building your own bot on the base, not changing it? "AI-written PRs", "Naming bots" and "Hot loops" still apply to you, the rest is mostly about PRs here.
 
 Most slop isn't bad code.
 It's confident code built on a guess, and changes nobody asked for.
@@ -41,6 +41,22 @@ Questions only the maintainer can answer, like whether an idea fits, are what a 
 - **Other people's bots and addons build on this base.** Glee, the zambies, the homeless and other people's bots.
   Renaming an `ENT:` function, a `terminator_Extras` function, a task or a hook breaks them, and grep can't find those callers.
 - **Fixes go in the base, not one bot.** A fix in the zambie brain only helps zambies, and every future bot has to know to copy it.
+- **`terminator_nextbot_base` isn't used on its own.** Only `terminator_nextbot` builds on it, and it's to be folded into `terminator_nextbot` eventually.
+  Put new code in `terminator_nextbot`, never build on `_base`.
+
+---
+
+## Naming bots
+
+- **Start every bot class built on the base with `terminator_nextbot_`.** Even one that lives in another addon, like `terminator_nextbot_bcsoldier`.
+
+---
+
+## Tasks
+
+- **The runner is `terminator_Extras.Tasks`, in [terminator_tasks.lua](lua/autorun/server/terminator_tasks.lua).** Shared with the big vehicles, a change there reaches every bot, and the strider. `taskoverride.lua` only builds the terminator's task list.
+- **Switch tasks with `TaskCompleteInto`, or `TaskFailInto`,** handing it the running task's own data. Not a `TaskComplete` then `StartTask` pair, a pasted task name there ends the wrong task, or none.
+- **What happens because of how a task ended belongs in its `OnComplete` and `OnFail`.** Many tasks still do it inline, a different follow up for each way they fail, at every call site. That's for a rewrite to move, don't copy the pattern.
 
 ---
 

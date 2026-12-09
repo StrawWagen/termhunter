@@ -20,6 +20,12 @@ define( "Foothold", {
     -- a loose prop settling shouldn't count
     hostMovedDistance = 2,
     hostMovedDegrees = 2,
+    -- the map's own loose entities only count as ground this long along their longest side, bridges and beams, not barrels and crates
+    looseMapEntityMinSize = 200,
+    -- whether something's still ground is asked again after this long, for the traces deciding where a body can go, see footholds.SolidTrace
+    steppableRecheckSeconds = 1,
+    -- a chunk is looked over again for what's been frozen since at most this often, see footholds.Refresh
+    refreshCooldownSeconds = 30,
     -- a coarse build traces every this many lattice lines each way, 2 is a quarter of them, see Coarse in sv_footholds.lua
     -- has to divide a chunk's 30 cells, changed live, chunks already built keep the old lines, terminator_bigvehicle_rebuildfootholds after
     coarseEvery = 2,
@@ -31,7 +37,6 @@ define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
     buildSecondsPerTick = 0.002, -- building the routes, shared by every body
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
-    penaltyFadeSeconds = 60, -- routes.Penalize's extra cost fades to nothing over this
 } )
 
 -- how much it costs the server

@@ -12,8 +12,10 @@ terminator_Extras = terminator_Extras or {}
 -- a body's own pieces set ENT.bigVehicle_NoFootholds, so a foot never lands on its own leg
 -- whatever a body works out from footholds, it forgets when they go, see Telling bodies
 --
--- brush only, whoever plants a foot traces again, live, and lands on props too
--- the world's are kept for good, ones on anything else, a door, a breakable wall, go when it breaks or moves, see Ground that breaks
+-- on the world, and what's built to stay put, the map's own big pieces and anything frozen, see footholds.Steppable
+-- a loose prop is looked through, never stood on, whoever plants a foot traces again, live, and lands on props too
+-- the world's are kept for good, ones on anything else, a door, a frozen prop, a bridge, go when it breaks or moves, see Ground that breaks
+-- every trace deciding where a body can go should see the same, footholds.SolidTrace, see What's solid
 -- never on glass, legs go through it, see Glass
 local footholds = terminator_Extras.bigVehicleFootholds or {}
 terminator_Extras.bigVehicleFootholds = footholds
@@ -52,6 +54,10 @@ footholds.worldIn = footholds.worldIn or {} -- [chunkKey] = "coarse" or "full", 
 footholds.hosts = footholds.hosts or {} -- [ent] = its host, see footholds.Host
 footholds.heldBuckets = footholds.heldBuckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, host, x, ... }
 footholds.heldChunks = footholds.heldChunks or {} -- [chunkKey] = true, it has footholds on something
+footholds.dirtyBuckets = footholds.dirtyBuckets or {} -- [bucketKey] = true, heldBuckets with a gone host's footholds still in, see Ground that breaks
+footholds.refreshQueue = footholds.refreshQueue or {} -- chunk keys to look over again for what's been frozen since, see footholds.Refresh
+footholds.refreshedAt = footholds.refreshedAt or {} -- [chunkKey] = CurTime() it was last asked to
+footholds.buildSerial = footholds.buildSerial or 0 -- which build this is, a host notes the build that put its footholds in each chunk, kept with hosts, see footholds.Refresh
 
 local buckets = footholds.buckets
 local chunks = footholds.chunks
@@ -62,6 +68,9 @@ local worldIn = footholds.worldIn
 local hosts = footholds.hosts
 local heldBuckets = footholds.heldBuckets
 local heldChunks = footholds.heldChunks
+local dirtyBuckets = footholds.dirtyBuckets
+local refreshQueue = footholds.refreshQueue
+local refreshedAt = footholds.refreshedAt
 
 -- the chunk being built was lost with the old file's locals, and Request and RequestChunk never queue a "queued" one again
 -- so whatever was waiting is forgotten, whoever wanted it asks again
@@ -75,6 +84,7 @@ for key, built in pairs( coarse ) do
 end
 table.Empty( queue )
 table.Empty( coarseQueue )
+table.Empty( refreshQueue )
 
 local math_floor = math.floor
 
@@ -149,14 +159,14 @@ end
 
 --[[------------------------------------
     Telling bodies
-    whatever a body works out from footholds, support scores, a graph, is stale once they go
-    hook.Add( "terminator_bigvehicle_footholds_gone", ... ) gets the box they were in, mins, maxs
+    whatever a body works out from footholds, support scores, a graph, is stale once they change
+    hook.Add( "terminator_bigvehicle_footholds_changed", ... ) gets the box they went from, or came to, mins, maxs
     hook.Add( "terminator_bigvehicle_footholds_reset", ... ) means they could have changed anywhere, a cleanup or a rebuild, forget it all
     hook.Add( "terminator_bigvehicle_footholds_built", ... ) gets a chunk's key once it's built, and true when that was in full, for whatever waits on footholds
 --------------------------------------]]
 
-local function gone( mins, maxs )
-    hook.Run( "terminator_bigvehicle_footholds_gone", mins, maxs )
+local function changed( mins, maxs )
+    hook.Run( "terminator_bigvehicle_footholds_changed", mins, maxs )
 
 end
 
@@ -168,22 +178,46 @@ end
 --[[------------------------------------
     Ground that breaks
     a foothold on anything but the world is kept with its host, the thing it's on, and where that was
-    broken or moved, its footholds are gone, checked lazily, the first search to reach them that tick
-    nothing builds them again where it moved to, a breakable house's pieces only ever fall down
+    broken, removed or moved, its footholds are gone, checked lazily, the first search to reach them that tick, and freed the tick after
+    nothing builds them again where it moved to, or finds what's been frozen since, a body getting nowhere asks, see footholds.Refresh
     a map cleanup builds the chunks they were in again, for what's on something, see Building
 --------------------------------------]]
 
+-- not the world, it isn't held by anything, nor someone, a ragdoll, a body's own piece
+local function couldHold( ent )
+    if not IsValid( ent ) or ent:IsWorld() then return false end
+    if ent:IsNPC() or ent:IsPlayer() or ent:IsNextBot() or ent:IsRagdoll() then return false end
+    return not ent.bigVehicle_NoFootholds
+
+end
+
+--[[---
+    footholds.Steppable
+    @desc Whether ent is ground footholds go on, built to stay put. Anything frozen.
+        Loose, only the map's big pieces, its heavy bridges, see looseMapEntityMinSize, a barrel's looked through.
+    @param ent Entity
+    @return bool, false for the world too, it isn't held by anything
+---]]
+function footholds.Steppable( ent )
+    if not couldHold( ent ) then return false end
+
+    local physObj = ent:GetPhysicsObject()
+    if not IsValid( physObj ) or not physObj:IsMotionEnabled() then return true end
+    if ent:MapCreationID() == -1 then return false end
+    local size = ent:OBBMaxs() - ent:OBBMins()
+    return math.max( size.x, size.y, size.z ) >= footholdCfg.looseMapEntityMinSize
+
+end
+
 --[[---
     footholds.Host
-    @desc Something a foot can stand on, and where it is now, for footholds.HostThere.
+    @desc Something a foot can be on, and where it is now, for footholds.HostThere.
+        A loose prop too, a planted foot lets go when it rolls away, only footholds need footholds.Steppable.
     @param hitEnt Entity, a trace's
     @return table or nil, nil for the world, and for what isn't ground, someone, a ragdoll, a body's own piece
 ---]]
 function footholds.Host( hitEnt )
-    if not IsValid( hitEnt ) or hitEnt:IsWorld() then return end
-    if hitEnt:IsNPC() or hitEnt:IsPlayer() or hitEnt:IsNextBot() or hitEnt:IsRagdoll() then return end
-    if hitEnt.bigVehicle_NoFootholds then return end
-
+    if not couldHold( hitEnt ) then return end
     return { ent = hitEnt, pos = hitEnt:GetPos(), forward = hitEnt:GetForward(), up = hitEnt:GetUp() }
 
 end
@@ -191,6 +225,7 @@ end
 --[[---
     footholds.HostThere
     @desc Whether host is still where it was, unbroken, see hostMovedDistance in sv_bigvehiclecfg.lua.
+        Not whether it's still frozen, a physics object's no free ask, a loose prop moves soon enough.
     @param host table, footholds.Host's
     @return bool
 ---]]
@@ -205,45 +240,41 @@ function footholds.HostThere( host )
 
 end
 
-local function addHeldFoothold( chunk, hitEnt, pos, normal )
-    local host = hosts[hitEnt]
-    if not host then
-        host = footholds.Host( hitEnt )
-        if not host then return end
-        host.mins, host.maxs = Vector( pos ), Vector( pos )
-        hosts[hitEnt] = host
-
-    end
-    host.mins:SetUnpacked( math.min( host.mins.x, pos.x ), math.min( host.mins.y, pos.y ), math.min( host.mins.z, pos.z ) )
-    host.maxs:SetUnpacked( math.max( host.maxs.x, pos.x ), math.max( host.maxs.y, pos.y ), math.max( host.maxs.z, pos.z ) )
-    heldChunks[chunk] = true
-
-    local key = bucketKey( math_floor( pos.x / bucketSize ), math_floor( pos.y / bucketSize ), math_floor( pos.z / bucketSize ) )
-    local bucket = heldBuckets[key]
-    if not bucket then
-        bucket = {}
-        heldBuckets[key] = bucket
-
-    end
-    local n = #bucket
-    bucket[n + 1] = pos.x
-    bucket[n + 2] = pos.y
-    bucket[n + 3] = pos.z
-    bucket[n + 4] = normal.x
-    bucket[n + 5] = normal.y
-    bucket[n + 6] = normal.z
-    bucket[n + 7] = host
-
-end
-
--- host broke or moved, its footholds are skipped from now on, they stay in heldBuckets till a cleanup
--- runs mid Gather, a footholds_gone hook that gathers would scramble the Gather it's inside
+-- host broke, moved or was removed, its footholds are skipped from now on, and taken out of heldBuckets next tick
+-- can run mid Gather, a footholds_changed hook that gathers would scramble the Gather it's inside, and so would taking them out now
 local function forgetHost( host )
+    if host.gone then return end
     host.gone = true
     if hosts[host.ent] == host then hosts[host.ent] = nil end
-    gone( host.mins, host.maxs )
+    for key in pairs( host.buckets ) do dirtyBuckets[key] = true end
+    changed( host.mins, host.maxs )
 
 end
+
+-- a gone host's footholds out of its buckets, never mid Gather, see forgetHost
+hook.Add( "Tick", "terminator_bigvehicle_compactfootholds", function()
+    if not next( dirtyBuckets ) then return end
+
+    for key in pairs( dirtyBuckets ) do
+        dirtyBuckets[key] = nil
+        local bucket = heldBuckets[key]
+        if not bucket then continue end
+
+        local n = 0
+        for k = 1, #bucket, 7 do
+            if bucket[k + 6].gone then continue end
+            if n ~= k - 1 then
+                for j = 0, 6 do bucket[n + 1 + j] = bucket[k + j] end
+
+            end
+            n = n + 7
+
+        end
+        for k = #bucket, n + 1, -1 do bucket[k] = nil end
+        if n == 0 then heldBuckets[key] = nil end
+
+    end
+end )
 
 --[[------------------------------------
     Glass
@@ -302,54 +333,213 @@ function footholds.GlassSmashingTrace( data )
 end
 
 --[[------------------------------------
-    Building
+    What's solid
+    every trace that decides where a body can go sees what footholds stand on, the world and what's footholds.Steppable
+    a loose prop's looked through, it'd be swatted aside, a player or an npc too, they're not in the mask
+    local result = footholds.SolidTrace( trData, util.TraceHull ) -- trData.mask = footholds.SolidMask, with an output, no filter
 --------------------------------------]]
+
+footholds.SolidMask = bit.band( MASK_SOLID, bit.bnot( CONTENTS_MONSTER ) )
+
+-- footholds.Steppable's answers, asked again after steppableRecheckSeconds, a physics object's no free ask
+local steppableAnswer = {} -- [ent] = bool
+local steppableAskedAt = {} -- [ent] = CurTime()
+
+-- a live host stays steppable, frozen or not, until it moves, as its footholds do
+local function steppableLately( ent )
+    if hosts[ent] then return true end
+
+    local now = CurTime()
+    local askedAt = steppableAskedAt[ent]
+    if askedAt and now - askedAt < footholdCfg.steppableRecheckSeconds then return steppableAnswer[ent] end
+
+    local answer = footholds.Steppable( ent )
+    steppableAnswer[ent] = answer
+    steppableAskedAt[ent] = now
+    return answer
+
+end
+
+local solidFilter = {}
+local mostLoose = 8 -- loose things on one trace, then whatever's next counts, loose or not
+
+--[[---
+    footholds.SolidTrace
+    @desc A trace that only stops at what footholds stand on, straight through anything loose.
+    @param data table, the trace's, mask footholds.SolidMask, with output, and no filter, it uses its own
+    @param traceFn function or nil, util.TraceLine when nil, util.TraceHull, footholds.GlassSmashingTrace
+    @return table, data.output
+---]]
+function footholds.SolidTrace( data, traceFn )
+    traceFn = traceFn or util.TraceLine
+    local result = data.output
+    traceFn( data )
+
+    local filtering = false
+    for _ = 1, mostLoose do
+        local hitEnt = result.Entity
+        if not ( result.Hit or result.StartSolid ) or result.HitWorld or not IsValid( hitEnt ) then break end
+        if steppableLately( hitEnt ) then break end
+
+        if not filtering then
+            table.Empty( solidFilter )
+            data.filter = solidFilter
+            filtering = true
+
+        end
+        solidFilter[#solidFilter + 1] = hitEnt
+        traceFn( data )
+
+    end
+    if filtering then data.filter = nil end
+    return result
+
+end
+
+--[[------------------------------------
+    Building
+    a line traces past everything that isn't the world, a filter grows as it goes
+    what's loose stays filtered for the chunk, what's steppable for the rest of the line, once its front face is in
+    FractionLeftSolid is only the world's, a line inside anything else crept through it a unit a trace, and lost what was past it
+--------------------------------------]]
+
+local filter = {} -- the lines' trace filter
+local filtered = {} -- [ent] = "chunk", loose, or "line", passed on this line
 
 local trResult = {}
 local trData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = MASK_SOLID_BRUSHONLY,
+    mask = footholds.SolidMask,
+    filter = filter,
     output = trResult,
 }
+
+local refreshing = false -- the build is footholds.Refresh's, it only adds what's new
+
+local function filterOut( ent, forChunk )
+    filter[#filter + 1] = ent
+    filtered[ent] = forChunk and "chunk" or "line"
+
+end
+
+-- the line's own off the filter, from its first after the chunk's first n
+local function endLine( n )
+    for i = n + 1, #filter do
+        local ent = filter[i]
+        filter[i] = nil
+        if filtered[ent] == "chunk" then
+            n = n + 1
+            filter[n] = ent
+
+        else
+            filtered[ent] = nil
+
+        end
+    end
+end
+
+local addedAny = false -- the build put a foothold on something
+
+local function addHeldFoothold( chunk, hitEnt, pos, normal )
+    local host = hosts[hitEnt]
+    if not host then
+        host = footholds.Host( hitEnt )
+        if not host then return end
+        host.mins, host.maxs = Vector( pos ), Vector( pos )
+        host.buckets = {} -- [bucketKey] = true, where its footholds are, freed from when it's gone
+        host.builtIn = {} -- [chunkKey] = the footholds.buildSerial that put them there
+        hosts[hitEnt] = host
+
+    end
+    host.mins:SetUnpacked( math.min( host.mins.x, pos.x ), math.min( host.mins.y, pos.y ), math.min( host.mins.z, pos.z ) )
+    host.maxs:SetUnpacked( math.max( host.maxs.x, pos.x ), math.max( host.maxs.y, pos.y ), math.max( host.maxs.z, pos.z ) )
+    host.builtIn[chunk] = footholds.buildSerial
+    heldChunks[chunk] = true
+    addedAny = true
+
+    local key = bucketKey( math_floor( pos.x / bucketSize ), math_floor( pos.y / bucketSize ), math_floor( pos.z / bucketSize ) )
+    local bucket = heldBuckets[key]
+    if not bucket then
+        bucket = {}
+        heldBuckets[key] = bucket
+
+    end
+    host.buckets[key] = true
+    local n = #bucket
+    bucket[n + 1] = pos.x
+    bucket[n + 2] = pos.y
+    bucket[n + 3] = pos.z
+    bucket[n + 4] = normal.x
+    bucket[n + 5] = normal.y
+    bucket[n + 6] = normal.z
+    bucket[n + 7] = host
+
+end
+
+-- a refresh only adds what the chunk's earlier builds didn't, a host still there whose footholds here are in is passed by
+local function alreadyIn( chunk, hitEnt )
+    if not refreshing then return false end
+    local host = hosts[hitEnt]
+    if not host then return false end
+    local builtBy = host.builtIn[chunk]
+    if not builtBy or builtBy == footholds.buildSerial then return false end
+    if footholds.HostThere( host ) then return true end
+    forgetHost( host ) -- moved and frozen again, a fresh host takes its place
+    return false
+
+end
 
 -- one lattice line, every surface it passes through the front of, for chunk
 -- the opposite direction's line catches the backs
 -- keepWorld false, the chunk's world footholds are already in, it only adds what's on something
 local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
     local travelled = 0
+    local hits = 0
+    local chunkFiltered = #filter
 
-    for _ = 1, maxHitsPerLine do
-        if travelled >= length then return end
-
+    while hits < maxHitsPerLine and travelled < length do
         trData.start = startPos + dir * travelled
         trData.endpos = startPos + dir * length
         util.TraceLine( trData )
 
+        -- anything but the world, filtered and the same stretch traced again, nothing past it is lost
+        local hitEnt = trResult.Entity
+        if ( trResult.Hit or trResult.StartSolid ) and not trResult.HitWorld and IsValid( hitEnt ) then
+            if filtered[hitEnt] then break end -- the filter didn't take, rather than trace it forever
+
+            local steppable = steppableLately( hitEnt )
+            if steppable and not trResult.StartSolid and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 and not alreadyIn( chunk, hitEnt ) then
+                addHeldFoothold( chunk, hitEnt, trResult.HitPos, trResult.HitNormal )
+
+            end
+            filterOut( hitEnt, not steppable )
+            continue
+
+        end
+        hits = hits + 1
+
         local left = length - travelled
         if trResult.StartSolid then
-            if trResult.AllSolid then return end -- out in the void, or a solid block
+            if trResult.AllSolid then break end -- out in the void, or a solid block
             travelled = travelled + left * trResult.FractionLeftSolid + 1
 
         elseif trResult.Hit then
             -- displacements are one sided, hit from under, they'd read as a ceiling lying on the floor
-            if not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 then
-                if trResult.HitWorld then
-                    if keepWorld then addFoothold( trResult.HitPos, trResult.HitNormal ) end
+            if keepWorld and trResult.HitWorld and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 then
+                addFoothold( trResult.HitPos, trResult.HitNormal )
 
-                else
-                    addHeldFoothold( chunk, trResult.Entity, trResult.HitPos, trResult.HitNormal )
-
-                end
             end
             -- 1 unit in, the next trace starts solid and skips to the far side
             travelled = travelled + left * trResult.Fraction + 1
 
         else
-            return
+            break
 
         end
     end
+    endLine( chunkFiltered )
+
 end
 
 -- the three axes, each with the two it's spread over
@@ -369,12 +559,18 @@ local lineAxes = {
 
 -- yields after every line, the tick hook decides when it's spent enough
 -- full, every line the chunk doesn't have yet, otherwise only its coarse lines
-local function buildChunk( key, full )
+-- refresh, every line, for what's on something it doesn't have yet, see footholds.Refresh
+local function buildChunk( key, full, refresh )
     local cx, cy, cz = chunkCoords( key )
     local chunkMin = Vector( cx * chunkSize, cy * chunkSize, cz * chunkSize )
     local every = footholdCfg.coarseEvery
     local coarseIn = coarse[key] == true
     local world = worldIn[key]
+    footholds.buildSerial = footholds.buildSerial + 1
+    refreshing = refresh
+    addedAny = false
+    table.Empty( filter )
+    table.Empty( filtered )
 
     for _, axis in ipairs( lineAxes ) do
         local along = axis.along
@@ -382,10 +578,13 @@ local function buildChunk( key, full )
         for a = 0, chunkCells - 1 do
             for b = 0, chunkCells - 1 do
                 local coarseLine = a % every == 0 and b % every == 0
-                if coarseLine and coarseIn then continue end
-                if not coarseLine and not full then continue end
+                if not refresh then
+                    if coarseLine and coarseIn then continue end
+                    if not coarseLine and not full then continue end
 
-                local keepWorld = world ~= "full" and not ( coarseLine and world == "coarse" )
+                end
+
+                local keepWorld = not refresh and world ~= "full" and not ( coarseLine and world == "coarse" )
                 local lineStart = chunkMin + axis.spreadA * ( a * cell ) + axis.spreadB * ( b * cell )
                 traceLatticeLine( key, keepWorld, lineStart, along, chunkSize )
                 traceLatticeLine( key, keepWorld, lineStart + along * chunkSize, backwards, chunkSize )
@@ -396,10 +595,16 @@ local function buildChunk( key, full )
     end
 end
 
-local building -- { key, full, thread, again }, again, a cleanup came mid build, what's on something gets built over
+local building -- { key, full, refresh, thread, again }, full is nil for a refresh, again, a cleanup came mid build, what's on something gets built over
 
--- full builds first, someone's standing there, coarse ones only once there are none
+-- refreshes first, a body's stuck there, then full builds, someone's standing there, coarse ones only once there are none
 local function nextBuild()
+    while #refreshQueue > 0 do
+        local key = table.remove( refreshQueue, 1 )
+        if chunks[key] == true then return { key = key, refresh = true, thread = coroutine.create( buildChunk ) } end
+
+    end
+
     local key = table.remove( queue, 1 )
     if key then return { key = key, full = true, thread = coroutine.create( buildChunk ) } end
 
@@ -414,6 +619,18 @@ end
 -- done, the world's footholds are in, and what was on something, unless a cleanup came mid build
 local function finishBuilding()
     local key, full = building.key, building.full
+    if building.refresh then
+        local again = building.again
+        building = nil
+        if again or not addedAny then return end
+
+        local cx, cy, cz = chunkCoords( key )
+        local mins = Vector( cx * chunkSize, cy * chunkSize, cz * chunkSize )
+        changed( mins, mins + Vector( chunkSize, chunkSize, chunkSize ) )
+        return
+
+    end
+
     if full then
         worldIn[key] = "full"
 
@@ -443,7 +660,7 @@ local function finishBuilding()
 end
 
 hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", function()
-    if not building and #queue == 0 and #coarseQueue == 0 then return end
+    if not building and #queue == 0 and #coarseQueue == 0 and #refreshQueue == 0 then return end
 
     local giveUpAt = SysTime() + costCfg.buildSecondsPerTick
     while SysTime() < giveUpAt do
@@ -453,7 +670,7 @@ hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", function()
 
         end
 
-        local ok, err = coroutine.resume( building.thread, building.key, building.full )
+        local ok, err = coroutine.resume( building.thread, building.key, building.full, building.refresh )
         if not ok then
             ErrorNoHaltWithStack( "bigvehicle footholds, chunk build failed: " .. tostring( err ) )
             building.again = false -- don't retry it forever
@@ -565,6 +782,27 @@ function footholds.RequestChunk( key, full )
     if coarse[key] ~= nil then return end
     coarse[key] = "queued"
     coarseQueue[#coarseQueue + 1] = key
+
+end
+
+--[[---
+    footholds.Refresh
+    @desc Look a chunk built in full over again, for what's been frozen or built since, ahead of every other build.
+        For a body getting nowhere there, nothing else notices a prop frozen after its chunk was built.
+        At most once a chunk every refreshCooldownSeconds, it's a whole chunk's lines again.
+        terminator_bigvehicle_footholds_changed says when it found something.
+    @param key number, see ChunkKey
+    @return bool, false when it isn't built in full, or was refreshed too recently
+---]]
+function footholds.Refresh( key )
+    if chunks[key] ~= true then return false end
+    local now = CurTime()
+    local last = refreshedAt[key]
+    if last and now - last < footholdCfg.refreshCooldownSeconds then return false end
+
+    refreshedAt[key] = now
+    refreshQueue[#refreshQueue + 1] = key
+    return true
 
 end
 
@@ -685,6 +923,9 @@ concommand.Add( "terminator_bigvehicle_rebuildfootholds", function( ply )
     table.Empty( hosts )
     table.Empty( heldBuckets )
     table.Empty( heldChunks )
+    table.Empty( dirtyBuckets )
+    table.Empty( refreshQueue )
+    table.Empty( refreshedAt )
     building = nil
     reset()
 
@@ -692,7 +933,26 @@ end )
 
 -- the cleanup put back everything that broke, as new entities, the chunks they were in are built again for what's on something
 -- coarse and full alike, they're unbuilt till someone asks again
+local cleaningUp = false
+
+-- removed where no Gather reaches, its host and footholds would be kept forever
+hook.Add( "EntityRemoved", "terminator_bigvehicle_footholds", function( ent )
+    steppableAnswer[ent] = nil
+    steppableAskedAt[ent] = nil
+    if cleaningUp then return end -- the cleanup forgets them all at once
+
+    local host = hosts[ent]
+    if host then forgetHost( host ) end
+
+end )
+
+hook.Add( "PreCleanupMap", "terminator_bigvehicle_footholds", function()
+    cleaningUp = true
+
+end )
+
 hook.Add( "PostCleanupMap", "terminator_bigvehicle_footholds", function()
+    cleaningUp = false
     for key in pairs( heldChunks ) do
         if chunks[key] == true then chunks[key] = nil end
         if coarse[key] == true then coarse[key] = nil end
@@ -702,6 +962,8 @@ hook.Add( "PostCleanupMap", "terminator_bigvehicle_footholds", function()
     table.Empty( hosts )
     table.Empty( heldBuckets )
     table.Empty( heldChunks )
+    table.Empty( dirtyBuckets )
+    table.Empty( refreshQueue )
     reset()
 
 end )

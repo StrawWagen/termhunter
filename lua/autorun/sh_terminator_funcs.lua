@@ -191,6 +191,47 @@ local GetNookScore = function( pos, distance, overrideDirections )
 end
 terminator_Extras.GetNookScore = GetNookScore
 
+local nearTargetSqr = 300^2
+local atTargetSqr = 50^2
+
+-- how good a spot is to perch at, to snipe from, bigger is better, the terminator's and the strider's
+-- with a target, seeing it is most of the score, without one, a nook, somewhere enclosed, wins
+-- higher than where you are is better, further is a little better, see distanceWeight
+-- args.pos, the spot, where you'd see from
+-- args.from, where you are now
+-- args.target, optional, what it should see
+-- args.filter, optional, what the sight trace ignores, the one perching
+-- args.distanceWeight, optional, how much further counts, defaults to 1
+-- args.nookDirections, optional, only without a target, see GetNookScore
+-- returns the score, a number
+terminator_Extras.PerchScore = function( args )
+    local pos, target = args.pos, args.target
+    local distance = pos:Distance( args.from ) * ( args.distanceWeight or 1 )
+    local nookScore = 1
+    local canSeeTargetMul = 1
+
+    if target then
+        local _, canSeeTr = terminator_Extras.PosCanSeeComplex( pos, target, args.filter )
+        local missedBySqr = canSeeTr.HitPos:DistToSqr( target )
+        if missedBySqr < atTargetSqr then -- probably hit it
+            canSeeTargetMul = 200
+
+        elseif missedBySqr < nearTargetSqr then -- hit nearby it
+            canSeeTargetMul = 8
+
+        else
+            canSeeTargetMul = 0.01
+
+        end
+    else
+        nookScore = GetNookScore( pos, 6000, args.nookDirections )
+
+    end
+    local zOffset = pos.z - args.from.z
+    return ( ( distance * 0.01 ) + zOffset * 4 ) / nookScore * canSeeTargetMul
+
+end
+
 
 -- takes area
 -- returns & caches nook score of it's center

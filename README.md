@@ -93,8 +93,8 @@ Same idea, but it lets `.Category` and `.SubCategory` be inherited, so they just
 
 Which bot shows what:
 - [The example nextbot](lua/entities/terminator_nextbot_examplenextbot.lua) - every variable, a MyClassTask, MySpecialActions, custom animations.
-- [The combine soldier](lua/entities/terminator_nextbot_csoldier/shared.lua) - a whole custom brain, with `ENT:DoCustomTasks`.
-- [The elite soldier](lua/entities/terminator_nextbot_celitesoldier.lua) - a variant of the soldier, in under 50 lines. How little a variant needs.
+- [The soldier](lua/entities/terminator_nextbot_csoldier/shared.lua) - a whole custom brain, with `ENT:DoCustomTasks`.
+- Brutal Combine Units' Combine soldiers, `terminator_nextbot_bc*` - variants of the soldier, most in under 50 lines. How little a variant needs.
 - [wraithcloaking.lua](lua/entities/terminator_nextbot/wraithcloaking.lua) - a special action, and `AddTaskLazy`, added to one bot mid-life.
 - [Nextbot Zambies](https://github.com/StrawWagen/nextbot_zambies) - a full custom brain with custom animations, in its own addon.
 

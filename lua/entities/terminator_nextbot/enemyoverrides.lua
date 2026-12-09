@@ -1280,7 +1280,7 @@ do
         local otherHunters = self:GetNearbyAllies()
 
         for _, hunter in RandomPairs( otherHunters ) do
-            if not IsValid( hunter ) then continue end
+            if not IsValid( hunter ) or not hunter.isTerminatorHunterBased then continue end
             -- its not heading anywhere!
             if not hunter:PathIsValid() then continue end
 
@@ -1322,7 +1322,7 @@ function ENT:GetOtherHuntersProbableEntrance()
 
     -- find a long path
     for _, hunter in RandomPairs( otherHunters ) do
-        if not IsValid( hunter ) then continue end
+        if not IsValid( hunter ) or not hunter.isTerminatorHunterBased then continue end
         if not hunter:PathIsValid() then continue end
         if hunter:GetPath():GetLength() < 750 then continue end
 
@@ -1590,6 +1590,7 @@ local coroutine_yield = coroutine.yield
     Desc: Living bots on our team within InformRadius, excluding ourselves.
         Returns a table cached for 2 seconds, don't mutate it, copy it first.
         The bots in it are not revalidated, an ally can die within those 2 seconds, so IsValid them.
+        Not all of them are terminators, the strider's on the combine team too, check isTerminatorHunterBased before calling a terminator's methods on one.
     Ret1: table | Sequential list of ally entities. Empty if InformRadius is 0.
 --]]------------------------------------
 function ENT:GetNearbyAllies()

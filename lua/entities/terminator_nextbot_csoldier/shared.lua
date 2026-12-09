@@ -27,15 +27,13 @@ ENT.TERM_FISTS = false
 
 ENT.Base = "terminator_nextbot"
 DEFINE_BASECLASS( ENT.Base )
-ENT.PrintName = "Combine Soldier"
+ENT.PrintName = "Soldier"
 ENT.Spawnable = false -- dont show up in entity spawn category
-ENT.SubCategory = "The Combine"
+ENT.SubCategory = "Other"
 
 terminator_Extras.RegisterNPC( "terminator_nextbot_csoldier", ENT, {
     Weapons = ENT.DefaultWeapon,
 } )
-
-ENT.PlayerColorVec = Vector( 0.4, 0.4, 0.6 ) -- changes ENT:GetPlayerColor result
 
 ENT.TermSoldier_CanMeleeAttack = true
 ENT.TermSoldier_MeleeAttackRange = 60
@@ -127,7 +125,7 @@ ENT.Term_SecondsAttentionOnLostEnemy = 0.75
 ENT.neverManiac = true
 ENT.HasBrains = true -- false hasbrains means REALLY STUPID for these guys
 
-ENT.isTerminatorHunterChummy = "combine"
+ENT.isTerminatorHunterChummy = "soldiers"
 ENT.MetallicMoveSounds = false
 ENT.ReallyStrong = false
 ENT.ReallyHeavy = false
@@ -136,29 +134,18 @@ ENT.MaxRunningGunningDist = 2000
 ENT.CloseEnemyDistance = 750 -- focus on closest enemy, not best, if below this dist
 
 ENT.FootstepClomping = false
-ENT.Term_FootstepMode = "custom" -- custom sound mode
-ENT.Term_FootstepSoundWalking = {
-    {
-        path = "NPC_CombineS.FootstepLeft",
-    },
-    {
-        path = "NPC_CombineS.FootstepRight",
-    },
-}
-ENT.Term_FootstepSound = { -- running sounds
-    {
-        path = "NPC_CombineS.RunFootstepLeft",
-    },
-    {
-        path = "NPC_CombineS.RunFootstepRight",
-    },
-}
-
 ENT.Term_BaseMsBetweenSteps = 900
 ENT.Term_FootstepMsReductionPerUnitSpeed = 3
 
 ENT.Models = {
-    "models/player/combine_soldier.mdl",
+    "models/player/arctic.mdl",
+    "models/player/gasmask.mdl",
+    "models/player/guerilla.mdl",
+    "models/player/leet.mdl",
+    "models/player/phoenix.mdl",
+    "models/player/riot.mdl",
+    "models/player/swat.mdl",
+    "models/player/urban.mdl",
 }
 
 ENT.TermSoldier_MaxFollowers = 6
@@ -195,82 +182,6 @@ local function getEnemysArea( enemy )
     enemyAreasExpire[enemy] = cur + 1
     return area
 
-end
-
-local friendly = { D_LI, D_LI, 1000 }
-local hate = { D_HT, D_HT, 1000 }
-
--- the Resistance Turret is a floor turret on the rebels' side
-local function floorTurretRelation( _self, turret )
-    if turret:HasSpawnFlags( SF_FLOOR_TURRET_CITIZEN ) then return hate end
-    return friendly
-
-end
-
--- spawnmenu's hacked variants, flag values from base_npcs.lua
-local SF_MANHACK_HACKED = 2097152
-local SF_ROLLERMINE_HACKED = 262144
-
-local function manhackRelation( _self, manhack )
-    if manhack:HasSpawnFlags( SF_MANHACK_HACKED ) then return hate end
-    return friendly
-
-end
-
-local function rollermineRelation( _self, rollermine )
-    if rollermine:HasSpawnFlags( SF_ROLLERMINE_HACKED ) then return hate end
-    return friendly
-
-end
-
-ENT.Term_NPCCLASS = CLASS_COMBINE
-
-function ENT:DoHardcodedRelations()
-    self.term_HardCodedRelations = {
-        ["npc_breen"] = friendly,
-        ["npc_hunter"] = friendly,
-        ["npc_stalker"] = friendly,
-        ["npc_strider"] = friendly,
-        ["npc_manhack"] = manhackRelation,
-        ["npc_cscanner"] = friendly,
-        ["npc_combine_s"] = friendly,
-        ["npc_clawscanner"] = friendly,
-        ["npc_helicopter"] = friendly,
-        ["npc_rollermine"] = rollermineRelation,
-        ["npc_metropolice"] = friendly,
-        ["npc_turret_floor"] = floorTurretRelation,
-        ["npc_turret_ceiling"] = friendly,
-        ["npc_combine_camera"] = friendly,
-        ["npc_combinegunship"] = friendly,
-        ["npc_combinedropship"] = friendly,
-        ["npc_citizen_rebel_enemy"] = friendly,
-        ["npc_rollermine_friendly"] = friendly,
-
-        ["npc_citizen"] = hate,
-        ["npc_alyx"] = hate,
-        ["npc_barney"] = hate,
-        ["npc_dog"] = hate,
-        ["npc_eli"] = hate,
-        ["npc_fisherman"] = hate,
-        ["npc_kleiner"] = hate,
-        ["npc_magnusson"] = hate,
-        ["npc_monk"] = hate,
-        ["npc_mossman"] = hate,
-        ["npc_vortigaunt"] = hate,
-
-        ["npc_zombie"] = hate,
-        ["npc_zombie_torso"] = hate,
-        ["npc_fastzombie"] = hate,
-        ["npc_fastzombie_torso"] = hate,
-        ["npc_poisonzombie"] = hate,
-        ["npc_zombine"] = hate,
-        ["npc_headcrab"] = hate,
-        ["npc_headcrab_fast"] = hate,
-        ["npc_headcrab_black"] = hate,
-
-        ["npc_antlion"] = hate,
-        ["npc_antlionguard"] = hate,
-    }
 end
 
 function ENT:canDoRun()
@@ -489,7 +400,7 @@ function ENT:PopulateWithAreaOccupiedCounts( myTbl, toPopulate )
             coroutine_yield()
 
         end
-        if not IsValid( ally ) then continue end
+        if not IsValid( ally ) or not ally.isTerminatorHunterBased then continue end
         local allysTbl = entMeta.GetTable( ally )
         if not terminator_Extras.PosCanSee( myShootPos, allysTbl.GetShootPos( ally ) ) then continue end
 

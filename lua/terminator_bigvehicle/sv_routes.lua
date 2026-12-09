@@ -7,12 +7,14 @@ terminator_Extras = terminator_Extras or {}
 -- baked lazily, wherever footholds get built, and wherever a route asks to look further
 --
 -- routes.Register( "crawler", { spotOk = canHold, hull = Vector( 40, 40, 30 ), reach = 600, attachRadius = 500 } ) -- once, as the body's file loads
--- local route = routes.Route( "crawler", from, to ) -- route.status, route.points to walk, see routes.Route
+-- local route = routes.Route( "crawler", from, to, costs ) -- route.status, route.points to walk, see routes.Route
+-- routes.AddCost( costs, "crawler", stuckPos, 2 ) -- costs is your own table, every route asked with it goes round there
+-- local spot = routes.Flood( "crawler", { from = pos, most = 6000, score = scoreFn } ) -- the best place in reach by your own score, see routes.Flood
 --
 -- nothing here knows who's moving, a body only says where it can be held, how big it is moving, and how it prices a chunk
 -- footholds chunks are only where footholds are kept, a body's chunks are its own grid, they wait on the footholds chunks they read
--- start at routes.Route, near the bottom, Building is what it reads, Bodies says what a body can ask for
--- terminator_bigvehicle_debug_routes draws it, terminator_bigvehicle_route tries a route, see Debugging
+-- start at routes.Route and routes.Flood, near the bottom, Building is what it reads, Bodies says what a body can ask for
+-- terminator_bigvehicle_debug_routes draws it, terminator_bigvehicle_route tries a route, terminator_bigvehicle_flood a flood, see Debugging
 local routes = terminator_Extras.bigVehicleRoutes or {}
 terminator_Extras.bigVehicleRoutes = routes
 
@@ -25,7 +27,7 @@ local math_floor = math.floor
 local band, bor, lshift = bit.band, bit.bor, bit.lshift
 
 -- built chunks outlive autorefresh, each is a thousand spotOk calls
-routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }, penalties
+routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }
 routes.queue = routes.queue or {} -- { name, key } each, every body's chunks to build, oldest first
 routes.nextEndId = routes.nextEndId or 0
 
@@ -177,18 +179,12 @@ local function pathPoints( body, chunk, parent, index, fromSource )
 
 end
 
--- what a unit of moving through chunk costs, its multiplier and any penalty still fading, never under 1, see weights in routes.Register
-local function chunkCost( body, chunk )
-    local penalty = body.penalties[chunk.key]
-    if not penalty then return chunk.multiplier end
-
-    local fade = 1 - ( CurTime() - penalty.at ) / routesCfg.penaltyFadeSeconds
-    if fade <= 0 then
-        body.penalties[chunk.key] = nil
-        return chunk.multiplier
-
-    end
-    return chunk.multiplier * ( 1 + penalty.amount * fade )
+-- what a unit of moving through chunk costs, its multiplier, times 1 + what the caller's costs add there, see routes.AddCost
+-- never under 1, see weights in routes.Register
+local function chunkCost( chunk, costs )
+    local extra = costs and costs[chunk.key]
+    if not extra then return chunk.multiplier end
+    return chunk.multiplier * ( 1 + extra )
 
 end
 
@@ -205,7 +201,7 @@ local trResult = {}
 local moveTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = MASK_SOLID_BRUSHONLY,
+    mask = footholds.SolidMask,
     output = trResult,
 }
 
@@ -216,12 +212,12 @@ local function hullClear( body, a, b )
     moveTrData.maxs = body.hull
     moveTrData.start = a
     moveTrData.endpos = b
-    util.TraceHull( moveTrData )
+    footholds.SolidTrace( moveTrData, util.TraceHull )
     if trResult.Hit or trResult.StartSolid then return false end
 
     moveTrData.start = b
     moveTrData.endpos = a
-    util.TraceHull( moveTrData )
+    footholds.SolidTrace( moveTrData, util.TraceHull )
     return not trResult.Hit and not trResult.StartSolid
 
 end
@@ -229,7 +225,7 @@ end
 local sightTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = MASK_SOLID_BRUSHONLY,
+    mask = footholds.SolidMask,
     output = trResult,
 }
 
@@ -237,12 +233,12 @@ local sightTrData = {
 local function inSight( a, b )
     sightTrData.start = a
     sightTrData.endpos = b
-    util.TraceLine( sightTrData )
+    footholds.SolidTrace( sightTrData )
     if trResult.Hit then return false end
 
     sightTrData.start = b
     sightTrData.endpos = a
-    util.TraceLine( sightTrData )
+    footholds.SolidTrace( sightTrData )
     return not trResult.Hit
 
 end
@@ -519,7 +515,7 @@ end
 local buildDist, buildParent = {}, {}
 
 -- every end's way to each other end of its island, edgesOf[end] = { { to, cost, path }, ... }
--- cost is the bare length, chunkCost goes on as a route reads it, so a penalty needs no rebuild
+-- cost is the bare length, chunkCost goes on as a route reads it, so a caller's costs need no rebuild
 local function islandEdges( body, chunk, ends )
     local byIsland = {}
     for _, e in ipairs( ends ) do
@@ -802,7 +798,7 @@ hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_routes
 end )
 
 -- runs mid Gather, the builder's own included, so it only queues
-hook.Add( "terminator_bigvehicle_footholds_gone", "terminator_bigvehicle_routes", function( mins, maxs )
+hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_routes", function( mins, maxs )
     for _, body in pairs( routes.bodies ) do
         eachChunkReading( body, mins, maxs, rebuild )
 
@@ -816,7 +812,6 @@ local function forgetAll()
     for _, body in pairs( routes.bodies ) do
         table.Empty( body.chunks )
         table.Empty( body.queued )
-        table.Empty( body.penalties )
         wakeAll( body )
 
     end
@@ -871,7 +866,6 @@ local function dropLayout( body )
     end
     table.Empty( body.chunks )
     table.Empty( body.queued )
-    table.Empty( body.penalties )
 
 end
 
@@ -909,7 +903,7 @@ function routes.Register( name, def )
 
     end
 
-    local body = routes.bodies[name] or { chunks = {}, queued = {}, penalties = {} }
+    local body = routes.bodies[name] or { chunks = {}, queued = {} }
     body.name = name
     if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then dropLayout( body ) end
 
@@ -1000,10 +994,11 @@ local function heapPop()
 
 end
 
--- one route's search, set as it starts
+-- one search's state, set as it starts, Route's and Flood's alike
 local startNode, goalNode = {}, {} -- stand ins for the start and goal spots
 local startDist, startParent, goalDist, goalParent = {}, {}, {}, {}
 local gScore, came, closed = {}, {}, {}
+local goalPos -- what the estimate's toward, nil for a Flood, it spreads out cheapest first
 
 -- path, a route's points for the move, or "start", "goal" or "direct", worked out only for the route that's kept
 local function relax( node, g, previous, path )
@@ -1013,11 +1008,54 @@ local function relax( node, g, previous, path )
 
     gScore[node] = g
     came[node] = { previous = previous, path = path }
-    heapPush( node, g + node.pos:Distance( goalNode.pos ) )
+    heapPush( node, goalPos and g + node.pos:Distance( goalPos ) or g )
 
 end
 
--- the points from the start to target, each a new Vector
+local function noRoute( status )
+    return { status = status, points = {}, cost = 0, chunks = {} }
+
+end
+
+-- a search from the spot from attaches to, the ends of that spot's island relaxed
+-- returns the start chunk and spot index, or, when there's nowhere to start, nil, nil and the result to hand back
+local function beginSearch( body, from, costs )
+    local startChunk, startIndex = attach( body, from )
+    if not startChunk then
+        local key = chunkKey( chunkAt( body, from ) )
+        if body.chunks[key] then return nil, nil, noRoute( "none" ) end
+        requestAround( body, key )
+        return nil, nil, noRoute( "pending" )
+
+    end
+
+    table.Empty( gScore )
+    table.Empty( came )
+    table.Empty( closed )
+    table.Empty( heapNodes )
+    heapSize = 0
+    spread( body, startChunk, startIndex, startDist, startParent )
+
+    local startIsland = startChunk.island[startIndex]
+    local perStep = body.spacing * chunkCost( startChunk, costs )
+    for _, e in ipairs( startChunk.ends ) do
+        if e.island == startIsland then relax( e, startDist[e.index] * perStep, startNode, "start" ) end
+
+    end
+    return startChunk, startIndex
+
+end
+
+-- on from node, to the other ends of its island, and across its portal
+local function expand( body, node, g, costs )
+    local cost = chunkCost( node.chunk, costs )
+    for _, edge in ipairs( node.edges ) do relax( edge.to, g + edge.cost * cost, node, edge.path ) end
+    local partner = node.partner
+    if partner then relax( partner, g + body.spacing, node, node.crossing ) end
+
+end
+
+-- the points from the start to target, each a new Vector, and the keys of the chunks they pass through, in order
 -- search is the route's own, { body, from, to, startChunk, startIndex, goalChunk, goalIndex }
 local function routePoints( search, target )
     local body = search.body
@@ -1032,6 +1070,7 @@ local function routePoints( search, target )
 
     local startChunk = search.startChunk
     local points = { Vector( search.from ), spotPos( body, startChunk, search.startIndex ) }
+    local chunks = { startChunk.key }
     for i = #moves, 1, -1 do
         local move = moves[i]
         local path = move.path
@@ -1046,10 +1085,13 @@ local function routePoints( search, target )
 
         end
         for _, point in ipairs( path ) do points[#points + 1] = Vector( point ) end
+        -- the goal's a stand in, it has no chunk, it's in the last one's
+        local reached = move.reached.chunk
+        if reached and reached.key ~= chunks[#chunks] then chunks[#chunks + 1] = reached.key end
 
     end
     if target == goalNode then points[#points + 1] = Vector( search.to ) end
-    return points
+    return points, chunks
 
 end
 
@@ -1067,6 +1109,13 @@ local function expandStubs( body, stubs )
     end
 end
 
+local function bodyNamed( name )
+    local body = routes.bodies[name]
+    assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
+    return body
+
+end
+
 --[[---
     routes.Route
     @desc The cheapest way the body can get from one place to another, over what's built of its graph so far.
@@ -1074,48 +1123,32 @@ end
     @param name string, the body's, see Register
     @param from Vector
     @param to Vector
-    @return table, { status, points, cost }
+    @param costs table or nil, your own extra cost per chunk, see routes.AddCost
+    @return table, { status, points, cost, chunks }
         status, "found", all the way to a spot near to.
             "partial", to the end of what's built that looks cheapest, it's asked for what's past there.
             "pending", nothing's built where it starts, it's asked for that.
             "none", it can't get anywhere from there, or can't start at all.
         points, Vectors from from to to, or to where a partial route stops, the turns only, empty when there's no route.
         cost, of the points, 0 when there are none.
+        chunks, the keys of the chunks it passes through, in order, for a costs table, see routes.ChunkKeyAt.
 ---]]
-function routes.Route( name, from, to )
-    local body = routes.bodies[name]
-    assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
+function routes.Route( name, from, to, costs )
+    local body = bodyNamed( name )
 
-    local startChunk, startIndex = attach( body, from )
-    if not startChunk then
-        local key = chunkKey( chunkAt( body, from ) )
-        if body.chunks[key] then return { status = "none", points = {}, cost = 0 } end
-        requestAround( body, key )
-        return { status = "pending", points = {}, cost = 0 }
-
-    end
-    local startIsland = startChunk.island[startIndex]
     local goalChunk, goalIndex = attach( body, to )
     local goalIsland = goalChunk and goalChunk.island[goalIndex]
     goalNode.pos = goalChunk and spotPos( body, goalChunk, goalIndex ) or to
+    goalPos = goalNode.pos
+
+    local startChunk, startIndex, failed = beginSearch( body, from, costs )
+    if failed then return failed end
     local search = { body = body, from = from, to = to, startChunk = startChunk, startIndex = startIndex, goalChunk = goalChunk, goalIndex = goalIndex }
 
-    table.Empty( gScore )
-    table.Empty( came )
-    table.Empty( closed )
-    table.Empty( heapNodes )
-    heapSize = 0
-    spread( body, startChunk, startIndex, startDist, startParent )
-    if goalChunk then spread( body, goalChunk, goalIndex, goalDist, goalParent ) end
-
     local spacing = body.spacing
-    local startCost = chunkCost( body, startChunk )
-    for _, e in ipairs( startChunk.ends ) do
-        if e.island == startIsland then relax( e, startDist[e.index] * spacing * startCost, startNode, "start" ) end
-
-    end
-    if goalChunk == startChunk and goalIsland == startIsland then
-        relax( goalNode, startDist[goalIndex] * spacing * startCost, startNode, "direct" )
+    if goalChunk then spread( body, goalChunk, goalIndex, goalDist, goalParent ) end
+    if goalChunk == startChunk and goalIsland == startChunk.island[startIndex] then
+        relax( goalNode, startDist[goalIndex] * spacing * chunkCost( startChunk, costs ), startNode, "direct" )
 
     end
 
@@ -1133,49 +1166,120 @@ function routes.Route( name, from, to )
 
         closed[node] = true
         local g = gScore[node]
-        local partner = node.partner
-        if not partner then stubs[#stubs + 1] = node end
+        if not node.partner then stubs[#stubs + 1] = node end
 
+        expand( body, node, g, costs )
         local chunk = node.chunk
-        local cost = chunkCost( body, chunk )
-        for _, edge in ipairs( node.edges ) do relax( edge.to, g + edge.cost * cost, node, edge.path ) end
-        if partner then relax( partner, g + spacing, node, node.crossing ) end
         if chunk == goalChunk and node.island == goalIsland then
-            relax( goalNode, g + goalDist[node.index] * spacing * cost, node, "goal" )
+            relax( goalNode, g + goalDist[node.index] * spacing * chunkCost( chunk, costs ), node, "goal" )
 
         end
     end
 
     if found then
-        return { status = "found", points = routePoints( search, goalNode ), cost = gScore[goalNode] }
+        local points, chunks = routePoints( search, goalNode )
+        return { status = "found", points = points, cost = gScore[goalNode], chunks = chunks }
 
     end
 
     expandStubs( body, stubs )
     local best = stubs[1]
-    if not best then return { status = "none", points = {}, cost = 0 } end
-    return { status = "partial", points = routePoints( search, best ), cost = gScore[best] }
+    if not best then return noRoute( "none" ) end
+    local points, chunks = routePoints( search, best )
+    return { status = "partial", points = points, cost = gScore[best], chunks = chunks }
 
 end
 routes.Route = timing.Wrap( "routes.Route", routes.Route )
 
+-- what Flood hands score, refilled for every end
+local floodInfo = {}
+
 --[[---
-    routes.Penalize
-    @desc Makes the body's chunk at pos cost more to move through for a while, for a body that's getting nowhere there.
-        Moving through it costs 1 + amount times more, fading to nothing over penaltyFadeSeconds, see Routes in sv_bigvehiclecfg.lua.
-        Penalized again before it's faded, what's left of the last adds on.
+    routes.Flood
+    @desc The best place the body can get to within args.most, by args.score, over what's built of its graph so far.
+        It spreads out cheapest first and scores every end it reaches, where routes come into or leave an island, every chunk face it can cross.
+        For picking where to go, wandering, searching, the terminator's findValidNavResult.
+        It never asks for more to be built, a route toward a frontier end does, see routes.Route.
+    @param name string, the body's, see Register
+    @param args table
+        from, Vector, where it starts.
+        most, number, the furthest it looks, in route cost, a route costs at least its length.
+        score, function( info ), bigger is better, nil to pass the place by. info is one table refilled for each end, copy what you keep:
+            pos, Vector, the end's own, don't change it.
+            cost, number, of getting there.
+            chunkKey, number, the chunk it's in, see routes.ChunkKeyAt.
+            frontier, bool, it faces a chunk that isn't built, nobody's looked past it yet.
+            multiplier, number, what moving through its chunk costs, open ground is lowest, see weights in routes.Register.
+            It mustn't call routes.Route or routes.Flood, they share the search.
+        costs, table, optional, your own extra cost per chunk, see routes.AddCost.
+    @return table, { status, pos, points, cost, chunks }, as routes.Route's, pos the place picked
+        status, "found", "pending" when nothing's built where it starts, "none" when nothing reached scored.
+---]]
+function routes.Flood( name, args )
+    local body = bodyNamed( name )
+    local costs = args.costs
+    goalPos = nil
+
+    local startChunk, startIndex, failed = beginSearch( body, args.from, costs )
+    if failed then return failed end
+
+    local most, score = args.most, args.score
+    local best, bestScore
+    while true do
+        local node = heapPop()
+        if not node then break end
+        if closed[node] then continue end
+
+        local g = gScore[node]
+        -- with no estimate the heap is in cost order, everything left costs more
+        if g > most then break end
+        closed[node] = true
+
+        local chunk = node.chunk
+        floodInfo.pos = node.pos
+        floodInfo.cost = g
+        floodInfo.chunkKey = chunk.key
+        floodInfo.frontier = not node.partner
+        floodInfo.multiplier = chunk.multiplier
+        local scored = score( floodInfo )
+        if scored and ( not bestScore or scored > bestScore ) then best, bestScore = node, scored end
+
+        expand( body, node, g, costs )
+
+    end
+
+    if not best then return noRoute( "none" ) end
+    local points, chunks = routePoints( { body = body, from = args.from, startChunk = startChunk, startIndex = startIndex }, best )
+    return { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], chunks = chunks }
+
+end
+routes.Flood = timing.Wrap( "routes.Flood", routes.Flood )
+
+--[[---
+    routes.ChunkKeyAt
+    @desc The key of the body's chunk pos is in, for a costs table. A route's chunks are these.
+    @param name string, the body's, see Register
+    @param pos Vector
+    @return number
+---]]
+function routes.ChunkKeyAt( name, pos )
+    return chunkKey( chunkAt( bodyNamed( name ), pos ) )
+
+end
+
+--[[---
+    routes.AddCost
+    @desc Makes the body's chunk at pos cost more in costs, a table of your own, for routes.Route and routes.Flood.
+        Moving through a chunk costs 1 + its total times more. Nothing fades, change it or empty it as you see fit.
+        Your own, so one body's lessons never reroute another, the terminator's pathAreasAdditionalCost.
+    @param costs table, [chunkKey] = extra, every extra 0 or more, a route's estimate needs it
     @param name string, the body's, see Register
     @param pos Vector
     @param amount number, 0 or more
 ---]]
-function routes.Penalize( name, pos, amount )
-    local body = routes.bodies[name]
-    assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
-    local key = chunkKey( chunkAt( body, pos ) )
-    local now = CurTime()
-    local penalty = body.penalties[key]
-    local left = penalty and penalty.amount * math.max( 1 - ( now - penalty.at ) / routesCfg.penaltyFadeSeconds, 0 ) or 0
-    body.penalties[key] = { amount = left + math.max( amount, 0 ), at = now }
+function routes.AddCost( costs, name, pos, amount )
+    local key = routes.ChunkKeyAt( name, pos )
+    costs[key] = ( costs[key] or 0 ) + math.max( amount, 0 )
 
 end
 
@@ -1269,8 +1373,8 @@ local function edgeColor( cost, from, to )
 end
 
 -- looked at, its edges are labelled, detailed, they're drawn along the paths they really take
-local function drawEdges( body, chunk, looked, detailed )
-    local cost = chunkCost( body, chunk )
+local function drawEdges( chunk, looked, detailed )
+    local cost = chunk.multiplier
     for _, e in ipairs( chunk.ends ) do
         debugoverlay.Cross( e.pos, 6, drawSeconds, endColor, true )
 
@@ -1324,14 +1428,14 @@ local function drawNear( body, ply, level )
 
                 drawBox( body, chunk )
                 drawFaces( body, chunk )
-                drawEdges( body, chunk, chunk == looked, chunk == looked and level >= 2 )
+                drawEdges( chunk, chunk == looked, chunk == looked and level >= 2 )
 
             end
         end
     end
 
     if not looked then return end
-    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s", body.name, chunkCost( body, looked ), looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s" ), drawSeconds, false )
+    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s", body.name, looked.multiplier, looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s" ), drawSeconds, false )
     if level >= 2 then drawSpots( body, looked ) end
 
 end
@@ -1389,6 +1493,66 @@ concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
 
         local line = string.format( "bigvehicle route %s, %s, cost %d, %d points, %d chunks built, %d queued",
             name, route.status, route.cost, #route.points, table.Count( body.chunks ), #routes.queue )
+        if line ~= lastLine then
+            ply:PrintMessage( HUD_PRINTCONSOLE, line )
+            lastLine = line
+
+        end
+        if settled then timer.Remove( timerName ) end
+
+    end
+    timer.Create( timerName, 0.5, 0, try )
+    try()
+
+end )
+
+local defaultFloodMost = 6000
+local frontierColor = Color( 255, 140, 0 )
+
+-- a flood from where you stand, picking the furthest place it can get to, its route drawn, frontier ends marked orange
+-- asked again every half second while nothing's built where you stand
+-- the body's name is the first argument, any registered one when it's left off, the furthest it looks the second
+concommand.Add( "terminator_bigvehicle_flood", function( ply, _, args )
+    if not IsValid( ply ) or not ply:IsAdmin() then return end
+
+    local name = args[1] or next( routes.bodies )
+    local body = name and routes.bodies[name]
+    if not body then
+        ply:PrintMessage( HUD_PRINTCONSOLE, "bigvehicle flood, no body registered as " .. tostring( name ) )
+        return
+
+    end
+
+    local most = tonumber( args[2] ) or defaultFloodMost
+    local from = ply:GetPos()
+    local timerName = "terminator_bigvehicle_flood_" .. ply:EntIndex()
+    local tries, lastLine = 0, nil
+    local frontiers = {}
+    local function furthest( info )
+        if info.frontier then frontiers[#frontiers + 1] = Vector( info.pos ) end
+        return info.pos:DistToSqr( from )
+
+    end
+
+    local function try()
+        if not IsValid( ply ) then
+            timer.Remove( timerName )
+            return
+
+        end
+
+        tries = tries + 1
+        table.Empty( frontiers )
+        local flood = routes.Flood( name, { from = from, most = most, score = furthest } )
+        local settled = flood.status ~= "pending" or tries >= routeTries
+        drawRoute( flood, from, flood.pos or from, settled and 10 or 0.55 )
+        if settled then
+            for _, pos in ipairs( frontiers ) do debugoverlay.Cross( pos, 10, 10, frontierColor, true ) end
+
+        end
+
+        local line = string.format( "bigvehicle flood %s, %s, cost %d, %d points, %d frontier ends reached, %d chunks built, %d queued",
+            name, flood.status, flood.cost, #flood.points, #frontiers, table.Count( body.chunks ), #routes.queue )
         if line ~= lastLine then
             ply:PrintMessage( HUD_PRINTCONSOLE, line )
             lastLine = line
