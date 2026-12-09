@@ -1,6 +1,6 @@
 terminator_Extras = terminator_Extras or {}
 
--- bump-roomba steering for path_track flyers, npc_helicopter, npc_combinegunship, npc_combinedropship
+-- bump-roomba steering for path_track fliers, npc_helicopter, npc_combinegunship, npc_combinedropship
 -- every think, fan out hull traces around where we want to go, score where they land, point the track at the best
 -- start at navigator.Attach, once, then each think UpdateVelocity, then Steer, they're at the bottom
 
@@ -16,7 +16,7 @@ end
 
 --[[------------------------------------
     Trigger pushes
-    a flyer that crosses one gets flung, the steering and the sky corridors keep clear of them
+    a flier that crosses one gets flung, the steering and the sky corridors keep clear of them
 --------------------------------------]]
 
 local cachedTriggerPushes = {}
@@ -48,6 +48,21 @@ function navigator.RayHitsTriggerPush( origin, offset )
 end
 
 local rayHitsTriggerPush = navigator.RayHitsTriggerPush
+
+--[[---
+    navigator.AboveTheFloor
+    @desc height above the floor under pos, where a flier cruises or wanders.
+        No floor in reach, off the map or over a pit, and it keeps pos's own height.
+    @param pos Vector
+    @param height number
+    @return Vector, a new one
+---]]
+function navigator.AboveTheFloor( pos, height )
+    local floorTr = terminator_Extras.getFloorTr( pos )
+    if not floorTr.Hit or floorTr.StartSolid then return Vector( pos ) end
+    return Vector( pos.x, pos.y, floorTr.HitPos.z + height )
+
+end
 
 --[[------------------------------------
     The track
@@ -128,7 +143,7 @@ local function nearestOnTheMap( myPos )
 
 end
 
--- the last resort, it always finds somewhere if the map has a navmesh, whatever it costs, people are waiting on this flyer
+-- the last resort, it always finds somewhere if the map has a navmesh, whatever it costs, people are waiting on this flier
 -- above the nearest big area under the sky that players have been on, one we can see if there's one
 -- players walked there, so it's somewhere in the map, not a cut off island
 -- skipLos, for when nothing's visible from myPos, like from the void
@@ -267,7 +282,7 @@ end
 
 --[[------------------------------------
     Attaching
-    what a flyer calls, and reads back
+    what a flier calls, and reads back
 --------------------------------------]]
 
 -- cfg:
@@ -278,7 +293,7 @@ end
 --   obstacleHull               half-width of the "is the way ahead blocked" trace
 --   wayfindingHull             half-size of the sampling traces
 --   slowMovingHull             half-size of the sampling traces when slow, to squeeze through gaps
---   startAtTopSpeed            optional, starts at full speed if there's a ton of open air to the first goal, for flyers arriving from the skybox
+--   startAtTopSpeed            optional, starts at full speed if there's a ton of open air to the first goal, for fliers arriving from the skybox
 --   wanderHeight               above the floor, for WanderPos, see behaviours/sv_wander
 --   debugConVar                optional, draws the traces
 -- call after Spawn, ent has to take the SetTrack input
@@ -413,7 +428,7 @@ local function unstick( ent, navData, loveSkybox )
     -- we're smashing into a wall!!!
     -- 1,
     -- not a wall here, just bumping something
-    -- ideally a nudge out, but stuck long enough, it's the hard unstuck, anywhere beats people waiting on a flyer that never comes
+    -- ideally a nudge out, but stuck long enough, it's the hard unstuck, anywhere beats people waiting on a flier that never comes
     if colliding and curSpeed < 250 and seeSoft then
         teleportTo( ent, navData, unstuckEscapePos )
         if debugging then

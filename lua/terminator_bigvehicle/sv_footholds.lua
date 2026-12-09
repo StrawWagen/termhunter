@@ -1,16 +1,16 @@
 terminator_Extras = terminator_Extras or {}
 
--- every surface a climber's foot could go, floors, walls and ceilings alike
+-- every surface a body's foot could go, floors, walls and ceilings alike
 -- lines are traced along all three axes, both ways, on a lattice, every hit is a foothold
--- built in chunks, only where a climber asks, a few ms a tick, then kept for the rest of the map
+-- built in chunks, only where a body asks, a few ms a tick, then kept for the rest of the map
 --
 -- footholds.Request( pos, 600 ) -- true once everything within 600 of pos is built, queues it otherwise
 -- local count = footholds.Gather( pos, 150, 500, out ) -- out is x, y, z, nx, ny, nz, then the next
 -- footholds.RequestChunk( footholds.ChunkKey( footholds.ChunkAt( pos ) ), false ) -- a coarse look at one chunk, for planning far ahead, see Coarse
 --
 -- nothing here knows who's climbing, any body that stands on surfaces can ask
--- a climber's own pieces set ENT.bigVehicle_NoFootholds, so a foot never lands on its own leg
--- whatever a climber works out from footholds, it forgets when they go, see Telling climbers
+-- a body's own pieces set ENT.bigVehicle_NoFootholds, so a foot never lands on its own leg
+-- whatever a body works out from footholds, it forgets when they go, see Telling bodies
 --
 -- brush only, whoever plants a foot traces again, live, and lands on props too
 -- the world's are kept for good, ones on anything else, a door, a breakable wall, go when it breaks or moves, see Ground that breaks
@@ -21,15 +21,9 @@ local cfg = terminator_Extras.bigVehicleCfg
 local costCfg = cfg.Cost
 local footholdCfg = cfg.Foothold
 
--- brutal combine's strider timing, when it's loaded, nothing here needs it
-local timing = terminator_Extras.bc_StriderTiming
-local function timed( name, fn )
-    if not timing then return fn end
-    return timing.Wrap( name, fn )
+local timing = terminator_Extras.bigVehicleTiming
 
-end
-
-footholds.Debugging = CreateConVar( "terminator_bigvehicle_debug_footholds", "0", { FCVAR_NONE }, "Draw the footholds near each climber?" )
+footholds.Debugging = CreateConVar( "terminator_bigvehicle_debug_footholds", "0", { FCVAR_NONE }, "Draw the built footholds near each player?" )
 
 -- the lattice spacing, a body's own nodes can sit on it too, the strider's do
 -- the routes count their chunks and spots in these cells, see sv_routes.lua
@@ -154,8 +148,8 @@ local function addFoothold( pos, normal )
 end
 
 --[[------------------------------------
-    Telling climbers
-    whatever a climber works out from footholds, support scores, a graph, is stale once they go
+    Telling bodies
+    whatever a body works out from footholds, support scores, a graph, is stale once they go
     hook.Add( "terminator_bigvehicle_footholds_gone", ... ) gets the box they were in, mins, maxs
     hook.Add( "terminator_bigvehicle_footholds_reset", ... ) means they could have changed anywhere, a cleanup or a rebuild, forget it all
     hook.Add( "terminator_bigvehicle_footholds_built", ... ) gets a chunk's key once it's built, and true when that was in full, for whatever waits on footholds
@@ -183,7 +177,7 @@ end
     footholds.Host
     @desc Something a foot can stand on, and where it is now, for footholds.HostThere.
     @param hitEnt Entity, a trace's
-    @return table or nil, nil for the world, and for what isn't ground, someone, a ragdoll, a climber's own piece
+    @return table or nil, nil for the world, and for what isn't ground, someone, a ragdoll, a body's own piece
 ---]]
 function footholds.Host( hitEnt )
     if not IsValid( hitEnt ) or hitEnt:IsWorld() then return end
@@ -262,13 +256,13 @@ end
 local mostPanes = 8 -- glass after glass, this many, then whatever's next counts, glass or not
 
 --[[---
-    footholds.LegTrace
-    @desc util.TraceLine as a leg sees the world, straight through glass, the result is the first thing past it.
+    footholds.GlassSmashingTrace
+    @desc util.TraceLine as a leg that smashes glass sees the world, straight through it, the result is the first thing past it.
         Fraction is of the last stretch it traced, not the whole line, read HitPos instead.
     @param data table, util.TraceLine's, with output, its start is put back after
     @return table, data.output
 ---]]
-function footholds.LegTrace( data )
+function footholds.GlassSmashingTrace( data )
     local result = data.output
     util.TraceLine( data )
     if not result.Hit or result.MatType ~= MAT_GLASS then return result end
@@ -516,7 +510,7 @@ function footholds.Request( pos, radius )
     return allBuilt
 
 end
-footholds.Request = timed( "footholds.Request", footholds.Request )
+footholds.Request = timing.Wrap( "footholds.Request", footholds.Request )
 
 --[[---
     footholds.IsBuilt
@@ -650,10 +644,12 @@ end
 --------------------------------------]]
 
 local debugGather = {}
+local drawRadius = 600
+local drawSeconds = 1.05 -- a hair past the second between draws, so nothing flickers
 
 -- a short line out of every foothold near pos, along its normal
-function footholds.DebugDraw( pos, radius, duration )
-    local count = footholds.Gather( pos, 0, radius, debugGather )
+local function drawNear( pos )
+    local count = footholds.Gather( pos, 0, drawRadius, debugGather )
     local color = Color( 255, 255, 255 )
     for i = 0, count - 1 do
         local k = i * 6
@@ -663,10 +659,19 @@ function footholds.DebugDraw( pos, radius, duration )
         color.r = 255 * math.Clamp( 1 - normal.z, 0, 1 )
         color.g = 255 * math.Clamp( 1 + normal.z, 0, 1 )
         color.b = 0
-        debugoverlay.Line( spot, spot + normal * 12, duration, color, true )
+        debugoverlay.Line( spot, spot + normal * 12, drawSeconds, color, true )
 
     end
 end
+
+timer.Create( "terminator_bigvehicle_footholds_debug", 1, 0, function()
+    if not footholds.Debugging:GetBool() then return end
+
+    for _, ply in ipairs( player.GetHumans() ) do
+        drawNear( ply:GetPos() )
+
+    end
+end )
 
 -- forget every chunk, for when the foothold code changes, the cache outlives autorefresh
 concommand.Add( "terminator_bigvehicle_rebuildfootholds", function( ply )

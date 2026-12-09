@@ -1,4 +1,4 @@
--- where a flyer goes when it's got nothing better to do
+-- where a flier goes when it's got nothing better to do
 -- left alone it drifts off to the map's edge, so it spends some of its time heading for where players hang out
 local navigator = terminator_Extras.bigFliersNavigator
 
@@ -46,13 +46,6 @@ local function pickLazyHeading( ent, navData )
     end
     heading:Normalize()
     return heading
-
-end
-
-local function aboveTheFloor( pos, wanderHeight )
-    local floorTr = terminator_Extras.getFloorTr( pos )
-    if not floorTr.Hit or floorTr.StartSolid then return pos end
-    return Vector( pos.x, pos.y, floorTr.HitPos.z + wanderHeight )
 
 end
 
@@ -117,7 +110,7 @@ function navigator.WanderPos( ent )
 
     end
 
-    local wanderPos = aboveTheFloor( phasePos( ent, navData ), cfg.wanderHeight )
+    local wanderPos = navigator.AboveTheFloor( phasePos( ent, navData ), cfg.wanderHeight )
 
     local debugConVar = cfg.debugConVar
     if debugConVar and debugConVar:GetBool() then

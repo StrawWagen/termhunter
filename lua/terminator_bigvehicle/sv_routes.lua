@@ -19,28 +19,22 @@ terminator_Extras.bigVehicleRoutes = routes
 local footholds = terminator_Extras.bigVehicleFootholds
 local routesCfg = terminator_Extras.bigVehicleCfg.Routes
 
-routes.Debugging = CreateConVar( "terminator_bigvehicle_debug_routes", "0", { FCVAR_NONE }, "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're in too" )
+routes.Debugging = CreateConVar( "terminator_bigvehicle_debug_routes", "0", { FCVAR_NONE }, "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're looking at too" )
 
 local math_floor = math.floor
 local band, bor, lshift = bit.band, bit.bor, bit.lshift
 
 -- built chunks outlive autorefresh, each is a thousand spotOk calls
-routes.profiles = routes.profiles or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }, penalties
-routes.queue = routes.queue or {} -- { name, key } each, every profile's chunks to build, oldest first
+routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }, penalties
+routes.queue = routes.queue or {} -- { name, key } each, every body's chunks to build, oldest first
 routes.nextEndId = routes.nextEndId or 0
 
--- brutal combine's strider timing, when it's loaded, nothing here needs it
-local timing = terminator_Extras.bc_StriderTiming
-local function timed( name, fn )
-    if not timing then return fn end
-    return timing.Wrap( name, fn )
-
-end
+local timing = terminator_Extras.bigVehicleTiming
 
 --[[------------------------------------
     Chunks
-    a body's chunks are cubes of profile.chunkSize from the world's origin, keyed by these, not footholds.ChunkKey
-    their spots are profile.spacing apart, on a grid from the origin too, so it lines up with the chunk faces
+    a body's chunks are cubes of body.chunkSize from the world's origin, keyed by these, not footholds.ChunkKey
+    their spots are body.spacing apart, on a grid from the origin too, so it lines up with the chunk faces
 --------------------------------------]]
 
 -- ±16384 maps in chunks no smaller than a footholds cell, the offsets keep every index positive
@@ -54,8 +48,8 @@ local function chunkCoords( key )
 
 end
 
-local function chunkAt( profile, pos )
-    local size = profile.chunkSize
+local function chunkAt( body, pos )
+    local size = body.chunkSize
     return math_floor( pos.x / size ), math_floor( pos.y / size ), math_floor( pos.z / size )
 
 end
@@ -74,22 +68,22 @@ end
     chunk.links[index] says which of the six moves out of it are clear, a bit per dir
 --------------------------------------]]
 
-local function localIndex( profile, lx, ly, lz )
-    return lx + ly * profile.perSide + lz * profile.perLayer + 1
+local function localIndex( body, lx, ly, lz )
+    return lx + ly * body.perSide + lz * body.perLayer + 1
 
 end
 
-local function localCoords( profile, index )
+local function localCoords( body, index )
     index = index - 1
-    local perSide = profile.perSide
-    return index % perSide, math_floor( index / perSide ) % perSide, math_floor( index / profile.perLayer )
+    local perSide = body.perSide
+    return index % perSide, math_floor( index / perSide ) % perSide, math_floor( index / body.perLayer )
 
 end
 
 -- a new Vector each call
-local function spotPos( profile, chunk, index )
-    local lx, ly, lz = localCoords( profile, index )
-    local spacing = profile.spacing
+local function spotPos( body, chunk, index )
+    local lx, ly, lz = localCoords( body, index )
+    local spacing = body.spacing
     return Vector( chunk.minX + lx * spacing, chunk.minY + ly * spacing, chunk.minZ + lz * spacing )
 
 end
@@ -121,21 +115,21 @@ end
 
 -- the spot at u, v on face d of a chunk, u and v along the other two axes, lowest first
 -- the same u, v on the opposite face of the chunk past it is the spot across from it
-local function faceSpot( profile, d, u, v )
-    local dir = profile.dirs[d]
-    local layer = dir.sign > 0 and profile.perSide - 1 or 0
-    if dir.axis == 1 then return localIndex( profile, layer, u, v ) end
-    if dir.axis == 2 then return localIndex( profile, u, layer, v ) end
-    return localIndex( profile, u, v, layer )
+local function faceSpot( body, d, u, v )
+    local dir = body.dirs[d]
+    local layer = dir.sign > 0 and body.perSide - 1 or 0
+    if dir.axis == 1 then return localIndex( body, layer, u, v ) end
+    if dir.axis == 2 then return localIndex( body, u, layer, v ) end
+    return localIndex( body, u, v, layer )
 
 end
 
 -- steps from source to every spot of its island, dist[index], along clear moves only
 -- parent[index] is the spot before it, back toward source
-local function spread( profile, chunk, source, dist, parent )
+local function spread( body, chunk, source, dist, parent )
     table.Empty( dist )
     table.Empty( parent )
-    local dirs = profile.dirs
+    local dirs = body.dirs
     local links = chunk.links
     local open, head = { source }, 1
     dist[source] = 0
@@ -161,7 +155,7 @@ end
 
 -- the way along parent between index and its source, as Vectors, only where it turns, and its far end
 -- fromSource, it's read source to index, otherwise index to source, either way the spot it starts from is left off
-local function pathPoints( profile, chunk, parent, index, fromSource )
+local function pathPoints( body, chunk, parent, index, fromSource )
     local chain = {}
     while index do
         chain[#chain + 1] = index
@@ -176,7 +170,7 @@ local function pathPoints( profile, chunk, parent, index, fromSource )
 
     local points = {}
     for i = 2, #chain do
-        if i == #chain or chain[i] - chain[i - 1] ~= chain[i + 1] - chain[i] then points[#points + 1] = spotPos( profile, chunk, chain[i] ) end
+        if i == #chain or chain[i] - chain[i - 1] ~= chain[i + 1] - chain[i] then points[#points + 1] = spotPos( body, chunk, chain[i] ) end
 
     end
     return points
@@ -184,13 +178,13 @@ local function pathPoints( profile, chunk, parent, index, fromSource )
 end
 
 -- what a unit of moving through chunk costs, its multiplier and any penalty still fading, never under 1, see weights in routes.Register
-local function chunkCost( profile, chunk )
-    local penalty = profile.penalties[chunk.key]
+local function chunkCost( body, chunk )
+    local penalty = body.penalties[chunk.key]
     if not penalty then return chunk.multiplier end
 
     local fade = 1 - ( CurTime() - penalty.at ) / routesCfg.penaltyFadeSeconds
     if fade <= 0 then
-        profile.penalties[chunk.key] = nil
+        body.penalties[chunk.key] = nil
         return chunk.multiplier
 
     end
@@ -217,9 +211,9 @@ local moveTrData = {
 
 -- can a body of hull get straight from a to b, what a body's moveOk is when it doesn't bring its own
 -- both ways, displacements only stop a trace coming from the side they face, one way alone joined islands under the terrain to the ones on it
-local function hullClear( profile, a, b )
-    moveTrData.mins = profile.hullMins
-    moveTrData.maxs = profile.hull
+local function hullClear( body, a, b )
+    moveTrData.mins = body.hullMins
+    moveTrData.maxs = body.hull
     moveTrData.start = a
     moveTrData.endpos = b
     util.TraceHull( moveTrData )
@@ -255,20 +249,20 @@ end
 
 -- which of the chunk's spots can hold the body, and the clear moves between them, into chunk.links
 -- returns the supported spots, [index] = true
-local function scanSpots( profile, chunk )
+local function scanSpots( body, chunk )
     local supported = {}
-    for index = 1, profile.perChunk do
-        if profile.spotOk( spotPos( profile, chunk, index ) ) then supported[index] = true end
+    for index = 1, body.perChunk do
+        if body.spotOk( spotPos( body, chunk, index ) ) then supported[index] = true end
         coroutine.yield()
 
     end
 
-    local dirs = profile.dirs
-    local perSide = profile.perSide
+    local dirs = body.dirs
+    local perSide = body.perSide
     local links = {}
     chunk.links = links
     for index in pairs( supported ) do
-        local lx, ly, lz = localCoords( profile, index )
+        local lx, ly, lz = localCoords( body, index )
         -- up each axis only, coming back down is the same move
         for d = 1, 5, 2 do
             local dir = dirs[d]
@@ -276,7 +270,7 @@ local function scanSpots( profile, chunk )
             local other = index + dir.step
             if along + 1 >= perSide or not supported[other] then continue end
 
-            if profile.moveOk( spotPos( profile, chunk, index ), spotPos( profile, chunk, other ) ) then
+            if body.moveOk( spotPos( body, chunk, index ), spotPos( body, chunk, other ) ) then
                 links[index] = bor( links[index] or 0, dir.bit )
                 links[other] = bor( links[other] or 0, dirs[d + 1].bit )
 
@@ -290,8 +284,8 @@ local function scanSpots( profile, chunk )
 end
 
 -- spots joined by clear moves, into chunk.island and chunk.islandCount
-local function findIslands( profile, chunk, supported )
-    local dirs = profile.dirs
+local function findIslands( body, chunk, supported )
+    local dirs = body.dirs
     local island, count = {}, 0
     local links = chunk.links
     for index in pairs( supported ) do
@@ -323,9 +317,9 @@ end
 local gatheredFootholds = {}
 
 -- what moving through the chunk costs, from how open it is, see weights in routes.Register
-local function chunkMultiplier( profile, chunk )
-    local weights = profile.weights
-    local chunkSize = profile.chunkSize
+local function chunkMultiplier( body, chunk )
+    local weights = body.weights
+    local chunkSize = body.chunkSize
     local faceBand = weights.clearFaceBand
     local half, quarter = chunkSize / 2, chunkSize / 4
     local nearFace = {} -- [face] = true once a foothold's within faceBand of it
@@ -374,8 +368,8 @@ end
 -- the candidates that get an end, each { u, v, group }, on one face
 -- split by group, then into runs that touch along the face, ends go in from each run's middle outward
 -- so none is further than portalSpacing spots from an end
-local function placeEnds( profile, candidates )
-    local perSide = profile.perSide
+local function placeEnds( body, candidates )
+    local perSide = body.perSide
     local reach = routesCfg.portalSpacing
     local at = {} -- [group][u * perSide + v] = candidate
     for _, c in ipairs( candidates ) do
@@ -430,8 +424,8 @@ local function placeEnds( profile, candidates )
 
 end
 
-local function newEnd( profile, chunk, island, index, face )
-    local dir = profile.dirs[face]
+local function newEnd( body, chunk, island, index, face )
+    local dir = body.dirs[face]
     routes.nextEndId = routes.nextEndId + 1
     return {
         id = routes.nextEndId, -- only so the debug draws each edge once
@@ -439,7 +433,7 @@ local function newEnd( profile, chunk, island, index, face )
         island = island,
         index = index,
         face = face,
-        pos = spotPos( profile, chunk, index ),
+        pos = spotPos( body, chunk, index ),
         past = chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz ), -- the chunk across face
         edges = {}, -- { to, cost, path } each, to the other ends of its island, see islandEdges
         -- partner, the end across the face, and crossing, { partner.pos }, a route's points for stepping over, portals only
@@ -449,17 +443,17 @@ end
 
 -- portals across face d, between chunk and other, the built chunk past it
 -- returns chunk's ends, then other's, each the other's partner
-local function portalsBetween( profile, chunk, d, other )
-    local opposite = profile.dirs[d].opposite
-    local perSide, perChunk = profile.perSide, profile.perChunk
+local function portalsBetween( body, chunk, d, other )
+    local opposite = body.dirs[d].opposite
+    local perSide, perChunk = body.perSide, body.perChunk
     local crossings = {}
     for u = 0, perSide - 1 do
         for v = 0, perSide - 1 do
-            local a, b = faceSpot( profile, d, u, v ), faceSpot( profile, opposite, u, v )
+            local a, b = faceSpot( body, d, u, v ), faceSpot( body, opposite, u, v )
             local islandA, islandB = chunk.island[a], other.island[b]
             if not islandA or not islandB then continue end
 
-            if profile.moveOk( spotPos( profile, chunk, a ), spotPos( profile, other, b ) ) then
+            if body.moveOk( spotPos( body, chunk, a ), spotPos( body, other, b ) ) then
                 crossings[#crossings + 1] = { u = u, v = v, group = islandA * perChunk + islandB, a = a, b = b, islandA = islandA, islandB = islandB }
 
             end
@@ -469,9 +463,9 @@ local function portalsBetween( profile, chunk, d, other )
     end
 
     local mine, theirs = {}, {}
-    for _, c in ipairs( placeEnds( profile, crossings ) ) do
-        local here = newEnd( profile, chunk, c.islandA, c.a, d )
-        local there = newEnd( profile, other, c.islandB, c.b, opposite )
+    for _, c in ipairs( placeEnds( body, crossings ) ) do
+        local here = newEnd( body, chunk, c.islandA, c.a, d )
+        local there = newEnd( body, other, c.islandB, c.b, opposite )
         here.partner, there.partner = there, here
         here.crossing, there.crossing = { there.pos }, { here.pos }
         mine[#mine + 1] = here
@@ -483,18 +477,18 @@ local function portalsBetween( profile, chunk, d, other )
 end
 
 -- stubs on face d, toward a chunk that isn't built, wherever an island could step out
-local function stubsOn( profile, chunk, d )
-    local out = profile.dirs[d].offset
-    local perSide = profile.perSide
+local function stubsOn( body, chunk, d )
+    local out = body.dirs[d].offset
+    local perSide = body.perSide
     local candidates = {}
     for u = 0, perSide - 1 do
         for v = 0, perSide - 1 do
-            local index = faceSpot( profile, d, u, v )
+            local index = faceSpot( body, d, u, v )
             local island = chunk.island[index]
             if not island then continue end
 
-            local from = spotPos( profile, chunk, index )
-            if profile.moveOk( from, from + out ) then
+            local from = spotPos( body, chunk, index )
+            if body.moveOk( from, from + out ) then
                 candidates[#candidates + 1] = { u = u, v = v, group = island, index = index }
 
             end
@@ -504,8 +498,8 @@ local function stubsOn( profile, chunk, d )
     end
 
     local stubs = {}
-    for _, c in ipairs( placeEnds( profile, candidates ) ) do
-        stubs[#stubs + 1] = newEnd( profile, chunk, c.group, c.index, d )
+    for _, c in ipairs( placeEnds( body, candidates ) ) do
+        stubs[#stubs + 1] = newEnd( body, chunk, c.group, c.index, d )
 
     end
     return stubs
@@ -526,7 +520,7 @@ local buildDist, buildParent = {}, {}
 
 -- every end's way to each other end of its island, edgesOf[end] = { { to, cost, path }, ... }
 -- cost is the bare length, chunkCost goes on as a route reads it, so a penalty needs no rebuild
-local function islandEdges( profile, chunk, ends )
+local function islandEdges( body, chunk, ends )
     local byIsland = {}
     for _, e in ipairs( ends ) do
         local list = byIsland[e.island]
@@ -546,10 +540,10 @@ local function islandEdges( profile, chunk, ends )
             edgesOf[e] = edges
             if #list < 2 then continue end
 
-            spread( profile, chunk, e.index, buildDist, buildParent )
+            spread( body, chunk, e.index, buildDist, buildParent )
             for _, other in ipairs( list ) do
                 if other == e then continue end
-                edges[#edges + 1] = { to = other, cost = buildDist[other.index] * profile.spacing, path = pathPoints( profile, chunk, buildParent, other.index, true ) }
+                edges[#edges + 1] = { to = other, cost = buildDist[other.index] * body.spacing, path = pathPoints( body, chunk, buildParent, other.index, true ) }
 
             end
             coroutine.yield()
@@ -562,20 +556,20 @@ end
 
 -- builds the chunk, and the faces of the built chunks round it that face it
 -- nothing goes into the graph until the very end, a route mid build sees the old graph whole
-local function buildChunk( profile, key, level )
+local function buildChunk( body, key, level )
     local cx, cy, cz = chunkCoords( key )
-    local size = profile.chunkSize
+    local size = body.chunkSize
     local chunk = { key = key, cx = cx, cy = cy, cz = cz, minX = cx * size, minY = cy * size, minZ = cz * size, level = level }
-    findIslands( profile, chunk, scanSpots( profile, chunk ) )
-    chunk.multiplier = chunkMultiplier( profile, chunk )
+    findIslands( body, chunk, scanSpots( body, chunk ) )
+    chunk.multiplier = chunkMultiplier( body, chunk )
 
     chunk.faceEnds = {}
     local neighbours = {} -- { chunk, faceEnds, ends, edgesOf } each, what a built neighbour's getting
     for d = 1, 6 do
-        local dir = profile.dirs[d]
-        local other = profile.chunks[chunkKey( cx + dir.dx, cy + dir.dy, cz + dir.dz )]
+        local dir = body.dirs[d]
+        local other = body.chunks[chunkKey( cx + dir.dx, cy + dir.dy, cz + dir.dz )]
         if other then
-            local mine, theirs = portalsBetween( profile, chunk, d, other )
+            local mine, theirs = portalsBetween( body, chunk, d, other )
             chunk.faceEnds[d] = mine
             local faces = {}
             for f = 1, 6 do faces[f] = other.faceEnds[f] end
@@ -583,16 +577,16 @@ local function buildChunk( profile, key, level )
             neighbours[#neighbours + 1] = { chunk = other, faceEnds = faces }
 
         else
-            chunk.faceEnds[d] = stubsOn( profile, chunk, d )
+            chunk.faceEnds[d] = stubsOn( body, chunk, d )
 
         end
     end
 
     chunk.ends = allEnds( chunk.faceEnds )
-    local edgesOf = islandEdges( profile, chunk, chunk.ends )
+    local edgesOf = islandEdges( body, chunk, chunk.ends )
     for _, n in ipairs( neighbours ) do
         n.ends = allEnds( n.faceEnds )
-        n.edgesOf = islandEdges( profile, n.chunk, n.ends )
+        n.edgesOf = islandEdges( body, n.chunk, n.ends )
 
     end
 
@@ -604,21 +598,21 @@ local function buildChunk( profile, key, level )
         for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
 
     end
-    profile.chunks[key] = chunk
+    body.chunks[key] = chunk
 
 end
 
 --[[------------------------------------
     Waking
     footholds landing wake the chunks that read them, so the routes bake themselves wherever anyone asked for footholds
-    footholds gone build the chunks that read them over, a reset drops every body's graph, see Telling climbers in sv_footholds.lua
+    footholds gone build the chunks that read them over, a reset drops every body's graph, see Telling bodies in sv_footholds.lua
 --------------------------------------]]
 
 -- "full" when the footholds chunks in the chunk's own box are built in full, and the rest within reach at least coarse
 -- "coarse" when they're all at least coarse, nil otherwise
-local function neighbourhoodLevel( profile, key )
+local function neighbourhoodLevel( body, key )
     local cx, cy, cz = chunkCoords( key )
-    local size, reach = profile.chunkSize, profile.reach
+    local size, reach = body.chunkSize, body.reach
     local footholdsSize = footholds.ChunkSize
     local minX, minY, minZ = cx * size, cy * size, cz * size
     local ownX0, ownX1 = span( minX, minX + size, footholdsSize )
@@ -643,16 +637,16 @@ local function neighbourhoodLevel( profile, key )
 
 end
 
--- fn( profile, key ) on every chunk of the body that reads footholds in the box, its own box grown by its reach touches it
-local function eachChunkReading( profile, mins, maxs, fn )
-    local size, reach = profile.chunkSize, profile.reach
+-- fn( body, key ) on every chunk of the body that reads footholds in the box, its own box grown by its reach touches it
+local function eachChunkReading( body, mins, maxs, fn )
+    local size, reach = body.chunkSize, body.reach
     local x0, x1 = span( mins.x - reach, maxs.x + reach, size )
     local y0, y1 = span( mins.y - reach, maxs.y + reach, size )
     local z0, z1 = span( mins.z - reach, maxs.z + reach, size )
     for cx = x0, x1 do
         for cy = y0, y1 do
             for cz = z0, z1 do
-                fn( profile, chunkKey( cx, cy, cz ) )
+                fn( body, chunkKey( cx, cy, cz ) )
 
             end
         end
@@ -668,65 +662,65 @@ local function footholdsBox( footholdsKey )
 
 end
 
-local function queueBuild( profile, key )
-    if profile.queued[key] then return end
-    profile.queued[key] = true
-    routes.queue[#routes.queue + 1] = { name = profile.name, key = key }
+local function queueBuild( body, key )
+    if body.queued[key] then return end
+    body.queued[key] = true
+    routes.queue[#routes.queue + 1] = { name = body.name, key = key }
 
 end
 
-local function isBuilding( profile, key )
+local function isBuilding( body, key )
     local job = routes.building
-    return job ~= nil and job.profile == profile and job.key == key
+    return job ~= nil and job.body == body and job.key == key
 
 end
 
 -- queues the chunk if it can be built and isn't, or it's coarse and could be full now
 -- one mid build is looked at again once it's done
-local function wake( profile, key )
-    if profile.queued[key] or isBuilding( profile, key ) then return end
+local function wake( body, key )
+    if body.queued[key] or isBuilding( body, key ) then return end
 
-    local level = neighbourhoodLevel( profile, key )
+    local level = neighbourhoodLevel( body, key )
     if not level then return end
-    local chunk = profile.chunks[key]
+    local chunk = body.chunks[key]
     if chunk and ( chunk.level == "full" or level == "coarse" ) then return end
-    queueBuild( profile, key )
+    queueBuild( body, key )
 
 end
 
 -- built over, its footholds changed, one mid build goes again once it's done
-local function rebuild( profile, key )
-    if isBuilding( profile, key ) then
+local function rebuild( body, key )
+    if isBuilding( body, key ) then
         routes.building.again = true
 
-    elseif profile.chunks[key] then
-        queueBuild( profile, key )
+    elseif body.chunks[key] then
+        queueBuild( body, key )
 
     end
 end
 
 -- every chunk that could be built now, for a body that's new, or a graph that was dropped
 -- a chunk can only build once footholds within its reach are, so only the chunks reading built ones need asking
-local function wakeAll( profile )
+local function wakeAll( body )
     local seen = {}
     local function wakeOnce( _, key )
         if seen[key] then return end
         seen[key] = true
-        wake( profile, key )
+        wake( body, key )
 
     end
     for footholdsKey, built in pairs( footholds.coarse ) do
         if built ~= true then continue end
         local mins, maxs = footholdsBox( footholdsKey )
-        eachChunkReading( profile, mins, maxs, wakeOnce )
+        eachChunkReading( body, mins, maxs, wakeOnce )
 
     end
 end
 
 -- coarse footholds for everything the chunk reads, the body builds it when they land
-local function requestAround( profile, key )
+local function requestAround( body, key )
     local cx, cy, cz = chunkCoords( key )
-    local size, reach = profile.chunkSize, profile.reach
+    local size, reach = body.chunkSize, body.reach
     local footholdsSize = footholds.ChunkSize
     local x0, x1 = span( cx * size - reach, ( cx + 1 ) * size + reach, footholdsSize )
     local y0, y1 = span( cy * size - reach, ( cy + 1 ) * size + reach, footholdsSize )
@@ -740,7 +734,7 @@ local function requestAround( profile, key )
         end
     end
     -- they may all be in already, nothing would wake it then
-    wake( profile, key )
+    wake( body, key )
 
 end
 
@@ -748,11 +742,11 @@ end
 local function nextJob()
     while #routes.queue > 0 do
         local entry = table.remove( routes.queue, 1 )
-        local profile = routes.profiles[entry.name]
-        profile.queued[entry.key] = nil
-        local level = neighbourhoodLevel( profile, entry.key )
+        local body = routes.bodies[entry.name]
+        body.queued[entry.key] = nil
+        local level = neighbourhoodLevel( body, entry.key )
         if level then
-            return { profile = profile, key = entry.key, level = level, thread = coroutine.create( buildChunk ) }
+            return { body = body, key = entry.key, level = level, thread = coroutine.create( buildChunk ) }
 
         end
     end
@@ -761,16 +755,16 @@ end
 local function finishJob( job )
     routes.building = nil
     if job.again then
-        queueBuild( job.profile, job.key )
+        queueBuild( job.body, job.key )
 
     else
         -- its footholds could have gone full while it built coarse
-        wake( job.profile, job.key )
+        wake( job.body, job.key )
 
     end
 end
 
-local buildTick = timed( "routes build", function()
+local buildTick = timing.Wrap( "routes build", function()
     if not routes.building and #routes.queue == 0 then return end
 
     local giveUpAt = SysTime() + routesCfg.buildSecondsPerTick
@@ -783,7 +777,7 @@ local buildTick = timed( "routes build", function()
 
         end
 
-        local ok, err = coroutine.resume( job.thread, job.profile, job.key, job.level )
+        local ok, err = coroutine.resume( job.thread, job.body, job.key, job.level )
         if not ok then
             ErrorNoHaltWithStack( "bigvehicle routes, chunk build failed: " .. tostring( err ) )
             routes.building = nil -- not again, it'd only fail again
@@ -801,16 +795,16 @@ hook.Add( "Tick", "terminator_bigvehicle_buildroutes", buildTick )
 -- only full builds ask, coarse ones landing never ask for more, or it'd spread over the whole map
 hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_routes", function( footholdsKey, full )
     local mins, maxs = footholdsBox( footholdsKey )
-    for _, profile in pairs( routes.profiles ) do
-        eachChunkReading( profile, mins, maxs, full and requestAround or wake )
+    for _, body in pairs( routes.bodies ) do
+        eachChunkReading( body, mins, maxs, full and requestAround or wake )
 
     end
 end )
 
 -- runs mid Gather, the builder's own included, so it only queues
 hook.Add( "terminator_bigvehicle_footholds_gone", "terminator_bigvehicle_routes", function( mins, maxs )
-    for _, profile in pairs( routes.profiles ) do
-        eachChunkReading( profile, mins, maxs, rebuild )
+    for _, body in pairs( routes.bodies ) do
+        eachChunkReading( body, mins, maxs, rebuild )
 
     end
 end )
@@ -819,11 +813,11 @@ end )
 local function forgetAll()
     routes.building = nil
     table.Empty( routes.queue )
-    for _, profile in pairs( routes.profiles ) do
-        table.Empty( profile.chunks )
-        table.Empty( profile.queued )
-        table.Empty( profile.penalties )
-        wakeAll( profile )
+    for _, body in pairs( routes.bodies ) do
+        table.Empty( body.chunks )
+        table.Empty( body.queued )
+        table.Empty( body.penalties )
+        wakeAll( body )
 
     end
 end
@@ -869,15 +863,15 @@ local function attachOffsets( radius, spacing )
 end
 
 -- a body laid out anew, its chunks can't be read at the new size, they go and are built again
-local function dropLayout( profile )
-    if routes.building and routes.building.profile == profile then routes.building = nil end
+local function dropLayout( body )
+    if routes.building and routes.building.body == body then routes.building = nil end
     for i = #routes.queue, 1, -1 do
-        if routes.queue[i].name == profile.name then table.remove( routes.queue, i ) end
+        if routes.queue[i].name == body.name then table.remove( routes.queue, i ) end
 
     end
-    table.Empty( profile.chunks )
-    table.Empty( profile.queued )
-    table.Empty( profile.penalties )
+    table.Empty( body.chunks )
+    table.Empty( body.queued )
+    table.Empty( body.penalties )
 
 end
 
@@ -915,29 +909,29 @@ function routes.Register( name, def )
 
     end
 
-    local profile = routes.profiles[name] or { chunks = {}, queued = {}, penalties = {} }
-    profile.name = name
-    if profile.chunkCells and ( profile.chunkCells ~= chunkCells or profile.spotCells ~= spotCells ) then dropLayout( profile ) end
+    local body = routes.bodies[name] or { chunks = {}, queued = {}, penalties = {} }
+    body.name = name
+    if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then dropLayout( body ) end
 
     local spacing = cell * spotCells
     local perSide = chunkCells / spotCells
-    profile.chunkCells, profile.spotCells = chunkCells, spotCells
-    profile.chunkSize = cell * chunkCells
-    profile.spacing = spacing
-    profile.perSide = perSide -- spots along a chunk's edge
-    profile.perLayer = perSide * perSide
-    profile.perChunk = perSide * perSide * perSide
-    profile.dirs = makeDirs( perSide, spacing )
+    body.chunkCells, body.spotCells = chunkCells, spotCells
+    body.chunkSize = cell * chunkCells
+    body.spacing = spacing
+    body.perSide = perSide -- spots along a chunk's edge
+    body.perLayer = perSide * perSide
+    body.perChunk = perSide * perSide * perSide
+    body.dirs = makeDirs( perSide, spacing )
 
-    profile.spotOk = def.spotOk
-    profile.hull = def.hull
-    profile.hullMins = def.hull and -def.hull
-    profile.moveOk = def.moveOk or function( a, b ) return hullClear( profile, a, b ) end
-    profile.reach = def.reach
-    profile.weights = weights
-    profile.attachOffsets = attachOffsets( def.attachRadius, spacing )
-    routes.profiles[name] = profile
-    wakeAll( profile )
+    body.spotOk = def.spotOk
+    body.hull = def.hull
+    body.hullMins = def.hull and -def.hull
+    body.moveOk = def.moveOk or function( a, b ) return hullClear( body, a, b ) end
+    body.reach = def.reach
+    body.weights = weights
+    body.attachOffsets = attachOffsets( def.attachRadius, spacing )
+    routes.bodies[name] = body
+    wakeAll( body )
 
 end
 
@@ -947,19 +941,19 @@ end
     the start and goal spots are stand ins, joined to the ends of their own islands
 --------------------------------------]]
 
--- the nearest spot to pos within the profile's attachRadius that's on an island of a built chunk, and that pos can see
+-- the nearest spot to pos within the body's attachRadius that's on an island of a built chunk, and that pos can see
 -- seeing it keeps someone standing on terrain off the pockets under it, a spot below the ground can be nearer than any above it
 -- returns that chunk and the spot's index in it, nothing when there's none
-local function attach( profile, pos )
-    local spacing, perSide = profile.spacing, profile.perSide
+local function attach( body, pos )
+    local spacing, perSide = body.spacing, body.perSide
     local ix, iy, iz = math_floor( pos.x / spacing + 0.5 ), math_floor( pos.y / spacing + 0.5 ), math_floor( pos.z / spacing + 0.5 )
-    for _, offset in ipairs( profile.attachOffsets ) do
+    for _, offset in ipairs( body.attachOffsets ) do
         local sx, sy, sz = ix + offset[1], iy + offset[2], iz + offset[3]
         local cx, cy, cz = math_floor( sx / perSide ), math_floor( sy / perSide ), math_floor( sz / perSide )
-        local chunk = profile.chunks[chunkKey( cx, cy, cz )]
+        local chunk = body.chunks[chunkKey( cx, cy, cz )]
         if chunk then
-            local index = localIndex( profile, sx - cx * perSide, sy - cy * perSide, sz - cz * perSide )
-            if chunk.island[index] and inSight( pos, spotPos( profile, chunk, index ) ) then return chunk, index end
+            local index = localIndex( body, sx - cx * perSide, sy - cy * perSide, sz - cz * perSide )
+            if chunk.island[index] and inSight( pos, spotPos( body, chunk, index ) ) then return chunk, index end
 
         end
     end
@@ -1024,9 +1018,9 @@ local function relax( node, g, previous, path )
 end
 
 -- the points from the start to target, each a new Vector
--- search is the route's own, { profile, from, to, startChunk, startIndex, goalChunk, goalIndex }
+-- search is the route's own, { body, from, to, startChunk, startIndex, goalChunk, goalIndex }
 local function routePoints( search, target )
-    local profile = search.profile
+    local body = search.body
     local moves = {}
     local node = target
     while node ~= startNode do
@@ -1037,18 +1031,18 @@ local function routePoints( search, target )
     end
 
     local startChunk = search.startChunk
-    local points = { Vector( search.from ), spotPos( profile, startChunk, search.startIndex ) }
+    local points = { Vector( search.from ), spotPos( body, startChunk, search.startIndex ) }
     for i = #moves, 1, -1 do
         local move = moves[i]
         local path = move.path
         if path == "start" then
-            path = pathPoints( profile, startChunk, startParent, move.reached.index, true )
+            path = pathPoints( body, startChunk, startParent, move.reached.index, true )
 
         elseif path == "goal" then
-            path = pathPoints( profile, search.goalChunk, goalParent, move.previous.index, false )
+            path = pathPoints( body, search.goalChunk, goalParent, move.previous.index, false )
 
         elseif path == "direct" then
-            path = pathPoints( profile, startChunk, startParent, search.goalIndex, true )
+            path = pathPoints( body, startChunk, startParent, search.goalIndex, true )
 
         end
         for _, point in ipairs( path ) do points[#points + 1] = Vector( point ) end
@@ -1060,7 +1054,7 @@ local function routePoints( search, target )
 end
 
 -- asks for what's past the cheapest dead ends, stubs cheapest first
-local function expandStubs( profile, stubs )
+local function expandStubs( body, stubs )
     local asked, count = {}, 0
     for _, stub in ipairs( stubs ) do
         if count >= routesCfg.expandPerRoute then return end
@@ -1068,7 +1062,7 @@ local function expandStubs( profile, stubs )
 
         asked[stub.past] = true
         count = count + 1
-        requestAround( profile, stub.past )
+        requestAround( body, stub.past )
 
     end
 end
@@ -1089,33 +1083,33 @@ end
         cost, of the points, 0 when there are none.
 ---]]
 function routes.Route( name, from, to )
-    local profile = routes.profiles[name]
-    assert( profile, "bigvehicle routes, no body registered as " .. tostring( name ) )
+    local body = routes.bodies[name]
+    assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
 
-    local startChunk, startIndex = attach( profile, from )
+    local startChunk, startIndex = attach( body, from )
     if not startChunk then
-        local key = chunkKey( chunkAt( profile, from ) )
-        if profile.chunks[key] then return { status = "none", points = {}, cost = 0 } end
-        requestAround( profile, key )
+        local key = chunkKey( chunkAt( body, from ) )
+        if body.chunks[key] then return { status = "none", points = {}, cost = 0 } end
+        requestAround( body, key )
         return { status = "pending", points = {}, cost = 0 }
 
     end
     local startIsland = startChunk.island[startIndex]
-    local goalChunk, goalIndex = attach( profile, to )
+    local goalChunk, goalIndex = attach( body, to )
     local goalIsland = goalChunk and goalChunk.island[goalIndex]
-    goalNode.pos = goalChunk and spotPos( profile, goalChunk, goalIndex ) or to
-    local search = { profile = profile, from = from, to = to, startChunk = startChunk, startIndex = startIndex, goalChunk = goalChunk, goalIndex = goalIndex }
+    goalNode.pos = goalChunk and spotPos( body, goalChunk, goalIndex ) or to
+    local search = { body = body, from = from, to = to, startChunk = startChunk, startIndex = startIndex, goalChunk = goalChunk, goalIndex = goalIndex }
 
     table.Empty( gScore )
     table.Empty( came )
     table.Empty( closed )
     table.Empty( heapNodes )
     heapSize = 0
-    spread( profile, startChunk, startIndex, startDist, startParent )
-    if goalChunk then spread( profile, goalChunk, goalIndex, goalDist, goalParent ) end
+    spread( body, startChunk, startIndex, startDist, startParent )
+    if goalChunk then spread( body, goalChunk, goalIndex, goalDist, goalParent ) end
 
-    local spacing = profile.spacing
-    local startCost = chunkCost( profile, startChunk )
+    local spacing = body.spacing
+    local startCost = chunkCost( body, startChunk )
     for _, e in ipairs( startChunk.ends ) do
         if e.island == startIsland then relax( e, startDist[e.index] * spacing * startCost, startNode, "start" ) end
 
@@ -1143,7 +1137,7 @@ function routes.Route( name, from, to )
         if not partner then stubs[#stubs + 1] = node end
 
         local chunk = node.chunk
-        local cost = chunkCost( profile, chunk )
+        local cost = chunkCost( body, chunk )
         for _, edge in ipairs( node.edges ) do relax( edge.to, g + edge.cost * cost, node, edge.path ) end
         if partner then relax( partner, g + spacing, node, node.crossing ) end
         if chunk == goalChunk and node.island == goalIsland then
@@ -1157,13 +1151,13 @@ function routes.Route( name, from, to )
 
     end
 
-    expandStubs( profile, stubs )
+    expandStubs( body, stubs )
     local best = stubs[1]
     if not best then return { status = "none", points = {}, cost = 0 } end
     return { status = "partial", points = routePoints( search, best ), cost = gScore[best] }
 
 end
-routes.Route = timed( "routes.Route", routes.Route )
+routes.Route = timing.Wrap( "routes.Route", routes.Route )
 
 --[[---
     routes.Penalize
@@ -1175,13 +1169,13 @@ routes.Route = timed( "routes.Route", routes.Route )
     @param amount number, 0 or more
 ---]]
 function routes.Penalize( name, pos, amount )
-    local profile = routes.profiles[name]
-    assert( profile, "bigvehicle routes, no body registered as " .. tostring( name ) )
-    local key = chunkKey( chunkAt( profile, pos ) )
+    local body = routes.bodies[name]
+    assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
+    local key = chunkKey( chunkAt( body, pos ) )
     local now = CurTime()
-    local penalty = profile.penalties[key]
+    local penalty = body.penalties[key]
     local left = penalty and penalty.amount * math.max( 1 - ( now - penalty.at ) / routesCfg.penaltyFadeSeconds, 0 ) or 0
-    profile.penalties[key] = { amount = left + math.max( amount, 0 ), at = now }
+    body.penalties[key] = { amount = left + math.max( amount, 0 ), at = now }
 
 end
 
@@ -1212,25 +1206,25 @@ local drawSeconds = 1.05 -- a hair past the second between draws, so nothing fli
 local faceInset = 12
 local faceThickness = 2
 
-local function centreOf( profile, chunk )
-    local half = profile.chunkSize / 2
+local function centreOf( body, chunk )
+    local half = body.chunkSize / 2
     return Vector( chunk.minX + half, chunk.minY + half, chunk.minZ + half )
 
 end
 
 -- what face d does, a faceColors key, nil when no island reaches it
-local function faceKind( profile, chunk, d )
+local function faceKind( body, chunk, d )
     local ends = chunk.faceEnds[d]
     if ends and ends[1] then return ends[1].partner and "portals" or "frontier" end
 
-    local dir = profile.dirs[d]
-    if profile.chunks[chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz )] then return "closed" end
+    local dir = body.dirs[d]
+    if body.chunks[chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz )] then return "closed" end
 
 end
 
-local function drawBox( profile, chunk )
+local function drawBox( body, chunk )
     local lo = Vector( chunk.minX, chunk.minY, chunk.minZ )
-    local size = profile.chunkSize
+    local size = body.chunkSize
     for axis = 1, 3 do
         -- the four edges along this axis
         for corner = 0, 3 do
@@ -1246,14 +1240,14 @@ local function drawBox( profile, chunk )
     end
 end
 
-local function drawFaces( profile, chunk )
-    local half = profile.chunkSize / 2
-    local centre = centreOf( profile, chunk )
+local function drawFaces( body, chunk )
+    local half = body.chunkSize / 2
+    local centre = centreOf( body, chunk )
     for d = 1, 6 do
-        local kind = faceKind( profile, chunk, d )
+        local kind = faceKind( body, chunk, d )
         if not kind then continue end
 
-        local dir = profile.dirs[d]
+        local dir = body.dirs[d]
         local mins, maxs = Vector( -half, -half, -half ), Vector( half, half, half )
         local out = half - faceInset
         if dir.sign > 0 then
@@ -1275,8 +1269,8 @@ local function edgeColor( cost, from, to )
 end
 
 -- looked at, its edges are labelled, detailed, they're drawn along the paths they really take
-local function drawEdges( profile, chunk, looked, detailed )
-    local cost = chunkCost( profile, chunk )
+local function drawEdges( body, chunk, looked, detailed )
+    local cost = chunkCost( body, chunk )
     for _, e in ipairs( chunk.ends ) do
         debugoverlay.Cross( e.pos, 6, drawSeconds, endColor, true )
 
@@ -1303,42 +1297,42 @@ local function drawEdges( profile, chunk, looked, detailed )
     end
 end
 
-local function drawSpots( profile, chunk )
+local function drawSpots( body, chunk )
     for index, island in pairs( chunk.island ) do
-        debugoverlay.Cross( spotPos( profile, chunk, index ), 4, drawSeconds, HSVToColor( ( island * 67 ) % 360, 1, 1 ), true )
+        debugoverlay.Cross( spotPos( body, chunk, index ), 4, drawSeconds, HSVToColor( ( island * 67 ) % 360, 1, 1 ), true )
 
     end
 end
 
 -- the built chunk you're looking at, or the one you're in, nil when neither's built
-local function lookedAt( profile, ply )
-    local seen = profile.chunks[chunkKey( chunkAt( profile, ply:GetEyeTrace().HitPos ) )]
-    return seen or profile.chunks[chunkKey( chunkAt( profile, ply:GetPos() ) )]
+local function lookedAt( body, ply )
+    local seen = body.chunks[chunkKey( chunkAt( body, ply:GetEyeTrace().HitPos ) )]
+    return seen or body.chunks[chunkKey( chunkAt( body, ply:GetPos() ) )]
 
 end
 
-local function drawNear( profile, ply, level )
+local function drawNear( body, ply, level )
     local pos = ply:GetPos()
-    local looked = lookedAt( profile, ply )
-    local most = math.ceil( drawRange / profile.chunkSize )
-    local px, py, pz = chunkAt( profile, pos )
+    local looked = lookedAt( body, ply )
+    local most = math.ceil( drawRange / body.chunkSize )
+    local px, py, pz = chunkAt( body, pos )
     for dx = -most, most do
         for dy = -most, most do
             for dz = -most, most do
-                local chunk = profile.chunks[chunkKey( px + dx, py + dy, pz + dz )]
-                if not chunk or centreOf( profile, chunk ):DistToSqr( pos ) > drawRange * drawRange then continue end
+                local chunk = body.chunks[chunkKey( px + dx, py + dy, pz + dz )]
+                if not chunk or centreOf( body, chunk ):DistToSqr( pos ) > drawRange * drawRange then continue end
 
-                drawBox( profile, chunk )
-                drawFaces( profile, chunk )
-                drawEdges( profile, chunk, chunk == looked, chunk == looked and level >= 2 )
+                drawBox( body, chunk )
+                drawFaces( body, chunk )
+                drawEdges( body, chunk, chunk == looked, chunk == looked and level >= 2 )
 
             end
         end
     end
 
     if not looked then return end
-    debugoverlay.Text( centreOf( profile, looked ), string.format( "%s x%.2f, %s, %d island%s", profile.name, chunkCost( profile, looked ), looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s" ), drawSeconds, false )
-    if level >= 2 then drawSpots( profile, looked ) end
+    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s", body.name, chunkCost( body, looked ), looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s" ), drawSeconds, false )
+    if level >= 2 then drawSpots( body, looked ) end
 
 end
 
@@ -1347,7 +1341,7 @@ timer.Create( "terminator_bigvehicle_routes_debug", 1, 0, function()
     if level <= 0 then return end
 
     for _, ply in ipairs( player.GetHumans() ) do
-        for _, profile in pairs( routes.profiles ) do drawNear( profile, ply, level ) end
+        for _, body in pairs( routes.bodies ) do drawNear( body, ply, level ) end
 
     end
 end )
@@ -1370,9 +1364,9 @@ local routeTries = 60 -- every half second, 30 seconds of watching it bake its w
 concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
     if not IsValid( ply ) or not ply:IsAdmin() then return end
 
-    local name = args[1] or next( routes.profiles )
-    local profile = name and routes.profiles[name]
-    if not profile then
+    local name = args[1] or next( routes.bodies )
+    local body = name and routes.bodies[name]
+    if not body then
         ply:PrintMessage( HUD_PRINTCONSOLE, "bigvehicle route, no body registered as " .. tostring( name ) )
         return
 
@@ -1394,7 +1388,7 @@ concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
         drawRoute( route, from, to, settled and 10 or 0.55 )
 
         local line = string.format( "bigvehicle route %s, %s, cost %d, %d points, %d chunks built, %d queued",
-            name, route.status, route.cost, #route.points, table.Count( profile.chunks ), #routes.queue )
+            name, route.status, route.cost, #route.points, table.Count( body.chunks ), #routes.queue )
         if line ~= lastLine then
             ply:PrintMessage( HUD_PRINTCONSOLE, line )
             lastLine = line
@@ -1422,4 +1416,4 @@ end )
 
 local lost = routes.building
 routes.building = nil
-if lost then queueBuild( lost.profile, lost.key ) end
+if lost then queueBuild( lost.body, lost.key ) end

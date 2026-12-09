@@ -1,7 +1,7 @@
 local navigator = terminator_Extras.bigFliersNavigator
 local rayHitsTriggerPush = navigator.RayHitsTriggerPush
 
--- finds a hull-sized corridor from a point out to the skybox, somewhere a flyer can enter the map from
+-- finds a hull-sized corridor from a point out to the skybox, somewhere a flier can enter the map from
 -- one random attempt per Step, each failure loosens the search, so call it every think until it finds one
 local SkyCorridorSearch = {}
 SkyCorridorSearch.__index = SkyCorridorSearch
@@ -18,6 +18,7 @@ local triggerPushHitsBeforeIgnoring = 25
 --   corridorHull  half-width of the widest corridor we look for
 --   minHull       half-width of the narrowest, also the corridor's half-height
 --   debugConVar   optional, draws the traces
+--   liftHeight    how high a flier spawned on the ground rises before it searches, for navigator.SkyEntry
 function navigator.NewSkyCorridorSearch( cfg )
     local search = setmetatable( { cfg = cfg }, SkyCorridorSearch )
     search:Reset()
@@ -215,5 +216,102 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose )
     end
 
     return hitPos, startPos
+
+end
+
+--[[------------------------------------
+    Sky entries
+    where a flier spawned on the ground enters the map from instead, out by the skybox
+--------------------------------------]]
+
+-- what a sky corridor cfg falls back to for these, liftHeight has none
+local entryDefaults = {
+    liftHullHalfWidth = 150, -- the hull it rises off the ground in
+    liftHullHalfHeight = 60,
+    entryTries = 25, -- the spawner waits on every try, so not too many
+    entryJitter = 1000, -- each try searches from somewhere this close to where it lifted to
+}
+
+local function entryCfg( cfg, key )
+    local value = cfg[key]
+    if value == nil then return entryDefaults[key] end
+    return value
+
+end
+
+local liftTrData = {
+    mask = MASK_NPCSOLID_BRUSHONLY,
+}
+
+--[[---
+    navigator.LiftedPos
+    @desc Rises from a spot on the ground, up to cfg.liftHeight or the ceiling.
+    @param groundPos Vector
+    @param cfg table, the sky corridor cfg, liftHeight, and optionally liftHullHalfWidth and liftHullHalfHeight
+    @return Vector, where it got to
+    @return number, how far it rose, 0 if the ground's too cramped to start
+---]]
+function navigator.LiftedPos( groundPos, cfg )
+    local halfWidth = entryCfg( cfg, "liftHullHalfWidth" )
+    local halfHeight = entryCfg( cfg, "liftHullHalfHeight" )
+    local start = groundPos + Vector( 0, 0, halfHeight + 20 )
+
+    liftTrData.start = start
+    liftTrData.endpos = groundPos + Vector( 0, 0, cfg.liftHeight )
+    liftTrData.mins = Vector( -halfWidth, -halfWidth, -halfHeight )
+    liftTrData.maxs = Vector( halfWidth, halfWidth, halfHeight )
+
+    local result = util.TraceHull( liftTrData )
+    if result.StartSolid then return start, 0 end
+
+    return result.HitPos, result.HitPos.z - groundPos.z
+
+end
+
+local jitterTrData = {
+    mask = MASK_NPCSOLID_BRUSHONLY,
+}
+
+-- somewhere near pos, without going through a wall to get there
+local function jitteredPos( pos, cfg )
+    local offset = VectorRand()
+    offset.z = 0
+    offset:Normalize()
+    offset:Mul( math.Rand( 0, entryCfg( cfg, "entryJitter" ) ) )
+
+    local hull = cfg.minHull
+    jitterTrData.start = pos
+    jitterTrData.endpos = pos + offset
+    jitterTrData.mins = Vector( -hull, -hull, -hull / 2 )
+    jitterTrData.maxs = Vector( hull, hull, hull / 2 )
+
+    return util.TraceHull( jitterTrData ).HitPos
+
+end
+
+--[[---
+    navigator.SkyEntry
+    @desc Where a flier enters the map from, out by the skybox, and the spot that way in leads to.
+        No way in found, it rises off groundPos, with no spot to head to.
+    @param groundPos Vector
+    @param cfg table, the sky corridor cfg, see navigator.NewSkyCorridorSearch and navigator.LiftedPos
+        entryTries and entryJitter, optional
+    @return Vector, where it enters
+    @return Vector or nil, where it heads first
+---]]
+function navigator.SkyEntry( groundPos, cfg )
+    local liftedPos = navigator.LiftedPos( groundPos, cfg )
+    local search = navigator.NewSkyCorridorSearch( cfg )
+
+    for _ = 1, entryCfg( cfg, "entryTries" ) do
+        local entryPos, goalPos = search:Step( jitteredPos( liftedPos, cfg ) )
+        if entryPos then return entryPos, goalPos end
+
+    end
+
+    local fallbackPos = search:GetFallbackPos()
+    if fallbackPos then return fallbackPos, liftedPos end
+
+    return liftedPos
 
 end
