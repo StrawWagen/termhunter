@@ -164,6 +164,8 @@ do
         Name: ENT:EntShootPos
         Desc: Gets another npc/player/nextbot's shoot position.
             For finding the best hitbox to shoot at, or the center of the entity.
+            An entity with Term_AimAtMyShootPos set is aimed at its GetShootPos instead,
+            for ones whose server bones aren't where they're drawn.
         Arg1: ent - Entity to get shoot position for.
         Arg2: random - If true, will return a random hitbox position instead.
         Arg3: entsTbl - Optimisation.
@@ -175,6 +177,11 @@ do
 
         local cachedShootPos = entsTbl.term_cachedEntShootPos
         if cachedShootPos then return cachedShootPos end
+
+        if entsTbl.Term_AimAtMyShootPos then
+            return cacheEntShootPos( ent, entsTbl, ent:GetShootPos() )
+
+        end
 
         local isCrouchingPlayer
         local isPly = isPlayer( ent )

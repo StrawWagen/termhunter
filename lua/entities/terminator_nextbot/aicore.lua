@@ -510,7 +510,7 @@ end
 -- do motion, anything super computationally expensive on this coroutine
 function ENT:BehaviourMotionCoroutine( myTbl )
     while true do
-        myTbl.term_cancelPathGen = nil -- set in tasks.lua when tasks end.
+        myTbl.term_cancelPathGen = nil -- InvalidatePath sets it to stop a search. none runs between loops
 
         myTbl.StuckCheck( self, myTbl ) -- check if we are intersecting stuff
         myTbl.WalkArea( self, myTbl ) -- mark nearby areas as walked, used for searching new unwalked areas

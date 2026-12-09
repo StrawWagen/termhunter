@@ -3323,19 +3323,6 @@ function ENT:DoDefaultTasks()
                                 myTbl.loco:SetVelocity( vec_zero )
                                 myTbl.loco:ClearStuck()
 
-                            elseif GAMEMODE.getValidHunterPos then -- GLEE specific fallback
-                                freedomPos = GAMEMODE:getValidHunterPos()
-
-                                if freedomPos then
-                                    coroutine_yield()
-
-                                    terminator_Extras.TeleportTermTo( self, freedomPos )
-                                    self:InvalidatePath( "i was hard unstucked! bailing path. 2" )
-
-                                    myTbl.loco:SetVelocity( vec_zero )
-                                    myTbl.loco:ClearStuck()
-
-                                end
                             end
 
                             self:KillAllTasksWith( "movement" )

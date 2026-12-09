@@ -1,0 +1,721 @@
+terminator_Extras = terminator_Extras or {}
+
+-- bump-roomba steering for path_track flyers, npc_helicopter, npc_combinegunship, npc_combinedropship
+-- every think, fan out hull traces around where we want to go, score where they land, point the track at the best
+-- start at flightNavigator.Attach, once, then each think UpdateVelocity, then Steer, they're at the bottom
+
+-- kept across autorefresh, the sky corridor and the wander add their functions to this
+local flightNavigator = terminator_Extras.flightNavigator or {}
+terminator_Extras.flightNavigator = flightNavigator
+
+local function isDebugging( navData )
+    local debugConVar = navData.cfg.debugConVar
+    return debugConVar and debugConVar:GetBool()
+
+end
+
+--[[------------------------------------
+    Trigger pushes
+    a flyer that crosses one gets flung, the steering and the sky corridors keep clear of them
+--------------------------------------]]
+
+local cachedTriggerPushes = {}
+local triggerPushCacheTime = 0
+
+function flightNavigator.RayHitsTriggerPush( origin, offset )
+    local cur = CurTime()
+    if triggerPushCacheTime < cur then
+        cachedTriggerPushes = ents.FindByClass( "trigger_push" )
+        triggerPushCacheTime = cur + 25
+
+    end
+    if #cachedTriggerPushes == 0 then return false end
+
+    for _, push in ipairs( cachedTriggerPushes ) do
+        if not IsValid( push ) then
+            triggerPushCacheTime = 0
+            continue
+
+        end
+        if util.IntersectRayWithOBB( origin, offset, push:GetPos(), push:GetAngles(), push:OBBMins(), push:OBBMaxs() ) then
+            return true
+
+        end
+    end
+
+    return false
+
+end
+
+local rayHitsTriggerPush = flightNavigator.RayHitsTriggerPush
+
+--[[------------------------------------
+    The track
+    the engine flies at a path_track, moving it is how it steers
+--------------------------------------]]
+
+local function pointTrackAt( ent, navData, pos )
+    SafeRemoveEntityDelayed( navData.track, 0.1 )
+
+    local newTrack = ents.Create( "path_track" )
+    newTrack:SetPos( pos )
+    newTrack:SetKeyValue( "targetname", navData.trackName )
+    navData.track = newTrack
+
+    ent:Fire( "SetTrack", navData.trackName )
+
+end
+
+local function teleportTo( ent, navData, pos )
+    ent:SetPos( pos )
+    navData.lastPos = pos
+
+end
+
+--[[------------------------------------
+    Getting unstuck
+    teleports, for when steering has failed, the hard unstuck is the last resort
+--------------------------------------]]
+
+local hardUnstuckMinAreaSize = 250
+local hardUnstuckHeight = Vector( 0, 0, 250 )
+-- the sky trace starts this far off the floor
+local skyCheckOffset = Vector( 0, 0, 25 )
+
+local function isUnderSky( center )
+    return terminator_Extras.getSkyTr( center + skyCheckOffset ).HitSky
+
+end
+
+local function isBig( area )
+    return math.min( area:GetSizeX(), area:GetSizeY() ) >= hardUnstuckMinAreaSize
+
+end
+
+-- nowhere players have been will do, so the nearest big area under the sky, then the nearest big area, then the nearest area
+-- every area on the map, a lagspike, it's the last resort
+local function nearestOnTheMap( myPos )
+    local nearest
+    local nearestDist = math.huge
+    local nearestBig
+    local nearestBigDist = math.huge
+    local nearestBigUnderSky
+    local nearestBigUnderSkyDist = math.huge
+
+    for _, area in ipairs( navmesh.GetAllNavAreas() ) do
+        local center = area:GetCenter()
+        local distSqr = myPos:DistToSqr( center )
+        if distSqr < nearestDist then
+            nearest = area
+            nearestDist = distSqr
+
+        end
+
+        if not isBig( area ) then continue end
+        if distSqr < nearestBigDist then
+            nearestBig = area
+            nearestBigDist = distSqr
+
+        end
+
+        if distSqr >= nearestBigUnderSkyDist then continue end
+        if not isUnderSky( center ) then continue end
+        nearestBigUnderSky = area
+        nearestBigUnderSkyDist = distSqr
+
+    end
+    return nearestBigUnderSky or nearestBig or nearest
+
+end
+
+-- the last resort, it always finds somewhere if the map has a navmesh, whatever it costs, people are waiting on this flyer
+-- above the nearest big area under the sky that players have been on, one we can see if there's one
+-- players walked there, so it's somewhere in the map, not a cut off island
+-- skipLos, for when nothing's visible from myPos, like from the void
+local function findHardUnstuckPos( myPos, skipLos )
+    local nearestUnderSky
+    local seenArea = terminator_Extras.PopularAreas.FindNearest( myPos, math.huge, function( area, center, smallestSide )
+        if smallestSide < hardUnstuckMinAreaSize then return false end
+        if not isUnderSky( center ) then return false end
+
+        nearestUnderSky = nearestUnderSky or area
+        if skipLos then return true end
+        return terminator_Extras.PosCanSee( myPos, center + hardUnstuckHeight )
+
+    end )
+
+    local area = seenArea or nearestUnderSky or nearestOnTheMap( myPos )
+    if not IsValid( area ) then return end -- no navmesh
+    return area:GetCenter() + hardUnstuckHeight
+
+end
+
+-- in the void, something's gone wrong, hard unstuck right away
+-- returns true if it teleported us
+local function escapeTheVoid( ent, navData )
+    if util.IsInWorld( ent:WorldSpaceCenter() ) then return false end
+
+    local escapePos = findHardUnstuckPos( ent:WorldSpaceCenter(), true )
+    if not escapePos then return false end
+
+    teleportTo( ent, navData, escapePos )
+    navData.lastBestPos = nil
+    navData.lastBestPenalty = nil
+
+    if isDebugging( navData ) then
+        permaPrint( "flightnav escaped the void" )
+
+    end
+    return true
+
+end
+
+--[[------------------------------------
+    Speed
+    fast where the way ahead is clear, slow near walls
+--------------------------------------]]
+
+local function manageSpeedLimit( ent, navData, idealMovePos, loveSkybox )
+    local speedOverride = navData.speedOverride
+    if speedOverride then
+        ent:SetSaveValue( "m_flPathMaxSpeed", speedOverride )
+        return
+
+    end
+
+    local cfg = navData.cfg
+    local obstacleHull = cfg.obstacleHull
+
+    local myPos = ent:GetPos()
+    local distToGoal = myPos:Distance( idealMovePos )
+
+    local newSpeed = math.Clamp( distToGoal * 1.5, cfg.closeToObstacleSpeedLimit, cfg.speedLimit )
+    local engineVel = ent:GetVelocity()
+    local moveDir = engineVel:GetNormalized()
+    local curSpeed = engineVel:Length()
+
+    if curSpeed <= 150 then
+        moveDir = ent:GetForward()
+
+    end
+
+    local range = math.min( distToGoal + 500, curSpeed * 4 )
+
+    local blockedTrData = {
+        start = myPos,
+        endpos = myPos + moveDir * range,
+        mask = MASK_SOLID_BRUSHONLY,
+        mins = Vector( -obstacleHull, -obstacleHull, -obstacleHull / 4 ),
+        maxs = Vector( obstacleHull, obstacleHull, obstacleHull / 4 ),
+
+    }
+    local blockedTrResult = util.TraceHull( blockedTrData )
+
+    if loveSkybox and blockedTrResult.HitSky then
+        newSpeed = cfg.speedLimit
+
+    elseif blockedTrResult.Hit then
+        newSpeed = cfg.closeToObstacleSpeedLimit
+
+    end
+
+    if isDebugging( navData ) then
+        debugoverlay.SweptBox(
+            blockedTrData.start,
+            blockedTrResult.HitPos,
+            blockedTrData.mins,
+            blockedTrData.maxs,
+            Angle( 0, 0, 0 ),
+            1,
+            Color( 255, 0, 0 )
+        )
+
+    end
+
+    ent:SetSaveValue( "m_flPathMaxSpeed", newSpeed )
+
+end
+
+-- MoveTopSpeed is for huge maps with a ton of ground to cover
+-- anything smaller, like a courtyard, and it blitzes in way faster than it can stop
+local launchMinRoom = 4000
+
+-- far from the goal, with nothing but air between us and it
+local function hasRoomToLaunch( ent, navData, goalPos )
+    local myPos = ent:GetPos()
+    if myPos:Distance( goalPos ) < launchMinRoom then return false end
+
+    local obstacleHull = navData.cfg.obstacleHull
+    local launchTrData = {
+        start = myPos,
+        endpos = goalPos,
+        mask = MASK_SOLID_BRUSHONLY,
+        mins = Vector( -obstacleHull, -obstacleHull, -obstacleHull / 4 ),
+        maxs = Vector( obstacleHull, obstacleHull, obstacleHull / 4 ),
+
+    }
+    local launchTrResult = util.TraceHull( launchTrData )
+
+    if isDebugging( navData ) then
+        debugoverlay.SweptBox( launchTrData.start, launchTrResult.HitPos, launchTrData.mins, launchTrData.maxs, Angle( 0, 0, 0 ), 5, Color( 255, 150, 0 ) )
+
+    end
+
+    return not launchTrResult.Hit
+
+end
+
+--[[------------------------------------
+    Attaching
+    what a flyer calls, and reads back
+--------------------------------------]]
+
+-- cfg:
+--   speedLimit                 top speed, when the way ahead is clear
+--   closeToObstacleSpeedLimit  speed near walls, also when the smaller slow hull kicks in
+--   tooFarFromGround           above this, steer back down
+--   tooCloseToGround           below this, steer back up
+--   obstacleHull               half-width of the "is the way ahead blocked" trace
+--   wayfindingHull             half-size of the sampling traces
+--   slowMovingHull             half-size of the sampling traces when slow, to squeeze through gaps
+--   startAtTopSpeed            optional, starts at full speed if there's a ton of open air to the first goal, for flyers arriving from the skybox
+--   wanderHeight               above the floor, for WanderPos, see behaviours/sv_wander
+--   debugConVar                optional, draws the traces
+-- call after Spawn, ent has to take the SetTrack input
+function flightNavigator.Attach( ent, cfg, firstGoalPos )
+    local navData = {
+        cfg = cfg,
+        trackName = "terminator_flightnav_track_" .. ent:GetCreationID(),
+        measuredVel = Vector( 0, 0, 0 ),
+        unstuckDist = 0,
+        awayFromIdealTime = 0,
+    }
+    ent.term_FlightNav = navData
+
+    -- hard unstuck and the wander head where players have been
+    terminator_Extras.PopularAreas.Want( ent )
+
+    ent:CallOnRemove( "terminator_flightnav_removetrack", function()
+        SafeRemoveEntity( navData.track )
+
+    end )
+
+    pointTrackAt( ent, navData, firstGoalPos )
+    manageSpeedLimit( ent, navData, firstGoalPos )
+
+    if cfg.startAtTopSpeed and hasRoomToLaunch( ent, navData, firstGoalPos ) then
+        ent:Fire( "MoveTopSpeed", 1, 0.1 )
+
+    end
+end
+
+-- call once per think, before Steer
+-- measured from position, not GetVelocity
+function flightNavigator.UpdateVelocity( ent )
+    local navData = ent.term_FlightNav
+    local myPos = ent:GetPos()
+    local now = CurTime()
+
+    local sinceLastUpdate = math.max( now - ( navData.lastUpdate or now ), engine.TickInterval() )
+    local oldPos = navData.lastPos or myPos
+
+    navData.measuredVel = ( myPos - oldPos ) / sinceLastUpdate
+    navData.sinceLastUpdate = sinceLastUpdate
+    navData.lastUpdate = now
+    navData.lastPos = myPos
+
+    return navData.measuredVel
+
+end
+
+-- flat out at this speed, walls or not, nil goes back to the cfg's limits
+function flightNavigator.SetSpeedOverride( ent, speed )
+    ent.term_FlightNav.speedOverride = speed
+
+end
+
+-- grows while we're stuck, shrinks back to 0 once we're moving
+function flightNavigator.GetUnstuckDist( ent )
+    return ent.term_FlightNav.unstuckDist
+
+end
+
+--[[------------------------------------
+    Steering
+    fan traces out, score where they land, point the track at the best
+--------------------------------------]]
+
+-- heading away from the ideal pos for this many seconds ( net ) means we're not getting there
+local awayFromIdealGiveUpTime = 10
+
+-- can't find anywhere to go, or not moving at all
+-- somewhere next to it if there's room, then by how stuck it is, a nudge, damage from the wall it's grinding, or smashing what's in the way
+-- the longer it's stuck, the further the nudge, until it's a hard unstuck
+-- returns where to head, nil if nowhere
+local function unstick( ent, navData, loveSkybox )
+    local myPos = ent:GetPos()
+    local curSpeed = navData.measuredVel:Length()
+    local debugging = isDebugging( navData )
+    local bestPos
+
+    -- is there somewhere next to us we can go to?
+    for _ = 1, 25 do
+        local dir = VectorRand()
+        local offfsettedPos1 = myPos + dir * 200
+        if not util.IsInWorld( offfsettedPos1 ) then continue end
+        local offfsettedPos2 = myPos + dir * 400
+        if not util.IsInWorld( offfsettedPos2 ) then continue end
+
+        bestPos = offfsettedPos2
+
+        navData.lastBestPos = nil
+        navData.lastBestPenalty = nil
+        break
+
+    end
+
+    -- are we smashing into a wall?
+    local collideTrStruc = {
+        start = myPos,
+        endpos = myPos + VectorRand() * 10,
+        mask = MASK_SOLID_BRUSHONLY,
+        mins = ent:OBBMins() * 1.1,
+        maxs = ent:OBBMaxs() * 1.1,
+
+    }
+    local collisionCheckTrace = util.TraceHull( collideTrStruc )
+    -- dont explode if we're crashing into what we want to hit
+    local goodHit = collisionCheckTrace.HitSky and loveSkybox
+
+    local colliding = collisionCheckTrace.Hit and not goodHit
+    local unstuckEscapePos
+    local seeSoft
+    if bestPos then
+        -- 1.15x per second stuck
+        local tpDist = navData.unstuckDist
+        tpDist = math.max( 25, tpDist * 1.15 ^ navData.sinceLastUpdate )
+        navData.unstuckDist = tpDist
+        -- a nudge, further the longer it's stuck, then the hard unstuck, a nudge again only without a navmesh
+        if tpDist >= 200 then
+            unstuckEscapePos = findHardUnstuckPos( myPos )
+
+        end
+        if not unstuckEscapePos then
+            local softUnstuckOffset = terminator_Extras.dirToPos( myPos, bestPos ) * tpDist
+            unstuckEscapePos = myPos + softUnstuckOffset
+
+        end
+
+        seeSoft = terminator_Extras.PosCanSee( myPos, unstuckEscapePos )
+
+    end
+
+    -- we're smashing into a wall!!!
+    -- 1,
+    -- not a wall here, just bumping something
+    -- ideally a nudge out, but stuck long enough, it's the hard unstuck, anywhere beats people waiting on a flyer that never comes
+    if colliding and curSpeed < 250 and seeSoft then
+        teleportTo( ent, navData, unstuckEscapePos )
+        if debugging then
+            permaPrint( "flightnav unstuck 1" )
+            debugoverlay.SweptBox(
+                collideTrStruc.start,
+                collideTrStruc.endpos,
+                collideTrStruc.mins,
+                collideTrStruc.maxs,
+                Angle( 0, 0, 0 ),
+                10,
+                Color( 0, 255, 0 )
+
+            )
+        end
+    -- 2,
+    -- too fast or too stuck? taking damage time
+    elseif colliding then
+        local damageInfo = DamageInfo()
+        damageInfo:SetDamage( 100 )
+        damageInfo:SetDamageType( DMG_BLAST )
+        damageInfo:SetAttacker( ent )
+        damageInfo:SetInflictor( ent )
+        damageInfo:SetDamagePosition( collisionCheckTrace.HitPos )
+        ent:TakeDamageInfo( damageInfo )
+        if debugging then
+            permaPrint( "flightnav unstuck 2" )
+            debugoverlay.SweptBox(
+                collideTrStruc.start,
+                collideTrStruc.endpos,
+                collideTrStruc.mins,
+                collideTrStruc.maxs,
+                Angle( 0, 0, 0 ),
+                10,
+                Color( 255, 0, 0 )
+
+            )
+        end
+
+    -- 3,
+    -- stuck on something but not colliding, probably a npc or small prop
+    elseif not colliding and curSpeed <= 5 then
+
+        if debugging then
+            permaPrint( "flightnav unstuck 3 ", navData.unstuckDist )
+            debugoverlay.SweptBox(
+                collideTrStruc.start,
+                collideTrStruc.endpos,
+                collideTrStruc.mins,
+                collideTrStruc.maxs,
+                Angle( 0, 0, 0 ),
+                10,
+                Color( 255, 255, 0 )
+
+            )
+        end
+
+        local excluded = { [ent] = true }
+        for _, child in ipairs( ent:GetChildren() ) do
+            excluded[child] = true
+
+        end
+        local nearbyEnts = ents.FindAlongRay( collideTrStruc.start, collideTrStruc.endpos, ent:OBBMins() * 1.1, ent:OBBMaxs() * 1.1 )
+        local smashEntity
+        for _, nearbyEnt in ipairs( nearbyEnts ) do
+            if excluded[nearbyEnt] then continue end
+            if nearbyEnt:IsPlayer() then continue end
+            smashEntity = nearbyEnt
+            break
+
+        end
+        if IsValid( smashEntity ) then
+            local damageInfo = DamageInfo()
+            damageInfo:SetDamage( 5 )
+            damageInfo:SetDamageType( DMG_CRUSH )
+            damageInfo:SetAttacker( ent )
+            damageInfo:SetInflictor( ent )
+            damageInfo:SetDamagePosition( smashEntity:GetPos() )
+            smashEntity:TakeDamageInfo( damageInfo )
+
+        end
+
+        if seeSoft then
+            teleportTo( ent, navData, unstuckEscapePos )
+
+        end
+    end
+
+    return bestPos
+
+end
+
+-- moves us towards idealMovePos, around whatever's in the way
+-- loveSkybox, flying into the skybox is the goal, not an obstacle
+-- returns true when we've spent too long heading away from idealMovePos, it's probably unreachable
+function flightNavigator.Steer( ent, idealMovePos, loveSkybox )
+    local navData = ent.term_FlightNav
+    local cfg = navData.cfg
+    local debugging = isDebugging( navData )
+
+    if escapeTheVoid( ent, navData ) then return false end
+
+    local myPos = ent:GetPos()
+    local ourVel = navData.measuredVel
+
+    if debugging then
+        debugoverlay.Sphere( idealMovePos, 25, 1, Color( 0, 255, 255 ), true )
+        debugoverlay.Line( myPos, idealMovePos, 1, Color( 0, 255, 255 ), true )
+
+    end
+
+    local curSpeed = ourVel:Length()
+    local distToIdeal = myPos:Distance( idealMovePos )
+    local distance = math.min( curSpeed * 8, cfg.speedLimit * 2, distToIdeal * 1.5 )
+    local moveDir = ourVel:GetNormalized()
+    local dirToIdeal = ( idealMovePos - myPos ):GetNormalized()
+    local trCheckDir = ( moveDir * 0.5 ) + ( dirToIdeal * 0.5 )
+
+    local hull = cfg.wayfindingHull
+    if curSpeed <= cfg.closeToObstacleSpeedLimit then
+        hull = cfg.slowMovingHull
+
+    end
+
+    local traceDataMove = {
+        start = myPos,
+        endpos = nil,
+        mask = MASK_NPCSOLID_BRUSHONLY,
+        mins = Vector( -hull, -hull, -hull ),
+        maxs = Vector( hull, hull, hull ),
+
+    }
+    local function getPenaltyForPos( pos, traceResult, rayCheck )
+        local penalty = pos:Distance( idealMovePos )
+
+        local floorTr = terminator_Extras.getFloorTr( pos )
+        local floorDist = floorTr.HitPos:Distance( pos )
+        if rayHitsTriggerPush( myPos, rayCheck ) then
+            penalty = penalty * 10
+
+        end
+
+        if floorDist > cfg.tooFarFromGround then
+            penalty = penalty + floorDist * 0.25 -- the higher this is? the worse the penalty
+
+        elseif floorDist < cfg.tooCloseToGround then
+            penalty = penalty * 1.5
+
+        end
+        if loveSkybox and traceResult.HitSky then
+            penalty = penalty * 0.9
+
+        elseif traceResult.Hit then
+            penalty = penalty * 4
+
+        end
+        -- if bitflag contains water, avoid at all costs
+        if bit.band( util.PointContents( pos ), CONTENTS_WATER ) ~= 0 then
+            penalty = penalty * 1000
+
+        end
+        return penalty
+
+    end
+
+    local count = 30
+    -- the best of the fan, lowest penalty
+    local fanBestPos
+    local fanBestPenalty = math.huge
+    local function consider( penalty, pos )
+        if penalty >= fanBestPenalty then return end
+        fanBestPenalty = penalty
+        fanBestPos = pos
+
+    end
+
+    local lastBest = navData.lastBestPos
+    if lastBest then
+        traceDataMove.endpos = lastBest
+        local lastBestResult = util.TraceHull( traceDataMove )
+        if not lastBestResult.StartSolid then
+            local penalty = getPenaltyForPos( lastBestResult.HitPos, lastBestResult, lastBest - myPos )
+            if navData.lastBestPenalty then
+                penalty = math.max( penalty, navData.lastBestPenalty )
+
+            end
+            consider( penalty * 1.15, lastBestResult.HitPos )
+
+        end
+    end
+    local oneWasClear
+
+    -- straight at the goal, the fan's short and scattered until we're up to speed, so it'd never line up with it on its own
+    traceDataMove.endpos = idealMovePos
+    local goalResult = util.TraceHull( traceDataMove )
+    if not goalResult.StartSolid then
+        oneWasClear = true
+        local penalty = getPenaltyForPos( goalResult.HitPos, goalResult, idealMovePos - myPos )
+        consider( penalty, goalResult.HitPos )
+
+        if debugging then
+            debugoverlay.Line( myPos, goalResult.HitPos, 0.5, Color( 255, 0, 255 ), true )
+
+        end
+    end
+
+    for i = 1, count do
+        local currDist = distance
+        if i > 2 then
+            currDist = currDist * math.Rand( 0.75, 1.25 )
+
+        else
+            currDist = currDist * 1.25
+
+        end
+
+        -- bigger angle checks the further into the loop we are
+        local integral = i / count
+
+        -- if we're going slow, way less velocity bias
+        if i > 2 and curSpeed < 500 then
+            integral = 2
+
+        end
+        local offset = VectorRand()
+        offset:Mul( integral )
+
+        local offsetedDir = trCheckDir + offset
+        offsetedDir:Normalize()
+
+        traceDataMove.endpos = myPos + offsetedDir * currDist
+        local traceResult = util.TraceHull( traceDataMove )
+
+        -- dont add this if it's starting in a wall
+        if traceResult.StartSolid then continue end
+        oneWasClear = true
+
+        local penalty = getPenaltyForPos( traceResult.HitPos, traceResult, offsetedDir * currDist )
+
+        if debugging then
+            debugoverlay.Line( myPos, traceResult.HitPos, 0.5, Color( 255, 0, 0 ), true )
+
+        end
+
+        consider( penalty, traceResult.HitPos )
+
+    end
+
+    local bestPos = nil
+
+    if not oneWasClear and ent:VisibleVec( idealMovePos ) and distToIdeal < 500 then
+        bestPos = idealMovePos
+        navData.lastBestPos = nil
+        navData.lastBestPenalty = nil
+
+    -- cant find somewhere to goto or we are literally not moving
+    elseif not oneWasClear or curSpeed <= 1 then
+        bestPos = unstick( ent, navData, loveSkybox )
+
+    -- not stuck, find best result
+    else
+        bestPos = fanBestPos
+        navData.lastBestPos = fanBestPos
+        navData.lastBestPenalty = fanBestPenalty
+
+        if curSpeed > 50 then
+            navData.unstuckDist = 0
+
+        end
+    end
+
+    local lostProgress = false
+
+    -- bestPos is sometimes nil
+    if bestPos then
+        pointTrackAt( ent, navData, bestPos )
+
+        if debugging then
+            debugoverlay.Line( myPos, bestPos, 1, Color( 0, 255, 0 ), true )
+
+        end
+
+        local dirToBestPos = terminator_Extras.dirToPos( myPos, bestPos )
+
+        -- TODO: heading away from the goal is all it checks, dead corners still trap it, steering round them takes air A*
+        if dirToBestPos:Dot( dirToIdeal ) < 0 then
+            navData.awayFromIdealTime = navData.awayFromIdealTime + navData.sinceLastUpdate
+
+        else
+            navData.awayFromIdealTime = math.max( 0, navData.awayFromIdealTime - navData.sinceLastUpdate )
+
+        end
+
+        if navData.awayFromIdealTime >= awayFromIdealGiveUpTime then
+            navData.awayFromIdealTime = 0
+            lostProgress = true
+
+        end
+    end
+
+    manageSpeedLimit( ent, navData, idealMovePos, loveSkybox )
+
+    return lostProgress
+
+end

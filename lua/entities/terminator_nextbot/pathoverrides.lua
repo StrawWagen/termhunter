@@ -37,13 +37,14 @@ function ENT:InvalidatePath( reason )
     -- IsBusyBuildingPath would read us as deep in thought forever if this stayed set
     self.term_PathShouldBeValid = nil
 
+    -- stops a running A*. set before the IsValid check, mid search m_Path is the new path, not valid yet
+    self.term_cancelPathGen = true
+
     local path = self:GetPath()
     if not IsValid( path ) then return end
     path:Invalidate()
 
     self.term_ExpensivePath = nil
-
-    self.term_cancelPathGen = true
 
     self.m_PathObstacleGoal = nil
     self.m_PathObstacleRebuild = nil
@@ -833,11 +834,11 @@ function ENT:FloodMarkAsUnreachable( startArea )
 end
 
 local function setupPathShell( self, myTbl, endpos, isUnstuck )
-    if not endpos then ErrorNoHaltWithStack( "no endpos" ) return nil, "error1" end
+    if not endpos then ErrorNoHaltWithStack( "no endpos" ) return false, "error1" end
     coroutine_yield()
 
-    if not isvector( endpos ) then return nil, "blocked2" end
-    if self.isUnstucking and not isUnstuck then return nil, "blocked3" end
+    if not isvector( endpos ) then return false, "blocked2" end
+    if self.isUnstucking and not isUnstuck then return false, "blocked3" end
 
     local endArea = terminator_Extras.getNearestPosOnNav( endpos )
 
@@ -848,7 +849,7 @@ local function setupPathShell( self, myTbl, endpos, isUnstuck )
             self.overrideVeryStuck = true
 
         end
-        return nil, "blocked4"
+        return false, "blocked4"
 
     end
 
@@ -865,7 +866,7 @@ local function setupPathShell( self, myTbl, endpos, isUnstuck )
     -- not an orphan, proceed as normal!
     if pathDestinationIsAnOrphan ~= true then
         local before = SysTime()
-        local computed = self:SetupPath( endpos, endArea.area )
+        local computed, _, buildStatus = self:SetupPath( endpos, endArea.area )
         local after = SysTime()
 
         local cost = ( after - before )
@@ -882,7 +883,11 @@ local function setupPathShell( self, myTbl, endpos, isUnstuck )
             -- no flood when the path only got close. that's A* hitting its cap, not proof the goal is unreachable
             coroutine_yield()
 
-            return nil, "blocked5 ( the good ending )"
+            return true, "built"
+
+        -- another part of us stopped it, says nothing about the goal
+        elseif buildStatus == "cancelled" then
+            return false, "cancelled"
 
         -- no path! something failed
         else
@@ -911,10 +916,10 @@ local function setupPathShell( self, myTbl, endpos, isUnstuck )
 
     end
 
-    if not IsValid( endArea.area ) then return nil, "softfail1" end -- outdated....
+    if not IsValid( endArea.area ) then return false, "softfail1" end -- outdated....
 
-    if not self:IsOnGround() then return nil, "softfail2" end -- don't member as unreachable when we're in the air
-    if endArea.area:GetClosestPointOnArea( endpos ):Distance( endpos ) > 25 then return nil, "softfail3" end -- if endpos is off the navmesh then dont create false unreachable flags
+    if not self:IsOnGround() then return false, "softfail2" end -- don't member as unreachable when we're in the air
+    if endArea.area:GetClosestPointOnArea( endpos ):Distance( endpos ) > 25 then return false, "softfail3" end -- if endpos is off the navmesh then dont create false unreachable flags
 
     --debugoverlay.Text( endArea.area:GetCenter(), "unREACHABLE" .. tostring( pathDestinationIsAnOrphan ), 8 )
 
@@ -936,11 +941,13 @@ local function setupPathShell( self, myTbl, endpos, isUnstuck )
     pathProfiler.Step( myTbl, "OnPathFail" )
     self:RunTask( "OnPathFail", endpos, failString )
 
-    return true, failString
+    return false, failString
 
 end
 
 function ENT:SetupPathShell( endpos, isUnstuck )
+    -- builds a path to endpos. yields, so call it from BehaveUpdateMotion
+    -- returns true when we have a path, false when not, and a reason either way
     local myTbl = entMeta.GetTable( self )
     pathProfiler.Open( self, myTbl, endpos )
 
@@ -1903,6 +1910,7 @@ function ENT:SetupPath( pos, endArea )
     -- builds a new m_Path to pos, endArea is pos's nav area
     -- yields, so it runs in the motion coroutine, use SetupPathShell instead
     -- false when there's no path, wasGood is false when the path only gets close
+    -- a third return of "cancelled" means InvalidatePath stopped it, not that pos is unreachable
 
     coroutine_yield()
 
@@ -1976,7 +1984,9 @@ function ENT:SetupPath( pos, endArea )
     myTbl.pathAreasAdditionalCost = nil
 
     if not path:IsValid() then
+        local cancelled = myTbl.term_cancelPathGen -- read first, InvalidatePath sets it
         self:InvalidatePath( "i failed to build a path" )
+        if cancelled then return false, false, "cancelled" end
 
         -- this stuck edge case usually happens when the bot ends up in some orphan part of the navmesh with no way out, eg bottom of an elevator shaft
         local old = myTbl.term_ConsecutivePathFailures or 0

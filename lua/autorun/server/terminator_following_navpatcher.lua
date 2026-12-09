@@ -372,7 +372,8 @@ do
     local speedToPatchAhead = 75^2
     local doorCheckHull = Vector( 18, 18, 1 )
     local flattener = Vector( 1, 1, 0.5 )
-    local tooFarDistSqr = 40^2
+    local offAreaDistSqr = 25^2
+    local crouchOffAreaDistSqr = 15^2
 
     local plysCenter2 = Vector( 0, 0, 0 )
     local currClosestPosInAir = Vector( 0, 0, 0 )
@@ -394,22 +395,11 @@ do
         local specialMovement = plyMeta.InVehicle( ply ) or entMeta.WaterLevel( ply ) > 1
 
         local plyPos = entMeta.GetPos( ply )
-        local currArea, distToArea
-        if plyTbl.GetNavAreaData then -- glee
-            currArea, distToArea = plyTbl.GetNavAreaData( ply )
-            if not IsValid( currArea ) then onNoArea( ply, plyTbl, beingChased, someoneWasChased ) return end
-
-        else
-            currArea = navmesh.GetNearestNavArea( plyPos, false, 25, false, true, -2 )
-            if not IsValid( currArea ) then onNoArea( ply, plyTbl, beingChased, someoneWasChased ) return end
-
-            local plysNearestToCenter = entMeta.NearestPoint( ply, GetCenter( currArea ) )
-            distToArea = Distance( plysNearestToCenter, GetClosestPointOnArea( currArea, plysNearestToCenter ) )
-
-        end
+        local currArea, distToAreaSqr = terminator_Extras.GetPlayerNavArea( ply )
+        if not currArea or distToAreaSqr > offAreaDistSqr then onNoArea( ply, plyTbl, beingChased, someoneWasChased ) return end
 
         -- we are crouching and theres no area? navpatch NOW!
-        if distToArea > 15 and plyMeta.Crouching( ply ) then onNoArea( ply, plyTbl, beingChased, someoneWasChased ) return end
+        if distToAreaSqr > crouchOffAreaDistSqr and plyMeta.Crouching( ply ) then onNoArea( ply, plyTbl, beingChased, someoneWasChased ) return end
 
         local patchABitAhead = beingChased and not terminator_Extras.IsLivePatching and math.random( 0, 100 ) < 5 and vecMeta.LengthSqr( entMeta.GetVelocity( ply ) ) > speedToPatchAhead
         -- start a patch ahead of the player
@@ -434,9 +424,6 @@ do
 
             end
         end
-
-        -- cant be sure of areas further away from the player than this!
-        if distToArea > tooFarDistSqr then return end
 
         local oldArea = plyTbl.oldPatchingArea
         if not IsValid( oldArea ) then

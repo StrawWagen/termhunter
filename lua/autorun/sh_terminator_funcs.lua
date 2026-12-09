@@ -6,6 +6,9 @@ terminator_Extras = terminator_Extras or {}
 terminator_Extras.healthDefault = 900 -- shared, for GLEE
 terminator_Extras.MDLSCALE_LARGE = 1.2
 terminator_Extras.baseCoroutineThresh = 0.05 -- base coroutine thresh, so you can make your bot's thresh 0.1x the default thresh or something
+-- further than this off the navmesh, a player's on no area, see terminator_Extras.GetPlayerNavArea
+-- shared, so the client can tell from a networked distance too
+terminator_Extras.OffNavmeshDist = 150
 
 local entMeta = FindMetaTable( "Entity" )
 local areaMeta = FindMetaTable( "CNavArea" )

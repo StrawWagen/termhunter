@@ -5,7 +5,7 @@
 --  term_Heat.AddAround( "my_deaths", bot.isTerminatorHunterChummy, bot:GetPos(), 100, 1 )
 --  ENT.HeatAvoidance = { my_deaths = 1 } -- bots path around it
 --
--- Heat fades by itself, so it outlives the bots that made it, but not forever.
+-- Heat fades by itself, so it outlives the bots that made it, but not forever, unless its layer never decays.
 -- perFaction layers keep one heatmap per isTerminatorHunterChummy, everything else is shared by all.
 
 terminator_Extras = terminator_Extras or {}
@@ -44,9 +44,11 @@ end
     cfg fields, all optional
     perFaction  - one heatmap per faction, instead of one everyone shares
     decay       - function( heat, sinceLastAdd ) returning the new heat, runs every 3 seconds. Defaults to term_Heat.StaleDecay
+                  false, it never fades, and isn't walked every think, unless it tracks a hot spot
     cap         - max heat an area can hold
     hotSpot     - track a hot spot for GetHotSpot, costs a bit every think
     onThink     - function( state, factionKey ) called after each decay, state.hotSpot is ready by then
+    keepOnCleanup - a map cleanup doesn't wipe it, for heat that's about the whole session
 --]]
 function term_Heat.RegisterLayer( name, cfg )
     local old = term_Heat.Layers[name]
@@ -125,6 +127,29 @@ function term_Heat.AddAround( name, faction, pos, radius, amount, height )
 
 end
 
+-- takes all of an area's heat away
+function term_Heat.ClearArea( name, faction, area )
+    local layer = getLayer( name )
+    if not layer then return end
+    local state = getState( layer, faction )
+    if not state then return end
+
+    local id = GetID( area )
+    if not state.heat[id] then return end
+    state.heat[id] = nil
+    state.lastAdd[id] = nil
+    state.count = state.count - 1
+
+end
+
+-- takes all of the layer's heat away, every faction's
+function term_Heat.ClearLayer( name )
+    local layer = getLayer( name )
+    if not layer then return end
+    layer.states = {}
+
+end
+
 function term_Heat.Get( name, faction, area )
     local layer = getLayer( name )
     if not layer then return 0 end
@@ -181,15 +206,22 @@ function term_Heat.GetHotSpot( name, faction )
 end
 
 local function decayState( layer, state, cur )
-    local decay = layer.decay or term_Heat.StaleDecay
     local trackHotSpot = layer.hotSpot
+    local neverDecays = layer.decay == false
+    if neverDecays and not trackHotSpot then return end
+
+    local decay = layer.decay or term_Heat.StaleDecay
     local heat = state.heat
     local lastAdd = state.lastAdd
 
     local bestId
     local bestScore = 0
     for id, oldHeat in pairs( heat ) do
-        local newHeat = decay( oldHeat, cur - lastAdd[id] )
+        local newHeat = oldHeat
+        if not neverDecays then
+            newHeat = decay( oldHeat, cur - lastAdd[id] )
+
+        end
         if newHeat <= 0 then
             heat[id] = nil
             lastAdd[id] = nil
@@ -276,6 +308,7 @@ timer.Create( "terminator_heat_think", THINK_INTERVAL, 0, think )
 
 hook.Add( "PostCleanupMap", "terminator_heat_clear", function()
     for _, layer in pairs( term_Heat.Layers ) do
+        if layer.keepOnCleanup then continue end
         layer.states = {}
 
     end
