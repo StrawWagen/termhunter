@@ -5,6 +5,7 @@ terminator_Extras = terminator_Extras or {}
 -- the client's own, what it draws and poses, terminator_bigvehicle_debug_timing_cl, per frame, to your console
 -- names nest, a body's Think holds everything it calls, so don't add rows up
 -- every call over spikeSeconds is listed under the table, in the order they happened, so a spike reads top to bottom, outermost last
+-- the collector finishing a cycle is listed among them, a spike landing on one is likely the collector, not the row it's in
 --
 -- findFoothold = timing.Wrap( "findFoothold", findFoothold ) -- right under it, every caller below gets the timed one
 -- hit = timing.Wrap( "hit", hit, function( ent, seg, thing ) return thing:GetClass() end ) -- what a spike was doing, worked out before the call
@@ -26,6 +27,8 @@ timing.Samples = timing.Samples or {}
 timing.Spikes = timing.Spikes or {}
 -- [label] = function, how many are out, see CountOut, kept through autorefresh, the bodies registered them as they loaded
 timing.Counts = timing.Counts or {}
+-- { at, kb } each, when the collector finished a cycle, and the realm's Lua memory after it
+timing.Cycles = timing.Cycles or {}
 timing.On = false
 
 local startedAt, startedTick
@@ -61,12 +64,22 @@ local function report()
 
     end
 
-    if #timing.Spikes == 0 then return end
-    print( string.format( "calls over %.1fms, as they happened", spikeSeconds * 1000 ) )
+    if #timing.Spikes == 0 and #timing.Cycles == 0 then return end
+    print( string.format( "calls over %.1fms, and the collector's cycles, as they happened", spikeSeconds * 1000 ) )
+    local cycles, nextCycle = timing.Cycles, 1
+    local function cyclesUpTo( at )
+        while cycles[nextCycle] and cycles[nextCycle].at <= at do
+            print( string.format( "  %7.2fs gc cycle, %d kb after", cycles[nextCycle].at, cycles[nextCycle].kb ) )
+            nextCycle = nextCycle + 1
+
+        end
+    end
     for _, spike in ipairs( timing.Spikes ) do
+        cyclesUpTo( spike.at + spike.seconds )
         print( string.format( "  %7.2fs %-16s %7.2fms %s", spike.at, spike.name, spike.seconds * 1000, spike.what or "" ) )
 
     end
+    cyclesUpTo( math.huge )
 end
 
 local function sampleOf( name )
@@ -89,6 +102,7 @@ local function toggled( on )
     if on then
         timing.Samples = {}
         timing.Spikes = {}
+        timing.Cycles = {}
         startedAt, startedTick = SysTime(), unitCount()
 
     else
@@ -159,5 +173,35 @@ end
 ---]]
 function timing.CountOut( label, count )
     timing.Counts[label] = count
+
+end
+
+timing.CountOut( "lua kb", function() return math.floor( collectgarbage( "count" ) ) end )
+
+--[[------------------------------------
+    The collector's cycles
+    a userdata's finalizer runs as the cycle that collects it ends, each one makes the next
+    the chain lives through autorefresh, it calls whatever timing.CycleEnded is now
+--------------------------------------]]
+
+local function markNextCycle()
+    local sentinel = newproxy( true )
+    getmetatable( sentinel ).__gc = function() timing.CycleEnded() end
+
+end
+
+function timing.CycleEnded()
+    if timing.On then
+        local cycles = timing.Cycles
+        cycles[#cycles + 1] = { at = SysTime() - startedAt, kb = collectgarbage( "count" ) }
+
+    end
+    markNextCycle()
+
+end
+
+if newproxy and not timing.CyclesMarked then
+    timing.CyclesMarked = true
+    markNextCycle()
 
 end
