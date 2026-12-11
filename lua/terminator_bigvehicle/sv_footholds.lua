@@ -691,6 +691,10 @@ hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", function()
     end
 end )
 
+-- how much is waiting, and how much ground's on something, for the timing report, see sh_timing.lua
+timing.CountOut( "foothold chunks queued", function() return #queue + #coarseQueue + #refreshQueue end )
+timing.CountOut( "foothold hosts", function() return table.Count( hosts ) end )
+
 --[[------------------------------------
     Asking
 --------------------------------------]]

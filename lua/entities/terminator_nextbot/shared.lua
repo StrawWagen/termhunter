@@ -4977,7 +4977,7 @@ function ENT:DoDefaultTasks()
                 local soundHintDistNeeded = ( checkedNavsCount ^ 1.5 ) * 120
                 soundHintDistNeeded = soundHintDistNeeded^2
 
-                local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 200 -- further than any other sound, gunshots and the like are worth the walk
+                local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 400 -- further than any other sound, gunshots and the like are worth the walk
                 valuableSoundDistNeeded = valuableSoundDistNeeded^2
 
                 local nextCheck = data.nextCheck or 0
