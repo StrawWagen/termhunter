@@ -250,8 +250,8 @@ terminator_WeaponHacks = {
             if owner:GetActiveWeapon() ~= self then return end
 
             -- no firing in here, fakeVjBaseWeaponFiring does that
-            self:MaintainWorldModel()
-            self:OnThink()
+            if self.MaintainWorldModel then self:MaintainWorldModel() end -- not every vj version has these
+            if self.OnThink then self:OnThink() end
 
         end
     end,
