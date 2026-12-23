@@ -473,6 +473,69 @@ function Tasks.Init( ent, taskList )
 end
 
 --[[---
+    Tasks.AddClassTasks
+    @desc Every class's MyClassTask, into taskList as <class>_handler, they start with the rest. Then MyBlockedClassTasks takes out what's blocked.
+        Before Init, or before Startup if Init was handed taskList. The terminator's ENT:DoClassTasks, the big vehicle base's too.
+    @param taskList table, [name] = task
+    @param sentsToDo table, the class tree's stored tables, most derived first, see the terminator's ENT:GetAllBaseClasses
+---]]
+function Tasks.AddClassTasks( taskList, sentsToDo )
+    local allBlocked = {}
+
+    for _, sentTbl in ipairs( sentsToDo ) do
+        local classTask = sentTbl.MyClassTask
+        if sentTbl.MyClassTasks then
+            ErrorNoHaltWithStack( sentTbl.ClassName, " has .MyClassTasks as non-nil, Correct is .MyClassTask, each class can only have one task!" )
+
+        end
+
+        if classTask then
+            if table.Count( classTask ) == 0 then continue end
+
+            -- class tasks always start on initialize
+            classTask.StartsOnInitialize = true
+
+            local className = sentTbl.ClassName .. "_handler"
+            taskList[className] = classTask
+
+        end
+
+        local blocked = sentTbl.MyBlockedClassTasks
+        if blocked then
+            for toBlockClass, blocker in pairs( blocked ) do
+                if allBlocked[toBlockClass] == nil then -- most derived class gets the final say
+                    allBlocked[toBlockClass] = blocker
+
+                end
+            end
+        end
+    end
+
+    -- do this after, or base classes would just re-add what we blocked
+    for toBlockClass, blocker in pairs( allBlocked ) do
+        local className = toBlockClass .. "_handler"
+        local blockingClassTask = taskList[className]
+        if not blockingClassTask then continue end
+
+        -- if blocker is true, block that entire class's task
+        if blocker == true then
+            taskList[className] = nil
+
+        -- it's a table of callbacks to block!
+        elseif istable( blocker ) then
+            -- don't edit the base's task directly, every bot of that class shares it!
+            local filtered = setmetatable( {}, { __index = blockingClassTask } )
+            for _, callback in ipairs( blocker ) do
+                filtered[callback] = false -- nil would fall through to the base's callback
+
+            end
+            taskList[className] = filtered
+
+        end
+    end
+end
+
+--[[---
     Tasks.Startup
     @desc Starts every task marked StartsOnInitialize, their OnStarts run here. Once, after Init, when ent's ready for them.
     @param ent Entity

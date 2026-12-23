@@ -67,6 +67,17 @@ function ENT:RejectPathUpdates( myTbl )
 
 end
 
+-- a path search thrown away mid yield never clears what it set up, see SetupFlankingPath and SetupPath
+-- call it wherever the motion coroutine is dropped
+local function clearSearchState( myTbl )
+    myTbl.hunterIsFlanking = nil
+    myTbl.flankingIsReallyAngry = nil
+    myTbl.flankingDest = nil
+    myTbl.pathAreasAdditionalCost = nil
+    myTbl.term_PathShouldBeValid = nil
+
+end
+
 -- kill the motion coroutine
 -- useful when teleporting bots a far distance, cause they could be in the middle of calculating some shorter setpos
 function ENT:RestartMotionCoroutine( myTbl )
@@ -82,6 +93,8 @@ function ENT:RestartMotionCoroutine( myTbl )
         coroutine_yield( BOT_COROUTINE_RESULTS.DONE_CLEANUP )
 
     end, self:GetClass() )
+
+    clearSearchState( myTbl )
 
     -- just in case
     myTbl.debug_MotionCoroutineResets = ( myTbl.debug_MotionCoroutineResets or 0 ) + 1
@@ -129,6 +142,7 @@ function ENT:BehaveUpdate( interval )
         if not threads.disabledCor then
             threads.priorityCor = nil
             threads.motionCor = nil
+            clearSearchState( myTbl )
             threads.playerControlCor = nil
             threads.disabledCor = {
                 cor = coroutine.create( function( self, myTbl ) myTbl.DisabledBehaviourCoroutine( self, myTbl ) end ),
@@ -163,6 +177,7 @@ function ENT:BehaveUpdate( interval )
         if not threads.playerControlCor then
             threads.priorityCor = nil
             threads.motionCor = nil
+            clearSearchState( myTbl )
             threads.disabledCor = nil
             threads.playerControlCor = {
                 cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPlayerControlCoroutine( self, myTbl ) end ),
@@ -392,6 +407,7 @@ function ENT:Think()
             if noErrors == false then -- something errored in there
                 local stackAfter = debug.traceback( thread )
                 threads[index] = nil
+                if index == "motionCor" then clearSearchState( myTbl ) end
                 result = result or "unknown error"
                 ErrorNoHalt( "TERM ERROR: " .. tostring( self ) .. " in " .. index .. "\n" .. result .. "\n" .. stackAfter .. "\n" )
                 wasBusy = false

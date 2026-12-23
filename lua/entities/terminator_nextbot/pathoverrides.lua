@@ -435,6 +435,7 @@ function ENT:SetupFlankingPath( destination, areaToFlankAround, flankAvoidRadius
 
     self.hunterIsFlanking = nil
     self.flankingIsReallyAngry = nil
+    self.flankingDest = nil
 
     return result1, result2
 
@@ -952,6 +953,8 @@ function ENT:SetupPathShell( endpos, isUnstuck )
     pathProfiler.Open( self, myTbl, endpos )
 
     local result1, result2 = setupPathShell( self, myTbl, endpos, isUnstuck )
+    -- costs added before the call are for this path only. SetupPath clears them too, but most early returns never reach it
+    myTbl.pathAreasAdditionalCost = nil
 
     pathProfiler.Close( self, myTbl, result2 )
     return result1, result2
@@ -2011,6 +2014,10 @@ function ENT:SetupPath( pos, endArea )
     end
 
     myTbl.term_ConsecutivePathFailures = 0
+
+    -- both caches key on the path's end, a new path to the same goal would get the old one's segments
+    myTbl.lastCachedPathEnd = nil
+    myTbl.GetNextPathAreaCacheKey = nil
 
     pathProfiler.Step( myTbl, "OnFinishBuildingPath" )
     ProtectedCall( function()

@@ -9,25 +9,39 @@ local entMeta = FindMetaTable( "Entity" )
 if SERVER then
     ENT.WeaponSpread = 0.05
 
-    function ENT:VJ_GetDifficultyValue( int )
-        return int
+    -- vj's melee weapons read these two off whoever's holding them
+    ENT.MeleeAttackDamageAngleRadius = 100 -- same as vj's own npcs
+
+    function ENT:ScaleByDifficulty( num )
+        return num
+
     end
 
-    function ENT:fakeVjBaseWeaponFiring( wep ) -- copied code from vj base github, hope it doesnt change in future and break
-        timer.Simple( wep.NPC_TimeUntilFire, function()
-            if IsValid( wep ) and IsValid( self ) and IsValid( self:GetOwner() ) and CurTime() > wep.NPC_NextPrimaryFireT then
-                wep:PrimaryAttack()
-                if wep.NPC_NextPrimaryFire == false then return end -- Support for animation events
-                wep.NPC_NextPrimaryFireT = CurTime() + wep.NPC_NextPrimaryFire
-                for _, tv in ipairs( wep.NPC_TimeUntilFireExtraTimers ) do
-                    timer.Simple( tv, function()
-                        if not IsValid( wep ) or not IsValid( self ) or wep:NPCAbleToShoot() ~= true then return end
-                        wep:PrimaryAttack()
+    -- what ScaleByDifficulty was called in older vj base
+    function ENT:VJ_GetDifficultyValue( num )
+        return self:ScaleByDifficulty( num )
 
-                    end )
-                end
-            end
-        end )
+    end
+
+    local vjMeleeSwingDelay = 1 -- vj times melee swings off its own npc's animations, we don't have those
+
+    -- vj does the shooting, we just decide when
+    function ENT:fakeVjBaseWeaponFiring( wep )
+        if wep.IsMeleeWeapon then
+            wep.NPC_NextPrimaryFire = vjMeleeSwingDelay
+
+        end
+
+        wep:NPCShoot_Primary()
+
+        -- vj only starts the fire delay once the windup's over, don't start more shots during it
+        local blockTime = wep.NPC_TimeUntilFire
+        if wep.NPC_NextPrimaryFire == false then -- vj fires these from animation events, so they have no fire delay
+            blockTime = blockTime + wep.Primary.Delay
+
+        end
+        self:BlockWeaponFiringUntil( CurTime() + blockTime )
+
     end
 
     function ENT:CheckRelationship( otherEnt )

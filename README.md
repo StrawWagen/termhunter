@@ -33,6 +33,7 @@ Bot debugging
 term_debugpath 0/1 "Debug terminator paths? Requires sv_cheats to be 1"
 term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on bot +use."
 term_debug_movealongpath 0/1 "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1"
+term_debug_ptwbutw 0/1 "Draw every PosThatWillBringUsTowards search, the likely ways round, the random samples, and what it picked. Needs developer 1"
 
 Perf debugging, finds laggy code running before the found yields. Each prints its report when turned off.
 term_debug_overbudgetyields 0/1 "Prints the yields whose work took a bot over its tick budget"

@@ -235,6 +235,26 @@ terminator_WeaponHacks = {
         self.NextPrimaryFire = 0
 
     end,
+    weapon_vj_base = function( self )
+        self.terminator_NeedsEnemy = true -- vj guns aim themselves at GetEnemy, and won't fire without one
+
+        -- vj runs this every tick, and it calls engine functions that only work on real npcs
+        self.term_OldNPC_Think = self.term_OldNPC_Think or self.NPC_Think
+        self.NPC_Think = function( self )
+            local owner = self:GetOwner()
+            if not IsValid( owner ) or not owner.isTerminatorHunterBased then
+                self:term_OldNPC_Think()
+                return
+
+            end
+            if owner:GetActiveWeapon() ~= self then return end
+
+            -- no firing in here, fakeVjBaseWeaponFiring does that
+            self:MaintainWorldModel()
+            self:OnThink()
+
+        end
+    end,
 }
 
 -- get stuff in nested 

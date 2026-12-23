@@ -705,7 +705,7 @@ local function startSearch( me, myTbl, state, goal )
     locoData.canUseLadders = false
     locoData.jumpHeight = setting( myTbl, "maxClimb" ) -- the cost generator refuses climbs this tall
     locoData.maxDrop = setting( myTbl, "maxDrop" )
-    locoData.pathAreasAdditionalCost = locoData.pathAreasAdditionalCost or {} -- only exists while SetupPath runs
+    locoData.pathAreasAdditionalCost = locoData.pathAreasAdditionalCost or {} -- only exists while SetupPathShell runs
 
     local searchTbl = { MaxPathingIterations = setting( myTbl, "maxIterations" ) }
     local inset = setting( myTbl, "inset" )

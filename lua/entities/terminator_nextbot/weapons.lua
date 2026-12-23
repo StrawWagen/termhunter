@@ -322,7 +322,11 @@ function ENT:SetupWeapon( wep )
     myTbl.DoWeaponHacks( self, wep )
     successful = ProtectedCall( function() actwep:OwnerChanged() end )
     myTbl.HateBuggyWeapon( self, wep, successful )
+
+    local oldSpawnFlags = self:GetSpawnFlags()
     successful = ProtectedCall( function() actwep:Equip( self ) end )
+    self:SetKeyValue( "spawnflags", tostring( oldSpawnFlags ) ) -- vj guns overwrite these, it'd lose SF_NPC_NO_WEAPON_DROP
+
     myTbl.HateBuggyWeapon( self, wep, successful )
     successful = ProtectedCall( function() actwep:Deploy( self ) end )
     myTbl.HateBuggyWeapon( self, wep, successful )
@@ -1753,7 +1757,7 @@ do
             end
 
             if activeTbl.NPC_CustomSpread then
-                deg = myTbl.WeaponSpread * ( activeTbl.NPC_CustomSpread / prof )
+                deg = myTbl.WeaponSpread * ( activeTbl.NPC_CustomSpread / math.max( prof, 1 ) ) -- WEAPON_PROFICIENCY_POOR is 0
 
             elseif isfunction( activeTbl.GetNPCBulletSpread ) then
                 local divisor = 1

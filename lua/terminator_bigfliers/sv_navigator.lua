@@ -343,6 +343,20 @@ function navigator.UpdateVelocity( ent )
 
 end
 
+--[[---
+    navigator.PointTrackAt
+    @desc Points its track straight at pos, no steering round anything, for a flier the engine's holding over a spot, eg the dropship's Hover.
+    @param ent Entity
+    @param pos Vector
+    @return string, the track's name, for inputs that want one, eg the dropship's FlyToPathTrack
+---]]
+function navigator.PointTrackAt( ent, pos )
+    local navData = ent.term_BigFliersNav
+    pointTrackAt( ent, navData, pos )
+    return navData.trackName
+
+end
+
 -- flat out at this speed, walls or not, nil goes back to the cfg's limits
 function navigator.SetSpeedOverride( ent, speed )
     ent.term_BigFliersNav.speedOverride = speed

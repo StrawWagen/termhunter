@@ -314,6 +314,8 @@ elseif SERVER then
     include( "footsteps.lua" )
     -- optional wraith cloaking logic, only activates if .IsWraith is true
     include( "wraithcloaking.lua" )
+    -- old helpers other people's bots may still call, nothing here does
+    include( "deprecatedhelpers.lua" )
 
     AddCSLuaFile( "cl_ragdolldeaths.lua" )
 

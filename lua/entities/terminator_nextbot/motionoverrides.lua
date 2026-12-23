@@ -14,6 +14,7 @@ local util_IsInWorld = util.IsInWorld
 local MDLSCALE_LARGE = terminator_Extras.MDLSCALE_LARGE
 local gapJumpHull = Vector( 5, 5, 5 )
 local down = Vector( 0, 0, -1 )
+local vecZero = Vector( 0, 0, 0 )
 local vector_up = Vector( 0, 0, 1 )
 local vec_up25 = Vector( 0, 0, 25 )
 local vec_up15 = Vector( 0, 0, 15 )
@@ -1150,42 +1151,175 @@ end
 local random1 = Vector( 0, 0, 0 )
 local random2 = Vector( 0, 0, 0 )
 
+-- a cached spot only answers a request close to the one that found it
+-- loose on purpose, GotoPosSimple asks again every tick while chasing something that moves
+local towardsCacheTargetReach = 50
+local towardsCacheStartReach = 150
+
+local function rememberTowards( self, found, startPos, aheadPos, expires )
+    self.cachedBringUsTowards = found
+    self.cachedBringUsTowardsStart = startPos
+    self.cachedBringUsTowardsTarget = aheadPos
+    self.nextBringUsTowardsCache = expires
+
+end
+
+local debugTowardsCvar = CreateConVar( "term_debug_ptwbutw", 0, FCVAR_NONE, "Draw every PosThatWillBringUsTowards search, the likely ways round, the random samples, and what it picked. Needs developer 1", 0, 1 )
+local debugTowards = debugTowardsCvar:GetBool()
+cvars.AddChangeCallback( "term_debug_ptwbutw", function( _, _, new )
+    debugTowards = tobool( new )
+
+end, "TerminatorDebugTowards" )
+
+local debugTowardsTime = 5
+local debugTowardsAsked = Color( 255, 255, 0 ) -- from start to where we want to go
+local debugTowardsGood = Color( 0, 255, 0 )
+local debugTowardsBad = Color( 255, 0, 0 )
+local debugTowardsSample = Color( 255, 255, 255 ) -- a random sample that only ranked
+
+-- the likely ways round, tried before the random search
+-- each returns a spot we can get to that can see aheadPos, or nil
+
+local stepAsideMin, stepAsideMax = 32, 48 -- how far to the side we try stepping
+local feelerAngles = { 20, 40, 60, 90 } -- off the way we want to go, smallest first
+local cornerPadding = 8 -- past our hull, around a prop's corner
+local bothSides = { -1, 1 }
+
+-- clear when nothing's hit, or what's hit can be broken
+local function hullClear( self, trace, from, to )
+    trace.start = from
+    trace.endpos = to
+    local result = util.TraceHull( trace )
+    local clear = not result.StartSolid and ( not result.Hit or self:hitBreakable( trace, result ) and true or false )
+    if debugTowards then debugoverlay.Line( from, result.HitPos, debugTowardsTime, clear and debugTowardsGood or debugTowardsBad, true ) end
+    return clear, result
+
+end
+
+local function pause( yieldable )
+    if yieldable then coroutine_yield() end
+
+end
+
+-- what we hit is a prop or a door, not the world. go round its nearest corners
+local function aroundEntity( self, trace, startPos, seePos, ent, yieldable )
+    if not IsValid( ent ) or ent:IsWorld() then return end
+
+    local mins, maxs = ent:WorldSpaceAABB()
+    local pad = entMeta.OBBMaxs( self ).x + cornerPadding -- our real width, the trace hull is shrunk
+    local z = startPos.z
+    local corners = {
+        Vector( mins.x - pad, mins.y - pad, z ),
+        Vector( maxs.x + pad, mins.y - pad, z ),
+        Vector( maxs.x + pad, maxs.y + pad, z ),
+        Vector( mins.x - pad, maxs.y + pad, z ),
+    }
+    -- shortest way round first
+    table.sort( corners, function( a, b )
+        return a:Distance( startPos ) + a:Distance( seePos ) < b:Distance( startPos ) + b:Distance( seePos )
+
+    end )
+
+    for i = 1, 2 do
+        local corner = corners[i]
+        pause( yieldable )
+        if hullClear( self, trace, startPos, corner ) and self:ClearOrBreakable( corner, seePos ) then return corner end
+
+    end
+end
+
+-- a step to the left or right, then on the way we were going
+local function stepAside( self, trace, startPos, seePos, flatDir, yieldable )
+    local reach = math.Clamp( ( startPos - seePos ):Length2D(), stepAsideMin, stepAsideMax )
+    local right = flatDir:Cross( vector_up )
+
+    for _, side in ipairs( bothSides ) do
+        local aside = startPos + right * ( reach * side )
+        pause( yieldable )
+        if hullClear( self, trace, startPos, aside ) then
+            local ahead = aside + flatDir * reach
+            pause( yieldable )
+            if hullClear( self, trace, aside, ahead ) then return ahead end
+
+        end
+    end
+end
+
+-- feel out at wider and wider angles, take the first that gets well clear and can see aheadPos
+local function feelAround( self, trace, startPos, seePos, flatDir, reach, yieldable )
+    for _, angle in ipairs( feelerAngles ) do
+        for _, side in ipairs( bothSides ) do
+            local feelDir = Vector( flatDir )
+            feelDir:Rotate( Angle( 0, angle * side, 0 ) )
+            pause( yieldable )
+            local clear, result = hullClear( self, trace, startPos, startPos + feelDir * reach )
+            local reached = clear and trace.endpos or ( result.Fraction > 0.5 and result.HitPos )
+            if reached then
+                pause( yieldable )
+                if self:ClearOrBreakable( reached, seePos ) then return Vector( reached ) end
+
+            end
+        end
+    end
+end
+
+local vaultHeights = { 0.4, 0.7, 1 } -- fractions of our max jump, lowest first
+local vaultClearance = 16 -- past our hull, beyond what we hit
+
+-- up and over what we hit, a barrier between us and a drop say
+-- returns the spot above the far side, we jump to get there
+local function vaultOver( self, trace, startPos, seePos, flatDir, hitPos, maxReach, yieldable )
+    local maxJump = self.loco:GetMaxJumpHeight()
+    local hitDist = ( hitPos - startPos ):Length2D()
+    local reach = math.Clamp( hitDist + entMeta.OBBMaxs( self ).x * 2 + vaultClearance, 48, math.max( maxReach, 48 ) )
+
+    for _, frac in ipairs( vaultHeights ) do
+        local up = startPos + Vector( 0, 0, maxJump * frac )
+        pause( yieldable )
+        if not hullClear( self, trace, startPos, up ) then return end -- a ceiling, higher won't help
+
+        local over = up + flatDir * reach
+        pause( yieldable )
+        if hullClear( self, trace, up, over ) then
+            pause( yieldable )
+            if self:ClearOrBreakable( over, seePos ) then return over end
+
+        end
+    end
+end
+
 -- find pos to path to, for geting around any kind of obstacle
 --[[------------------------------------
     Name: ENT:PosThatWillBringUsTowards
-    Monte Carlo hull-trace search for a position that navigates around
-    arbitrary obstacles toward aheadPos. Caches results.
+    A spot that gets us around whatever's between startPos and aheadPos. Caches results.
+    Tries the likely ways first, round a prop's corners, a step aside, feelers out to the sides, a jump over.
+    Then a random hull trace search, for whatever shape the world is.
 
     Arg1: startPos    | Vector | Search origin
     Arg2: aheadPos    | Vector | Target to navigate toward
-    Arg3: maxAttempts | number | Optional. Max sample attempts. Default 150
+    Arg3: maxAttempts | number | Optional. Random samples, default 150. 0 skips the random search, it's cheap enough to ask every tick then
 
     Ret1: Vector | nil | Best position found, or nil if none usable
     Ret2: bool   | nil | true if result is a fallback (low confidence)
 --]]------------------------------------
 function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
     maxAttempts = maxAttempts or 150
-    local timerName = "terminator_obliteratetowardscache_" .. self:GetCreationID()
-    timer.Remove( timerName )
-    timer.Create( timerName, 0.9, 1, function()
-        if not IsValid( self ) then timer.Remove( timerName ) return end
-        self.cachedBringUsTowards = nil
-        self.nextBringUsTowardsCache = nil
-
-    end )
 
     local fodder = self.IsFodder
+    local yieldable = coroutine_running() ~= nil -- step aside checks ask from outside coroutines too
 
     local cur = CurTime()
 
     -- lots of traces ahead, use caching please!
     local nextCache = self.nextBringUsTowardsCache or 0
-    if nextCache > cur and self.cachedBringUsTowards then return self.cachedBringUsTowards end
-
-    if fodder then
-        coroutine_yield()
+    if nextCache > cur and self.cachedBringUsTowards
+        and self.cachedBringUsTowardsTarget:DistToSqr( aheadPos ) < towardsCacheTargetReach^2
+        and self.cachedBringUsTowardsStart:DistToSqr( startPos ) < towardsCacheStartReach^2 then
+        return self.cachedBringUsTowards
 
     end
+
+    if fodder then pause( yieldable ) end
 
     local cacheTime = 0.8
 
@@ -1212,24 +1346,41 @@ function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
     }
 
     local dirResult = util.TraceHull( dirConfig )
-    --debugoverlay.Line( startPos, aheadPosOffGround, 5, Color( 255, 255, 0 ), true )
-    --debugoverlay.Cross( aheadPosOffGround, 5, 5, Color( 255, 255, 0 ), true )
-
-    if fodder then
-        coroutine_yield()
+    if debugTowards then
+        debugoverlay.Line( startPos, aheadPosOffGround, debugTowardsTime, debugTowardsAsked, true )
+        debugoverlay.Cross( aheadPosOffGround, 5, debugTowardsTime, debugTowardsAsked, true )
 
     end
+
+    if fodder then pause( yieldable ) end
 
     if not dirResult.Hit then -- it's completely clear!
         if fodder then
             cacheTime = cacheTime * 2
 
         end
-        self.nextBringUsTowardsCache = cur + cacheTime
-        self.cachedBringUsTowards = dirResult.HitPos
+        rememberTowards( self, dirResult.HitPos, startPos, aheadPos, cur + cacheTime )
         return dirResult.HitPos
 
     else -- not clear
+        local flatDir = Vector( dir.x, dir.y, 0 )
+        flatDir:Normalize()
+
+        local likely = aroundEntity( self, dirConfig, startPos, aheadPosOffGround, dirResult.Entity, yieldable )
+            or stepAside( self, dirConfig, startPos, aheadPosOffGround, flatDir, yieldable )
+            or feelAround( self, dirConfig, startPos, aheadPosOffGround, flatDir, trLength, yieldable )
+            or vaultOver( self, dirConfig, startPos, aheadPosOffGround, flatDir, dirResult.HitPos, trLength, yieldable )
+
+        if likely then
+            if debugTowards then debugoverlay.Cross( likely, 15, debugTowardsTime, debugTowardsGood, true ) end
+            rememberTowards( self, likely, startPos, aheadPos, cur + cacheTime )
+            return likely
+
+        end
+
+        -- the random search yields every sample, it can't run outside a coroutine
+        if maxAttempts <= 0 or not yieldable then return nil, true end
+
         local bestScore = 0
         local wasAClearBestScore
         local bestPos, bestHitPos
@@ -1330,8 +1481,11 @@ function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
 
             -- clear, but not clear from our pos to newStartPos
             if dirResultClear and not self:ClearOrBreakable( startPos, newStartPos ) then
-                --debugoverlay.Line( startPos, newStartPos, 5, Color( 255, 0, 0 ), true )
-                --debugoverlay.Line( newStartPos, dirResult.HitPos, 5, color_white, true )
+                if debugTowards then
+                    debugoverlay.Line( startPos, newStartPos, debugTowardsTime, debugTowardsBad, true )
+                    debugoverlay.Line( newStartPos, dirResult.HitPos, debugTowardsTime, debugTowardsSample, true )
+
+                end
                 if fodder then
                     coroutine_yield()
 
@@ -1354,17 +1508,23 @@ function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
             -- perfect trace!
             local perfectTrace = dirResultClear and not haveToJump and self:ClearOrBreakable( dirResult.HitPos, aheadPosOffGround, false, 1.5 )
             if perfectTrace then
-                --debugoverlay.Line( startPos, newStartPos, 5, Color( 0, 255, 0 ), true )
-                --debugoverlay.Line( newStartPos, dirResult.HitPos, 5, Color( 0, 255, 0 ), true )
-                --debugoverlay.Line( dirResult.HitPos, aheadPosOffGround, 5, Color( 0, 255, 0 ), true )
-                self.nextBringUsTowardsCache = cur + cacheTime * 2
-                self.cachedBringUsTowards = newStartPos
+                if debugTowards then
+                    debugoverlay.Line( startPos, newStartPos, debugTowardsTime, debugTowardsGood, true )
+                    debugoverlay.Line( newStartPos, dirResult.HitPos, debugTowardsTime, debugTowardsGood, true )
+                    debugoverlay.Line( dirResult.HitPos, aheadPosOffGround, debugTowardsTime, debugTowardsGood, true )
+                    debugoverlay.Cross( newStartPos, 15, debugTowardsTime, debugTowardsGood, true )
+
+                end
+                rememberTowards( self, newStartPos, startPos, aheadPos, cur + cacheTime * 2 )
                 return newStartPos
 
             end
 
-            --debugoverlay.Line( startPos, newStartPos, 5, color_white, true )
-            --debugoverlay.Line( newStartPos, dirResult.HitPos, 5, color_white, true )
+            if debugTowards then
+                debugoverlay.Line( startPos, newStartPos, debugTowardsTime, debugTowardsSample, true )
+                debugoverlay.Line( newStartPos, dirResult.HitPos, debugTowardsTime, debugTowardsSample, true )
+
+            end
 
             coroutine_yield()
 
@@ -1418,6 +1578,7 @@ function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
         local clear = self:ClearOrBreakable( bestHitPos, aheadPosOffGround )
         -- best score doesn't get us there
         if not bestPos or ( bestScore < 0.35 ) or not clear then
+            if debugTowards and bestPos then debugoverlay.Cross( bestPos, 15, debugTowardsTime, debugTowardsBad, true ) end
             return bestPos, true
 
         end
@@ -1429,81 +1590,14 @@ function ENT:PosThatWillBringUsTowards( startPos, aheadPos, maxAttempts )
 
         end
 
-        self.nextBringUsTowardsCache = cur + cacheTime
-
-        self.cachedBringUsTowards = bestPos
+        if debugTowards then debugoverlay.Cross( bestPos, 15, debugTowardsTime, debugTowardsGood, true ) end
+        rememberTowards( self, bestPos, startPos, aheadPos, cur + cacheTime )
         return bestPos
 
     end
 end
 
 local scalar = 0.75
-
--- simple check, can the bot exist left/right in the direction of the goal.
-function ENT:CanStepAside( dir, goal )
-    local pos = self:GetPos() + vec_up15
-    local b1, b2 = self:BoundsAdjusted( scalar )
-    local mask = self:GetSolidMask()
-    local cgroup = self:GetCollisionGroup()
-
-    local distToTrace = ( pos - goal ):Length2D()
-    distToTrace = math.Clamp( distToTrace, 32, 48 )
-
-    local defEndPos = pos + dir * distToTrace
-
-    local myRight = self:GetRight()
-    local rightOffset = ( myRight * distToTrace )
-
-    local filter = TrFilterNoSelf( self )
-    local leftEnd = defEndPos - rightOffset
-
-    -- do a trace in the dir we goin, likely flattened direction to next segment
-    local dirConfigLeft = {
-        start = pos - rightOffset,
-        endpos = leftEnd,
-        mins = b1,
-        maxs = b2,
-        filter = filter,
-        mask = mask,
-        collisiongroup = cgroup,
-    }
-
-    local leftResult = util.TraceHull( dirConfigLeft )
-
-    --local color = Color( 255, 255, 255, 25 )
-    --if leftResult.Hit then color = Color( 255,0,0, 25 ) end
-    --debugoverlay.Box( leftResult.HitPos, dirConfigLeft.mins, dirConfigLeft.maxs, 4, color )
-
-    if not leftResult.Hit or self:hitBreakable( dirConfigLeft, leftResult ) then
-        return true, leftEnd
-
-    end
-
-    local rightEnd = defEndPos + rightOffset
-
-    local dirConfigRight = {
-        start = pos + rightOffset,
-        endpos = rightEnd,
-        mins = b1,
-        maxs = b2,
-        filter = filter,
-        mask = mask,
-        collisiongroup = cgroup,
-    }
-
-    local rightResult = util.TraceHull( dirConfigRight )
-
-    --local color = Color( 255, 255, 255, 25 )
-    --if rightResult.Hit then color = Color( 255,0,0, 25 ) end
-    --debugoverlay.Box( rightResult.HitPos, dirConfigRight.mins, dirConfigRight.maxs, 4, color )
-
-    if not rightResult.Hit or self:hitBreakable( dirConfigRight, rightResult ) then
-        return true, rightEnd
-
-    end
-    return false
-
-end
 
 -- rewrite this because the old logic was not working
 -- return 0 when no blocker
@@ -1633,7 +1727,7 @@ function ENT:GetJumpBlockState( myTbl, dir, goal )
             local newEndPos = defEndPos + offset
             local newStartPos = pos + offset
 
-            vertConfig.endPos = newStartPos
+            vertConfig.endpos = newStartPos
             vertResult = util.TraceHull( vertConfig )
             -- vertConfig goes from the last start of the can step check, to the next start, so it checks if there's vertical space
             vertConfig.start = newStartPos
@@ -2558,7 +2652,7 @@ function ENT:MoveAlongPath( lookAtGoal, myTbl )
             local smallObstacle = jumpstate == 1 and jumpingHeight
             local smallObstacleBlocking = smallObstacle
             if smallObstacleBlocking then
-                local canStepAside = self:CanStepAside( dir, aheadSegment.pos )
+                local canStepAside = self:PosThatWillBringUsTowards( myPos + vec_up15, aheadSegment.pos, 0 ) ~= nil
                 local movingSlow = self:GetCurrentSpeedSqr() < terminator_Extras.term_SpeedToConsiderSmallJumps
                 local jumpingOverSmallObstacle = myTbl.wasDoingJumpOverSmallObstacle
                 smallObstacleBlocking = not canStepAside and ( movingSlow and not jumpingOverSmallObstacle )
@@ -2860,7 +2954,7 @@ function ENT:TermHandleLadder( aheadSegment, currSegment )
 
     if not aheadSegment then
         local _
-        _, aheadSegment = self:GetNextPathArea( myArea ) -- top of the jump
+        _, aheadSegment = self:GetNextPathArea( self:GetTrueCurrentNavArea() ) -- top of the jump
     end
     if not currSegment then
         local path = self:GetPath()
@@ -2962,7 +3056,7 @@ function ENT:TermHandleLadder( aheadSegment, currSegment )
     elseif dist2DToLadder < 50 and not wasHandlingLadder then
         self.jumpingPeak = self:GetPos()
         self:SetPosNoTeleport( closestToLadderPos )
-        self.loco:SetVelocity( vector_origin )
+        self.loco:SetVelocity( vecZero )
 
     -- walk to the ladder
     else
@@ -2971,7 +3065,6 @@ function ENT:TermHandleLadder( aheadSegment, currSegment )
     end
 
     local nextLadderSound = self.nextLadderSound or 0
-    ladderClimbTarget = ladderClimbTarget
 
     if wasHandlingLadder and nextLadderSound < CurTime() then
         self.nextLadderSound = CurTime() + 0.5
@@ -3121,7 +3214,8 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
             end
             local stepAside, asidePos
             if not goalBasedJump and not doJumpTowards then
-                stepAside, asidePos = myTbl.CanStepAside( self, dir, pos )
+                asidePos = myTbl.PosThatWillBringUsTowards( self, myPos + vec_up15, pos, 0 )
+                stepAside = asidePos ~= nil
 
             end
             if stepAside then
@@ -3646,10 +3740,10 @@ function ENT:HandleInAir( myTbl )
         local goal = myTbl.term_LastApproachPos or myTbl.EnemyLastPos
         local heightDiffToGoal = goal.z - myPos.z
         if heightDiffToGoal > 0 then
-            local jumpstate, jumpingHeight = myTbl.GetJumpBlockState( self, myTbl, terminator_Extras.dirToPos( myPos, goal ), goal ) ~= 0
+            local jumpstate, jumpingHeight = myTbl.GetJumpBlockState( self, myTbl, terminator_Extras.dirToPos( myPos, goal ), goal )
             if jumpstate == 1 then
                 myTbl.Jump( self, jumpingHeight, true )
-                myTbl.RunTask( self, "OnJumpOutOfWater", height )
+                myTbl.RunTask( self, "OnJumpOutOfWater", jumpingHeight )
 
             end
         end

@@ -154,47 +154,11 @@ ENT.Crouching = ENT.IsCrouching
 
 --[[------------------------------------
     Name: NEXTBOT:GetAllBaseClasses
-    Desc: Gets all baseclasses, for inheriting behaviour non-destructively.
-    Order of classes: current class, direct base, next base, ..., root base.
+    Desc: Gets all baseclasses, for inheriting behaviour non-destructively, see terminator_Extras.GetAllBaseClasses.
     Arg1: table | myTbl | Optimisation table.
     Ret1: table | Table of base classes, first element is direct base, last is root base.
 --]]------------------------------------
 function ENT:GetAllBaseClasses( myTbl )
-    if myTbl.term_BaseClassTree then return myTbl.term_BaseClassTree end -- cached for a tick
-
-    local fullTree = {}
-
-    local reachedRoot = false
-    local currClassName = myTbl.ClassName
-    local currBaseSent = scripted_ents.GetStored( currClassName ).t
-    local extent = 0
-    while not reachedRoot do
-        extent = extent + 1
-        if extent > 100 then -- you never know
-            error( "huh, i did know..." )
-            break
-
-        end
-        if currBaseSent.Base == currClassName then
-            reachedRoot = true
-            break
-
-        end
-
-        fullTree[#fullTree + 1] = currBaseSent
-
-        currClassName = currBaseSent.Base
-        currBaseSent = scripted_ents.GetStored( currClassName ).t -- the next base class
-
-    end
-
-    myTbl.term_BaseClassTree = fullTree
-    timer.Simple( 0, function() -- cache this for a tick, it's used in bot setup and that's a big table
-        if not IsValid( self ) then return end
-        myTbl.term_BaseClassTree = nil
-
-    end )
-
-    return fullTree
+    return terminator_Extras.GetAllBaseClasses( self, myTbl )
 
 end

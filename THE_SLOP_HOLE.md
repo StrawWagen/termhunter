@@ -57,6 +57,13 @@ Questions only the maintainer can answer, like whether an idea fits, are what a 
 - **The runner is `terminator_Extras.Tasks`, in [terminator_tasks.lua](lua/autorun/server/terminator_tasks.lua).** Shared with the big vehicles, a change there reaches every bot, and the strider. `taskoverride.lua` only builds the terminator's task list.
 - **Switch tasks with `TaskCompleteInto`, or `TaskFailInto`,** handing it the running task's own data. Not a `TaskComplete` then `StartTask` pair, a pasted task name there ends the wrong task, or none.
 - **What happens because of how a task ended belongs in its `OnComplete` and `OnFail`.** Many tasks still do it inline, a different follow up for each way they fail, at every call site. That's for a rewrite to move, don't copy the pattern.
+- **Handlers define the state, movement tasks react to it.** A `_handler` like `enemy_handler` reads the world and leaves what it found on the bot. It never starts or kills a movement task.
+  Each movement task checks the state it cares about, and switches itself. A handler that needs to tell other tasks something does it with `:RunTask`.
+- **The terminator's tasks aren't a template.** They're years of fixes piled on each other. Don't copy their shape, and don't build a layer of your own on top of the runner either, plain task tables are enough.
+  Newer brains worth reading first:
+  - The infernal skeleton, Hunter's Glee's `lua/entities/terminator_nextbot_infernalskeleton.lua`. Small, the whole shape in one file.
+  - The zambie, the zambies addon's `lua/entities/terminator_nextbot_zambie/shared.lua`. Its `MyClassTask` tells the other tasks things with `:RunTask`, `ZambOnGrumpy` and the like.
+  - The combine soldier, `terminator_nextbot_csoldier`. The same shape, bent where squads needed it.
 
 ---
 
