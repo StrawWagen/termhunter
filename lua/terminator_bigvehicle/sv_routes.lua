@@ -171,7 +171,7 @@ end
 
 -- what a step between spots costing a and b costs, in steps, see spotOk in routes.Register
 -- their average, 1 or more each, so never under a plain step, and changeSteps for every unit they differ by, see changeCost there
--- crossing a chunk face is a step too, see expand, priced flat, a wall step across a face cost what a floor one did
+-- crossing a chunk face is a step too, see expand
 local function stepCost( a, b, changeSteps )
     local change = a > b and a - b or b - a
     return ( a + b ) * 0.5 + change * changeSteps
@@ -1079,7 +1079,9 @@ end
 -- one search's state, set as it starts, Route's and Flood's alike
 local startNode, goalNode = {}, {} -- stand ins for the start and goal spots
 local startDist, startParent, goalDist, goalParent = {}, {}, {}, {}
-local gScore, came, closed = {}, {}, {}
+local gScore, closed = {}, {}
+-- [node] = the node it was reached from, and the path of that move, kept across searches, a table per node would be garbage every route
+local cameFrom, cameBy = {}, {}
 local goalPos -- what the estimate's toward, see beginSearch
 
 -- path, a route's points for the move, or "start", "goal" or "direct", worked out only for the route that's kept
@@ -1089,7 +1091,7 @@ local function relax( node, g, previous, path )
     if known and known <= g then return end
 
     gScore[node] = g
-    came[node] = { previous = previous, path = path }
+    cameFrom[node], cameBy[node] = previous, path
     heapPush( node, goalPos and g + node.pos:Distance( goalPos ) or g )
 
 end
@@ -1122,7 +1124,8 @@ local function beginSearch( body, from, costs, goal )
     end
 
     table.Empty( gScore )
-    table.Empty( came )
+    table.Empty( cameFrom )
+    table.Empty( cameBy )
     table.Empty( closed )
     table.Empty( heapNodes )
     heapSize = 0
@@ -1159,9 +1162,9 @@ local function routePoints( search, target )
     local moves = {}
     local node = target
     while node ~= startNode do
-        local move = came[node]
-        moves[#moves + 1] = { reached = node, previous = move.previous, path = move.path }
-        node = move.previous
+        local previous = cameFrom[node]
+        moves[#moves + 1] = { reached = node, previous = previous, path = cameBy[node] }
+        node = previous
 
     end
 

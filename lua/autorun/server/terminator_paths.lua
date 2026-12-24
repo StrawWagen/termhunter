@@ -50,7 +50,7 @@ local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     aimCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few Clears
     aimChecks = 4, -- Clears a look at most, spread over the corners in reach, furthest first
     -- a corner further on is only headed straight for when the straight line's at least this share of the plan's way there
-    -- shorter, the plan went round something, down a wall, across a street and up the next, a line through the air between had nothing in the way
+    -- shorter, the plan goes round something, down a wall, across a street and up the next, and a line through the air between has nothing in the way
     -- a plan stepping diagonally over a grid is at most ~1.4 times the straight line, so 0.7 still cuts those
     leastStraightShare = 0.7,
     replanCheckSeconds = 0.5, -- how often it asks whether the plan needs searching again
@@ -305,7 +305,7 @@ local function lookForAim( self, wayfinder, plan, pos )
     local leftFrom = plan.leftFrom
     for check = 0, checks - 1 do
         local j = checks == 1 and furthest or furthest - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
-        -- the plan went round something to get there, nothing in the way isn't a way, a straight line over a street cleared, see leastStraightShare
+        -- much shorter than the plan's way there, the plan goes round something, nothing in the way isn't a way, see leastStraightShare
         local alongTo = toNext + leftFrom[index] - leftFrom[j]
         if pos:Distance( points[j] ) >= alongTo * cfg.leastStraightShare and wayfinder.Clear( self, pos, points[j] ) then return j end
 
@@ -361,7 +361,7 @@ local function followPlan( self, myTbl, plan, pos, now )
     if looking then
         plan.nextAim = now + cfg.aimCheckSeconds
         -- heading straight for a corner further on, the ones before it are done, how far it has left is from there
-        -- left on the nearer one, cutting toward the further one took it away from the nearer, and it read as getting nowhere
+        -- left on the nearer one, cutting toward the further one takes it away from the nearer, and reads as getting nowhere
         plan.index = lookForAim( self, wayfinder, plan, pos )
         plan.aim = Vector( plan.found.points[plan.index] )
 

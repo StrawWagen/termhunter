@@ -2,7 +2,7 @@
 -- the hottest code in the terminator, every bot, every tick
 --
 -- local doneSomething = terminator_Extras.AiCore.ThinkThreads( self, myTbl, CurTime(), thresh, distToEnem, dueling ) -- from a body's Think, every tick
--- positional, every bot every tick, a table of args was writes and reads the loop didn't need
+-- positional, every bot every tick, a table of args would be writes and reads the loop doesn't need
 --
 -- each thread is { cor, onDone, whenBusy, onDrop } in myTbl.BehaviourThreads, keyed by name, the body makes them, see the terminator's aicore.lua
 -- a thread yields a BOT_COROUTINE_RESULTS, or nothing to keep going this tick while there's budget
