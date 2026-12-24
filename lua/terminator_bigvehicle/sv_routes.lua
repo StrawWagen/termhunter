@@ -8,7 +8,6 @@ terminator_Extras = terminator_Extras or {}
 --
 -- routes.Register( "crawler", { spotOk = canHold, hull = Vector( 40, 40, 30 ), reach = 600, attachRadius = 500 } ) -- once, as the body's file loads
 -- local route = routes.Route( "crawler", from, to, costs ) -- route.status, route.points to walk, see routes.Route
--- routes.AddCost( costs, "crawler", stuckPos, 2 ) -- costs is your own table, every route asked with it goes round there
 -- local spot = routes.Flood( "crawler", { from = pos, most = 6000, score = scoreFn } ) -- the best place in reach by your own score, see routes.Flood
 --
 -- nothing here knows who's moving, a body only says where it can be held, how big it is moving, and how it prices a chunk
@@ -179,7 +178,7 @@ local function pathPoints( body, chunk, parent, index, fromSource )
 
 end
 
--- what a unit of moving through chunk costs, its multiplier, times 1 + what the caller's costs add there, see routes.AddCost
+-- what a unit of moving through chunk costs, its multiplier, times 1 + what the caller's costs add there, see routes.Route
 -- never under 1, see weights in routes.Register
 local function chunkCost( chunk, costs )
     local extra = costs and costs[chunk.key]
@@ -596,6 +595,8 @@ local function buildChunk( body, key, level )
         for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
 
     end
+    -- a route through it from before now is out of date, see routes.ChunkBuiltAt, stamped as it lands, a route mid build used the old one
+    chunk.builtAt = CurTime()
     body.chunks[key] = chunk
 
 end
@@ -1029,7 +1030,7 @@ local function relax( node, g, previous, path )
 end
 
 local function noRoute( status )
-    return { status = status, points = {}, cost = 0, chunks = {} }
+    return { status = status, points = {}, cost = 0, keys = {} }
 
 end
 
@@ -1073,7 +1074,7 @@ local function expand( body, node, g, costs )
 
 end
 
--- the points from the start to target, each a new Vector, and the keys of the chunks they pass through, in order
+-- the points from the start to target, each a new Vector, and [i] = the key of the chunk walked through to reach points[i]
 -- search is the route's own, { body, from, to, startChunk, startIndex, goalChunk, goalIndex }
 local function routePoints( search, target )
     local body = search.body
@@ -1088,7 +1089,7 @@ local function routePoints( search, target )
 
     local startChunk = search.startChunk
     local points = { Vector( search.from ), spotPos( body, startChunk, search.startIndex ) }
-    local chunks = { startChunk.key }
+    local keys = { startChunk.key, startChunk.key }
     for i = #moves, 1, -1 do
         local move = moves[i]
         local path = move.path
@@ -1102,14 +1103,20 @@ local function routePoints( search, target )
             path = pathPoints( body, startChunk, startParent, search.goalIndex, true )
 
         end
-        for _, point in ipairs( path ) do points[#points + 1] = Vector( point ) end
-        -- the goal's a stand in, it has no chunk, it's in the last one's
-        local reached = move.reached.chunk
-        if reached and reached.key ~= chunks[#chunks] then chunks[#chunks + 1] = reached.key end
+        -- the goal's a stand in with no chunk, its path is in the goal's chunk, or the start's for a direct one
+        local walked = move.reached.chunk or ( move.path == "direct" and startChunk or search.goalChunk )
+        for _, point in ipairs( path ) do
+            points[#points + 1] = Vector( point )
+            keys[#points] = walked.key
+
+        end
+    end
+    if target == goalNode then
+        points[#points + 1] = Vector( search.to )
+        keys[#points] = keys[#points - 1]
 
     end
-    if target == goalNode then points[#points + 1] = Vector( search.to ) end
-    return points, chunks
+    return points, keys
 
 end
 
@@ -1141,15 +1148,16 @@ end
     @param name string, the body's, see Register
     @param from Vector
     @param to Vector
-    @param costs table or nil, your own extra cost per chunk, see routes.AddCost
-    @return table, { status, points, cost, chunks }
+    @param costs table or nil, your own, [chunkKey] = extra, moving through that chunk costs 1 + extra times more
+        every extra 0 or more, the estimate needs it. Your own, so one body's lessons never reroute another.
+    @return table, { status, points, cost, keys }
         status, "found", all the way to a spot near to.
             "partial", to the end of what's built that looks cheapest, it's asked for what's past there.
             "pending", nothing's built where it starts, it's asked for that.
             "none", it can't get anywhere from there, or can't start at all.
         points, Vectors from from to to, or to where a partial route stops, the turns only, empty when there's no route.
         cost, of the points, 0 when there are none.
-        chunks, the keys of the chunks it passes through, in order, for a costs table, see routes.ChunkKeyAt.
+        keys, [i] = the key of the chunk walked through to reach points[i], for a costs table, see routes.ChunkKeyAt.
 ---]]
 function routes.Route( name, from, to, costs )
     local body = bodyNamed( name )
@@ -1194,16 +1202,16 @@ function routes.Route( name, from, to, costs )
     end
 
     if found then
-        local points, chunks = routePoints( search, goalNode )
-        return { status = "found", points = points, cost = gScore[goalNode], chunks = chunks }
+        local points, keys = routePoints( search, goalNode )
+        return { status = "found", points = points, cost = gScore[goalNode], keys = keys }
 
     end
 
     expandStubs( body, stubs )
     local best = stubs[1]
     if not best then return noRoute( "none" ) end
-    local points, chunks = routePoints( search, best )
-    return { status = "partial", points = points, cost = gScore[best], chunks = chunks }
+    local points, keys = routePoints( search, best )
+    return { status = "partial", points = points, cost = gScore[best], keys = keys }
 
 end
 routes.Route = timing.Wrap( "routes.Route", routes.Route )
@@ -1228,8 +1236,8 @@ local floodInfo = {}
             frontier, bool, it faces a chunk that isn't built, nobody's looked past it yet.
             multiplier, number, what moving through its chunk costs, open ground is lowest, see weights in routes.Register.
             It mustn't call routes.Route or routes.Flood, they share the search.
-        costs, table, optional, your own extra cost per chunk, see routes.AddCost.
-    @return table, { status, pos, points, cost, chunks }, as routes.Route's, pos the place picked
+        costs, table, optional, your own extra cost per chunk, as routes.Route's.
+    @return table, { status, pos, points, cost, keys }, as routes.Route's, pos the place picked
         status, "found", "pending" when nothing's built where it starts, "none" when nothing reached scored.
 ---]]
 function routes.Flood( name, args )
@@ -1265,15 +1273,15 @@ function routes.Flood( name, args )
     end
 
     if not best then return noRoute( "none" ) end
-    local points, chunks = routePoints( { body = body, from = args.from, startChunk = startChunk, startIndex = startIndex }, best )
-    return { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], chunks = chunks }
+    local points, keys = routePoints( { body = body, from = args.from, startChunk = startChunk, startIndex = startIndex }, best )
+    return { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], keys = keys }
 
 end
 routes.Flood = timing.Wrap( "routes.Flood", routes.Flood )
 
 --[[---
     routes.ChunkKeyAt
-    @desc The key of the body's chunk pos is in, for a costs table. A route's chunks are these.
+    @desc The key of the body's chunk pos is in, for a costs table. A route's keys are these.
     @param name string, the body's, see Register
     @param pos Vector
     @return number
@@ -1284,18 +1292,43 @@ function routes.ChunkKeyAt( name, pos )
 end
 
 --[[---
-    routes.AddCost
-    @desc Makes the body's chunk at pos cost more in costs, a table of your own, for routes.Route and routes.Flood.
-        Moving through a chunk costs 1 + its total times more. Nothing fades, change it or empty it as you see fit.
-        Your own, so one body's lessons never reroute another, the terminator's pathAreasAdditionalCost.
-    @param costs table, [chunkKey] = extra, every extra 0 or more, a route's estimate needs it
+    routes.ChunkBuiltAt
+    @desc When the body's chunk was last built, nil once it's gone. A route through it from before then is out of date.
     @param name string, the body's, see Register
-    @param pos Vector
-    @param amount number, 0 or more
+    @param key number, a route's keys are these, see routes.ChunkKeyAt
+    @return number or nil, CurTime
 ---]]
-function routes.AddCost( costs, name, pos, amount )
-    local key = routes.ChunkKeyAt( name, pos )
-    costs[key] = ( costs[key] or 0 ) + math.max( amount, 0 )
+function routes.ChunkBuiltAt( name, key )
+    local chunk = bodyNamed( name ).chunks[key]
+    return chunk and chunk.builtAt
+
+end
+
+--[[---
+    routes.ChunkBounds
+    @desc The corners of the body's chunk, built or not.
+    @param name string, the body's, see Register
+    @param key number, a route's keys are these, see routes.ChunkKeyAt
+    @return Vector, Vector, mins and maxs
+---]]
+function routes.ChunkBounds( name, key )
+    local size = bodyNamed( name ).chunkSize
+    local cx, cy, cz = chunkCoords( key )
+    local mins = Vector( cx * size, cy * size, cz * size )
+    return mins, mins + Vector( size, size, size )
+
+end
+
+--[[---
+    routes.MoveOk
+    @desc Whether the body can get straight from a to b, its own moveOk, or its hull traced both ways.
+    @param name string, the body's, see Register
+    @param a Vector
+    @param b Vector
+    @return bool
+---]]
+function routes.MoveOk( name, a, b )
+    return bodyNamed( name ).moveOk( a, b ) == true
 
 end
 

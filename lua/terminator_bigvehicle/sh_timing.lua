@@ -5,6 +5,7 @@ terminator_Extras = terminator_Extras or {}
 -- the client's own, what it draws and poses, terminator_bigvehicle_debug_timing_cl, per frame, to your console
 -- names nest, a body's Think holds everything it calls, so don't add rows up
 -- every call over spikeSeconds is listed under the table, in the order they happened, so a spike reads top to bottom, outermost last
+-- each with what its timed children spent in that one call, so a slow call with no slow child shows what piled up
 -- the collector finishing a cycle is listed among them, a spike landing on one is likely the collector, not the row it's in
 --
 -- findFoothold = timing.Wrap( "findFoothold", findFoothold ) -- right under it, every caller below gets the timed one
@@ -23,15 +24,22 @@ local unitCount = SERVER and engine.TickCount or FrameNumber
 
 -- [name] = { calls, seconds, worst, work, spikes }
 timing.Samples = timing.Samples or {}
--- { name, at, seconds, what } each, the calls over spikeSeconds
+-- { name, at, seconds, what, children } each, the calls over spikeSeconds
 timing.Spikes = timing.Spikes or {}
 -- [label] = function, how many are out, see CountOut, kept through autorefresh, the bodies registered them as they loaded
 timing.Counts = timing.Counts or {}
 -- { at, kb } each, when the collector finished a cycle, and the realm's Lua memory after it
 timing.Cycles = timing.Cycles or {}
 timing.On = false
+-- when this run started, on the table, a wrapper made by an older load of this file still reads the run's clock
+timing.StartedAt = timing.StartedAt or SysTime()
+timing.StartedTick = timing.StartedTick or unitCount()
 
-local startedAt, startedTick
+-- the timed calls open now, [depth] = { [child name] = seconds it spent in this call }, innermost deepest
+-- each depth's table is reused, a fresh one a call was garbage charged to the code being timed
+-- an error inside a timed call leaves it open, turning timing on again closes them all
+local childrenAt = {}
+local depth = 0
 
 -- "2 striders out, 1 gunships out"
 local function countsLine()
@@ -47,20 +55,21 @@ local function countsLine()
 end
 
 local function report()
-    local elapsed = SysTime() - startedAt
-    local ticks = math.max( unitCount() - startedTick, 1 )
+    local elapsed = SysTime() - timing.StartedAt
+    local ticks = math.max( unitCount() - timing.StartedTick, 1 )
     print( string.format( "bigvehicle timing, %s, %d %ss over %.1fs, map %s, %s, jit %s",
         SERVER and "server" or "client", ticks, unit, elapsed, game.GetMap(), countsLine(), jit.status() and "on" or "off" ) )
-    print( string.format( "%-16s %8s %10s %10s %9s %9s %7s %10s %9s", "name", "calls", "total ms", "ms/" .. unit, "avg us", "worst ms", "spikes", "work", "us/work" ) )
+    print( string.format( "%-16s %8s %10s %10s %9s %9s %7s %10s %9s %9s %9s", "name", "calls", "total ms", "ms/" .. unit, "avg us", "worst ms", "spikes", "work", "us/work", "alloc mb", "b/call" ) )
 
     local names = table.GetKeys( timing.Samples )
     table.sort( names, function( a, b ) return timing.Samples[a].seconds > timing.Samples[b].seconds end )
     for _, name in ipairs( names ) do
         local s = timing.Samples[name]
-        print( string.format( "%-16s %8d %10.2f %10.3f %9.1f %9.2f %7d %10s %9s",
+        print( string.format( "%-16s %8d %10.2f %10.3f %9.1f %9.2f %7d %10s %9s %9.1f %9.0f",
             name, s.calls, s.seconds * 1000, s.seconds * 1000 / ticks, s.seconds * 1e6 / math.max( s.calls, 1 ), s.worst * 1000, s.spikes,
             s.work > 0 and tostring( s.work ) or "-",
-            s.work > 0 and string.format( "%.2f", s.seconds * 1e6 / s.work ) or "-" ) )
+            s.work > 0 and string.format( "%.2f", s.seconds * 1e6 / s.work ) or "-",
+            s.alloc / 1024, s.alloc * 1024 / math.max( s.allocCalls, 1 ) ) )
 
     end
 
@@ -76,7 +85,7 @@ local function report()
     end
     for _, spike in ipairs( timing.Spikes ) do
         cyclesUpTo( spike.at + spike.seconds )
-        print( string.format( "  %7.2fs %-16s %7.2fms %s", spike.at, spike.name, spike.seconds * 1000, spike.what or "" ) )
+        print( string.format( "  %7.2fs %-16s %7.2fms %s%s", spike.at, spike.name, spike.seconds * 1000, spike.what or "", spike.children or "" ) )
 
     end
     cyclesUpTo( math.huge )
@@ -85,7 +94,7 @@ end
 local function sampleOf( name )
     local s = timing.Samples[name]
     if not s then
-        s = { calls = 0, seconds = 0, worst = 0, work = 0, spikes = 0 }
+        s = { calls = 0, seconds = 0, worst = 0, work = 0, spikes = 0, alloc = 0, allocCalls = 0 }
         timing.Samples[name] = s
 
     end
@@ -103,7 +112,8 @@ local function toggled( on )
         timing.Samples = {}
         timing.Spikes = {}
         timing.Cycles = {}
-        startedAt, startedTick = SysTime(), unitCount()
+        timing.StartedAt, timing.StartedTick = SysTime(), unitCount()
+        depth = 0
 
     else
         report()
@@ -119,16 +129,52 @@ cvars.AddChangeCallback( convarName, function( _, _, new )
 end, "terminator_bigvehicle_timing" )
 toggled( timing.Debugging:GetBool() )
 
-local function finish( name, started, what, ... )
+-- " in it, pickNextNode 5.12, body.Turn 0.41", the children that spent most, only for a spike, it builds strings
+local mostChildrenListed = 6
+local function childrenLine( children )
+    local names = table.GetKeys( children )
+    if #names == 0 then return nil end
+    table.sort( names, function( a, b ) return children[a] > children[b] end )
+    local parts = {}
+    for i = 1, math.min( #names, mostChildrenListed ) do
+        parts[i] = string.format( "%s %.2f", names[i], children[names[i]] * 1000 )
+
+    end
+    return " in it, " .. table.concat( parts, ", " )
+
+end
+
+local function finish( name, started, kbBefore, what, ... )
     local seconds = SysTime() - started
+    local grown = collectgarbage( "count" ) - kbBefore
+    local children = childrenAt[depth]
+    depth = math.max( depth - 1, 0 )
+    local parent = childrenAt[depth]
+    if depth > 0 and parent then parent[name] = ( parent[name] or 0 ) + seconds end
+
     local s = sampleOf( name )
     s.calls = s.calls + 1
     s.seconds = s.seconds + seconds
+    -- what it allocated, the memory it grew by, a call the collector freed memory during reads short or below zero
+    -- below zero's left out, alloc mb is a little low, b/call is over the calls that weren't
+    if grown >= 0 then
+        s.alloc = s.alloc + grown
+        s.allocCalls = s.allocCalls + 1
+
+    end
     if seconds > s.worst then s.worst = seconds end
     if seconds > spikeSeconds then
         s.spikes = s.spikes + 1
         local spikes = timing.Spikes
-        if #spikes < mostSpikes then spikes[#spikes + 1] = { name = name, at = started - startedAt, seconds = seconds, what = what } end
+        if #spikes < mostSpikes then
+            spikes[#spikes + 1] = {
+                name = name,
+                at = started - timing.StartedAt,
+                seconds = seconds,
+                what = what,
+                children = children and childrenLine( children ),
+            }
+        end
 
     end
     return ...
@@ -147,8 +193,18 @@ function timing.Wrap( name, fn, describe )
     return function( ... )
         if not timing.On then return fn( ... ) end
         local what = describe and describe( ... )
+        depth = depth + 1
+        local children = childrenAt[depth]
+        if children then
+            for child in pairs( children ) do children[child] = nil end
+
+        else
+            childrenAt[depth] = {}
+
+        end
+        local kb = collectgarbage( "count" )
         local started = SysTime()
-        return finish( name, started, what, fn( ... ) )
+        return finish( name, started, kb, what, fn( ... ) )
 
     end
 end
@@ -193,7 +249,7 @@ end
 function timing.CycleEnded()
     if timing.On then
         local cycles = timing.Cycles
-        cycles[#cycles + 1] = { at = SysTime() - startedAt, kb = collectgarbage( "count" ) }
+        cycles[#cycles + 1] = { at = SysTime() - timing.StartedAt, kb = collectgarbage( "count" ) }
 
     end
     markNextCycle()
@@ -204,4 +260,34 @@ if newproxy and not timing.CyclesMarked then
     timing.CyclesMarked = true
     markNextCycle()
 
+end
+
+--[[------------------------------------
+    The collector's longest step
+    the collector works a little at a time, but one step of each cycle can't be split, and its length grows with what's alive
+    this runs one whole cycle in its smallest steps, the worst of them is the stall that cycle puts on whatever's running
+    run it, forget a cache, run it again, the difference is that cache's share of the stall
+--------------------------------------]]
+
+if SERVER then
+    concommand.Add( "terminator_bigvehicle_debug_gc", function( ply )
+        if IsValid( ply ) and not ply:IsAdmin() then return end
+        collectgarbage( "collect" ) -- from a finished cycle, so the steps below are exactly one
+        local kb = collectgarbage( "count" )
+
+        local steps, worst, total = 0, 0, 0
+        local finished = false
+        while not finished and steps < 1000000 do
+            local started = SysTime()
+            finished = collectgarbage( "step", 0 )
+            local seconds = SysTime() - started
+            steps = steps + 1
+            total = total + seconds
+            if seconds > worst then worst = seconds end
+
+        end
+        print( string.format( "bigvehicle gc, one cycle in %d steps, worst step %.2fms, all %.2fms, %d kb alive, %s",
+            steps, worst * 1000, total * 1000, kb, countsLine() ) )
+
+    end )
 end

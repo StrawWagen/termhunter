@@ -1,15 +1,12 @@
 -- the base for big vehicles, striders, gunships, helis, whatever drives
 -- footholds, where a body could stand or hold on, start at terminator_bigvehicle/sv_footholds.lua
 -- routes over them, each body its own, start at terminator_Extras.bigVehicleRoutes.Register, in terminator_bigvehicle/sv_routes.lua
+-- walking one, the routes as a graph for the path follower, start at terminator_Extras.bigVehicleRouteGraph.New, in terminator_bigvehicle/sv_routegraph.lua
 -- how one's hurt, a cap, a cooldown and a health floor, start at terminator_Extras.bigVehicleWounds.DamageToTake, in terminator_bigvehicle/sv_wounds.lua
 -- terminator_bigvehicle_debug_timing for where a body's server time goes, _cl for the client's, see terminator_bigvehicle/sh_timing.lua
 --
 -- the ! sorts it before every other addon's autorun/, the bodies built on it take locals to these as they load
 terminator_Extras = terminator_Extras or {}
-
--- every body's tuning tables are made with it, see terminator_Extras.TuningTable
-AddCSLuaFile( "terminator_bigvehicle/sh_tuningtable.lua" )
-include( "terminator_bigvehicle/sh_tuningtable.lua" )
 
 -- the timing's both sides', the client times what it draws and poses, everything else here is the server's
 AddCSLuaFile( "terminator_bigvehicle/sh_timing.lua" )
@@ -20,6 +17,7 @@ include( "terminator_bigvehicle/sv_thinking.lua" )
 include( "terminator_bigvehicle/sv_bigvehiclecfg.lua" )
 include( "terminator_bigvehicle/sv_footholds.lua" ) -- needs its cfg
 include( "terminator_bigvehicle/sv_routes.lua" ) -- needs the footholds and its cfg
+include( "terminator_bigvehicle/sv_routegraph.lua" ) -- needs the routes
 -- how it fights, who it saw last, how it's hurt, who it holds a grudge against, and how it circles them
 include( "terminator_bigvehicle/sv_sightings.lua" )
 include( "terminator_bigvehicle/sv_wounds.lua" )

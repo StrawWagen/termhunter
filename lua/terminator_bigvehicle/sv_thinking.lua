@@ -30,6 +30,27 @@ end
 
 local vecZero = Vector( 0, 0, 0 )
 
+local function timerName( ent )
+    return "terminator_bigvehiclethink_" .. ent:GetCreationID()
+
+end
+
+-- the tick each brain last thought on, a Tick hook can run before or after the timers, so both sides get checked
+local thoughtOnTick = setmetatable( {}, { __mode = "k" } )
+
+--[[---
+    thinking.ThinksThisTick
+    @desc Whether ent's think lands on this tick, already ran or about to, for work that shouldn't stack on top of it.
+    @param ent Entity
+    @return bool
+---]]
+function thinking.ThinksThisTick( ent )
+    if thoughtOnTick[ent] == engine.TickCount() then return true end
+    local left = timer.TimeLeft( timerName( ent ) )
+    return left ~= nil and left <= engine.TickInterval()
+
+end
+
 --[[---
     thinking.Start
     @desc A brain's think, every seconds, until ent's gone. Not while it's dead.
@@ -40,13 +61,14 @@ local vecZero = Vector( 0, 0, 0 )
     @param frozen function( ent ) or nil, instead, while ai_disabled holds it, eg the fliers keep measuring their speed
 ---]]
 function thinking.Start( ent, seconds, think, frozen )
-    local timerName = "terminator_bigvehiclethink_" .. ent:GetCreationID()
-    timer.Create( timerName, seconds, 0, function()
+    local name = timerName( ent )
+    timer.Create( name, seconds, 0, function()
         if not IsValid( ent ) then
-            timer.Remove( timerName )
+            timer.Remove( name )
             return
 
         end
+        thoughtOnTick[ent] = engine.TickCount()
         if ent:Health() <= 0 then return end
         if thinking.AiDisabled() then
             ent:SetLocalVelocity( vecZero )

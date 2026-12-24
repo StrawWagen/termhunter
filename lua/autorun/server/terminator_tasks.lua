@@ -318,6 +318,8 @@ local function endTask( self, task, endEvent, reason )
     self:RunCurrentTask( task, "OnEnd" )
 
     removeActiveTask( self, task )
+    -- the plan it asked for goes with it, see terminator_paths.lua
+    terminator_Extras.Paths.Release( self, task )
 
 end
 

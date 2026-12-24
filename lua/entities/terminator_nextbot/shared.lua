@@ -7286,7 +7286,7 @@ function ENT:DoDefaultTasks()
                     if nextGesture < CurTime() then
                         data.nextWalkingGestureCheck = CurTime() + math.Rand( 10, 20 )
                         local enemy = self:GetEnemy()
-                        if not self:IsReallyAngry() and enemy:GetEyeTrace().Entity == self then
+                        if not self:IsReallyAngry() and enemy.GetEyeTrace and enemy:GetEyeTrace().Entity == self then
                             local gestures = {
                                 ACT_GMOD_GESTURE_WAVE,
                                 ACT_GMOD_GESTURE_BECON,

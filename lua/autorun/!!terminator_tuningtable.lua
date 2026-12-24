@@ -1,3 +1,4 @@
+-- the !! sorts it before every other autorun, tuning tables are made with it as files load, the big vehicles' and the path follower's
 terminator_Extras = terminator_Extras or {}
 
 --[[------------------------------------
