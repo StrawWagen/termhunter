@@ -7,6 +7,10 @@
 -- the ! sorts it before every other addon's autorun/, the bodies built on it take locals to these as they load
 terminator_Extras = terminator_Extras or {}
 
+-- every body's tuning tables are made with it, see terminator_Extras.TuningTable
+AddCSLuaFile( "terminator_bigvehicle/sh_tuningtable.lua" )
+include( "terminator_bigvehicle/sh_tuningtable.lua" )
+
 -- the timing's both sides', the client times what it draws and poses, everything else here is the server's
 AddCSLuaFile( "terminator_bigvehicle/sh_timing.lua" )
 include( "terminator_bigvehicle/sh_timing.lua" ) -- before anything it times

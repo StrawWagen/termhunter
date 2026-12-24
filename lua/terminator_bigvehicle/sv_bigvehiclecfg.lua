@@ -6,12 +6,8 @@ terminator_Extras = terminator_Extras or {}
 local cfg = terminator_Extras.bigVehicleCfg or {}
 terminator_Extras.bigVehicleCfg = cfg
 
--- refills the table in place, so a file holding it sees the new numbers
 local function define( name, values )
-    local tbl = cfg[name] or {}
-    table.Empty( tbl )
-    for key, value in pairs( values ) do tbl[key] = value end
-    cfg[name] = tbl
+    return terminator_Extras.TuningTable( cfg, name, values )
 
 end
 

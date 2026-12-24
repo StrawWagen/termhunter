@@ -40,16 +40,17 @@ end, "TerminatorDebugTasks" )
     The runner
     every function here becomes a method of whatever Attach is handed, ENT.RunTask and so on
     they call each other through the entity, so a class that overrides one still gets its own
+    on an npc, two of them have to win over the engine's, see Npc bodies
 --------------------------------------]]
 
 local methods = {}
 
 --[[------------------------------------
-    Name: NEXTBOT:RunTask
+    Name: ENT:RunTask
     Desc: Runs active tasks callbacks with given event.
     Arg1: string | event | Event of hook.
     Arg*: vararg | Arguments to callback.
-        NOTE: In callback, first argument is always bot entity, second argument is always task data, passed arguments from NEXTBOT:RunTask starts at third argument.
+        NOTE: In callback, first argument is always the entity, second argument is always task data, passed arguments from ENT:RunTask starts at third argument.
     Ret*: vararg | Callback return.
 --]]------------------------------------
 function methods:RunTask( event, ... )
@@ -173,11 +174,11 @@ local function unpackTaskReturn( args )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:RunCurrentTask
+    Name: ENT:RunCurrentTask
     Desc: Runs one given task callback with given event.
     Arg1: any | task | Task name.
     Arg2: string | event | Event of hook.
-    Arg*: vararg | Arguments to callback. NOTE: In callback, first argument is always bot entity, second argument is always task data, passed arguments from NEXTBOT:RunTask starts at third argument.
+    Arg*: vararg | Arguments to callback. NOTE: In callback, first argument is always the entity, second argument is always task data, passed arguments from ENT:RunTask starts at third argument.
     Ret*: vararg | Callback return.
 --]]------------------------------------
 function methods:RunCurrentTask( task, event, ... )
@@ -193,7 +194,7 @@ function methods:RunCurrentTask( task, event, ... )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:IsTaskActive
+    Name: ENT:IsTaskActive
     Desc: Returns whenever given task exists or not.
     Arg1: any | task | Task name.
     Ret1: bool | Returns true if task exists, false otherwise.
@@ -204,7 +205,7 @@ function methods:IsTaskActive( task )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:HasTask
+    Name: ENT:HasTask
     Desc: Checks if a bot posesses a given task.
         For checking if a task is running use IsTaskActive.
     Arg1: string | taskName | Task name.
@@ -216,7 +217,7 @@ function methods:HasTask( taskName )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:StartTask
+    Name: ENT:StartTask
     Desc: Starts a task with given name and data.
     Arg1: string | task | Task name.
     Arg2: table | data | Task data. The task keeps this table while it runs, hand each start a fresh one.
@@ -253,16 +254,13 @@ function methods:StartTask( task, data, reason )
     end
 
     if not reason then -- This is an essential debugging tool, Use it. Errors, but still starts, a missing reason shouldn't break a bot
-        ErrorNoHaltWithStack( "NEXTBOT:StartTask with NO reason! " .. task )
+        ErrorNoHaltWithStack( "ENT:StartTask with NO reason! " .. task )
 
     end
 
     data = data or {}
     data.taskStartTime = CurTime()
     data.myTaskName = task
-
-    -- this might have been a mistake, really clutters the data table
-    -- data.myTbl = myTbl -- store myTbl in data, so we can access it in task callbacks
 
     myTbl.m_ActiveTasks[task] = data
 
@@ -324,7 +322,7 @@ local function endTask( self, task, endEvent, reason )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:TaskComplete
+    Name: ENT:TaskComplete
     Desc: Calls 'OnComplete' and 'OnEnd' task callbacks and deletes task. Does nothing if given task not started.
     Arg1: any | task | Task name.
     Arg2: string | reason | Optional, why it's ending, term_debugtasks prints it.
@@ -336,7 +334,7 @@ function methods:TaskComplete( task, reason )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:TaskFail
+    Name: ENT:TaskFail
     Desc: Calls 'OnFail' and 'OnEnd' task callbacks and deletes task. Does nothing if given task is not started.
     Arg1: any | task | Task name.
     Arg2: string | reason | Optional, why it's ending, term_debugtasks prints it.
@@ -351,17 +349,27 @@ end
 local function endInto( self, endFn, data, task, newData, reason )
     local from = data and data.myTaskName
     if not from then
-        ErrorNoHaltWithStack( "NEXTBOT:TaskCompleteInto and TaskFailInto need the running task's own data, it reads the task's name from it. Starting " .. tostring( task ) )
+        ErrorNoHaltWithStack( "ENT:TaskCompleteInto and TaskFailInto need the running task's own data, it reads the task's name from it. Starting " .. tostring( task ) )
         return
 
     end
     endFn( self, from, reason )
+    -- the task it ended is still running, the same one, not restarted by its own OnEnd, endFn wasn't the runner's, see Npc bodies
+    if entMeta.GetTable( self ).m_ActiveTasks[from] == data then
+        local src = debug.getinfo( endFn, "S" )
+        local npcMeta = FindMetaTable( "NPC" )
+        ErrorNoHaltWithStack( string.format( "terminator_tasks: %s didn't end %s, starting %s. Ran %s:%s, the runner's %s, npc body %s, NPC meta's wrapped %s\n",
+            tostring( self ), from, tostring( task ), src.short_src, src.linedefined,
+            tostring( endFn == methods.TaskComplete or endFn == methods.TaskFail ), tostring( Tasks.npcBodies[self] ),
+            tostring( npcMeta.TaskComplete ~= npcMeta.term_Old_TaskComplete ) ) )
+
+    end
     self:StartTask( task, newData, reason )
 
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:TaskCompleteInto
+    Name: ENT:TaskCompleteInto
     Desc: Completes the running task, and starts another in its place. The one call to switch tasks with.
         The task ended is the one data belongs to, so it can never be the wrong one.
         self:TaskCompleteInto( data, "movement_search", { searchWant = 60 }, "i got there but nobody's here" )
@@ -376,7 +384,7 @@ function methods:TaskCompleteInto( data, task, newData, reason )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:TaskFailInto
+    Name: ENT:TaskFailInto
     Desc: TaskCompleteInto, but the running task fails, its OnFail runs instead of its OnComplete.
     Arg1: table | data | The running task's own data, the second argument of its callbacks.
     Arg2: string | task | Task to start.
@@ -389,7 +397,7 @@ function methods:TaskFailInto( data, task, newData, reason )
 end
 
 --[[------------------------------------
-    Name: NEXTBOT:KillAllTasksWith
+    Name: ENT:KillAllTasksWith
     Desc: Kills all tasks with given string in their name.
     Arg1: string | withStr | String to search in task names.
     Ret1:
@@ -430,14 +438,14 @@ Tasks.attached = Tasks.attached or setmetatable( {}, { __mode = "k" } )
 Tasks.ours = Tasks.ours or setmetatable( {}, { __mode = "k" } )
 for _, fn in pairs( methods ) do Tasks.ours[fn] = true end
 
---[[---
-    Tasks.Attach
-    @desc Makes the runner a table's methods, StartTask, RunTask, TaskComplete and the rest.
+--[[------------------------------------
+    Name: Tasks.Attach
+    Desc: Makes the runner a table's methods, StartTask, RunTask, TaskComplete and the rest.
         Hand it a class's ENT as its file loads, every one of that class gets them.
         Or one entity's GetTable(), for an engine npc with no class, Init does this for you.
         Copied, not wrapped, they cost what they always have. A method the table defines itself is left alone.
-    @param tbl table, a class's ENT, or an entity's GetTable()
----]]
+    Arg1: table | tbl | A class's ENT, or an entity's GetTable().
+--]]------------------------------------
 function Tasks.Attach( tbl )
     Tasks.attached[tbl] = true
     for name, fn in pairs( methods ) do
@@ -450,35 +458,112 @@ end
 for tbl in pairs( Tasks.attached ) do Tasks.Attach( tbl ) end
 
 --[[------------------------------------
+    Npc bodies
+    the NPC metatable has TaskComplete and TaskFail, the engine's, for Lua schedules, and Entity's __index looks in it before the entity's table
+    so on an npc running tasks, the strider, the gunship, self:TaskComplete was the engine's, it did nothing, and a task switched from never ended
+    while any npc runs tasks, those two are wrapped, an npc running tasks gets the runner's, every other npc the engine's
+    the terminators' IsNPC hack's way, see terminator_nextbot_base/init.lua, the originals kept once, a set lookup, only while one's out
+--------------------------------------]]
+
+local npcMeta = FindMetaTable( "NPC" )
+npcMeta.term_Old_TaskComplete = npcMeta.term_Old_TaskComplete or npcMeta.TaskComplete
+npcMeta.term_Old_TaskFail = npcMeta.term_Old_TaskFail or npcMeta.TaskFail
+
+-- [npc] = true, every npc running tasks
+Tasks.npcBodies = Tasks.npcBodies or {}
+local npcBodies = Tasks.npcBodies
+
+local function npcTaskComplete( npc, ... )
+    if npcBodies[npc] then return entMeta.GetTable( npc ).TaskComplete( npc, ... ) end
+    return npcMeta.term_Old_TaskComplete( npc, ... )
+
+end
+
+local function npcTaskFail( npc, ... )
+    if npcBodies[npc] then return entMeta.GetTable( npc ).TaskFail( npc, ... ) end
+    return npcMeta.term_Old_TaskFail( npc, ... )
+
+end
+
+local wrapping
+
+local function onNpcBodiesUpdate()
+    local any = next( npcBodies ) ~= nil
+    if any == ( wrapping or false ) then return end
+    wrapping = any
+    npcMeta.TaskComplete = any and npcTaskComplete or npcMeta.term_Old_TaskComplete
+    npcMeta.TaskFail = any and npcTaskFail or npcMeta.term_Old_TaskFail
+
+end
+
+-- its methods come from the NPC metatable, what shadows the runner's, a nextbot's don't
+-- not IsNPC, the engine's said false for the strider while it ran Initialize, and it never registered
+local function hasNpcMeta( ent )
+    return getmetatable( ent ) == npcMeta
+
+end
+
+local function registerNpcBody( ent )
+    if npcBodies[ent] or not hasNpcMeta( ent ) then return end
+    npcBodies[ent] = true
+    onNpcBodiesUpdate()
+
+    ent:CallOnRemove( "term_tasks_npcbody", function( removed )
+        npcBodies[removed] = nil
+        -- it's still valid this tick
+        timer.Simple( 0, onNpcBodiesUpdate )
+
+    end )
+end
+
+-- saving this file, the npcs already running tasks keep theirs
+for ent in pairs( npcBodies ) do
+    if not IsValid( ent ) then npcBodies[ent] = nil end
+
+end
+onNpcBodiesUpdate()
+
+-- any other name the runner shares with the engine's metatables would lose to it the same way, unwrapped
+local wrapped = { TaskComplete = true, TaskFail = true }
+for name in pairs( methods ) do
+    if wrapped[name] then continue end
+    if npcMeta[name] ~= nil or entMeta[name] ~= nil then
+        ErrorNoHalt( "terminator_tasks: the runner's " .. name .. " shares its name with an engine metatable function, on an npc the engine's wins, see Npc bodies\n" )
+
+    end
+end
+
+--[[------------------------------------
     Bodies
     how anything runs its tasks, Init when it spawns, Startup once it's ready, Behave every think if it isn't a nextbot
 --------------------------------------]]
 
---[[---
-    Tasks.Init
-    @desc Readies ent's runner, the only place its tables are made. No callbacks run, Startup starts its tasks.
+--[[------------------------------------
+    Name: Tasks.Init
+    Desc: Readies ent's runner, the only place its tables are made. No callbacks run, Startup starts its tasks.
         First thing when it spawns, so anything running or adding its tasks early finds them empty, not missing.
         Its class didn't Attach, it gets its own copy of the runner's methods, how an engine npc gets them.
-    @param ent Entity
-    @param taskList table, optional, [name] = task. Kept, not copied, it's read by name every call, so refilling it in place reaches tasks already running.
+    Arg1: Entity | ent |
+    Arg2: table | taskList | Optional, [name] = task. Kept, not copied, it's read by name every call, so refilling it in place reaches tasks already running.
         Without one it starts empty, to fill before Startup, the terminator copies its TaskList in.
----]]
+--]]------------------------------------
 function Tasks.Init( ent, taskList )
     local myTbl = entMeta.GetTable( ent )
     if not ent.StartTask then Tasks.Attach( myTbl ) end
+    registerNpcBody( ent )
     myTbl.m_TaskList = taskList or {}
     myTbl.m_ActiveTasks = {} -- [name] = data
     myTbl.m_ActiveTasksNum = {} -- the same data tables, in the order they started, the order RunTask runs them in
 
 end
 
---[[---
-    Tasks.AddClassTasks
-    @desc Every class's MyClassTask, into taskList as <class>_handler, they start with the rest. Then MyBlockedClassTasks takes out what's blocked.
+--[[------------------------------------
+    Name: Tasks.AddClassTasks
+    Desc: Every class's MyClassTask, into taskList as <class>_handler, they start with the rest. Then MyBlockedClassTasks takes out what's blocked.
         Before Init, or before Startup if Init was handed taskList. The terminator's ENT:DoClassTasks, the big vehicle base's too.
-    @param taskList table, [name] = task
-    @param sentsToDo table, the class tree's stored tables, most derived first, see the terminator's ENT:GetAllBaseClasses
----]]
+    Arg1: table | taskList | [name] = task.
+    Arg2: table | sentsToDo | The class tree's stored tables, most derived first, see terminator_Extras.GetAllBaseClasses.
+--]]------------------------------------
 function Tasks.AddClassTasks( taskList, sentsToDo )
     local allBlocked = {}
 
@@ -535,11 +620,11 @@ function Tasks.AddClassTasks( taskList, sentsToDo )
     end
 end
 
---[[---
-    Tasks.Startup
-    @desc Starts every task marked StartsOnInitialize, their OnStarts run here. Once, after Init, when ent's ready for them.
-    @param ent Entity
----]]
+--[[------------------------------------
+    Name: Tasks.Startup
+    Desc: Starts every task marked StartsOnInitialize, their OnStarts run here. Once, after Init, when ent's ready for them.
+    Arg1: Entity | ent |
+--]]------------------------------------
 function Tasks.Startup( ent )
     local myTbl = entMeta.GetTable( ent )
     -- in no particular order, no task relies on starting before another
@@ -549,13 +634,13 @@ function Tasks.Startup( ent )
     end
 end
 
---[[---
-    Tasks.Behave
-    @desc One think of ent's tasks, BehaveUpdatePriority, Think, then BehaveUpdateMotion, the events the terminator's coroutines run.
+--[[------------------------------------
+    Name: Tasks.Behave
+    Desc: One think of ent's tasks, BehaveUpdatePriority, Think, then BehaveUpdateMotion, the events the terminator's coroutines run.
         Straight through, nothing here yields, a task that wants to has to wait.
         The terminator's coroutine driver is meant to move in here, a body calling this won't have to change.
-    @param ent Entity
----]]
+    Arg1: Entity | ent |
+--]]------------------------------------
 function Tasks.Behave( ent )
     local myTbl = entMeta.GetTable( ent )
     myTbl.RunTask( ent, "BehaveUpdatePriority" )
@@ -569,11 +654,11 @@ end
     term_debugtasks, and the +use dump
 --------------------------------------]]
 
---[[---
-    Tasks.PrintHistory
-    @desc Prints ent's movement task history and the tasks it's running, for a +use dump. Only kept while term_debugtasks is on.
-    @param ent Entity
----]]
+--[[------------------------------------
+    Name: Tasks.PrintHistory
+    Desc: Prints ent's movement task history and the tasks it's running, for a +use dump. Only kept while term_debugtasks is on.
+    Arg1: Entity | ent |
+--]]------------------------------------
 function Tasks.PrintHistory( ent )
     permaPrint( "taskhistory" )
     for _, record in ipairs( ent.taskHistory or {} ) do
@@ -587,11 +672,11 @@ function Tasks.PrintHistory( ent )
     end
 end
 
---[[---
-    Tasks.Debugging
-    @desc Whether term_debugtasks is on.
-    @return bool
----]]
+--[[------------------------------------
+    Name: Tasks.Debugging
+    Desc: Whether term_debugtasks is on.
+    Ret1: bool |
+--]]------------------------------------
 function Tasks.Debugging()
     return printTasks
 

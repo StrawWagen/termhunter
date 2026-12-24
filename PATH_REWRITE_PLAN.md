@@ -48,13 +48,13 @@ Each piece was the right call with what the engine gave us.
 | Flanking and hazards through fields on self | `SetupPathShell( pos )` is fixed. The cost generator reads `locoData`, built from fields. Fields set around the call were the only way in. | Fields set before a yield and cleared after it. Anything that drops the motion coroutine mid search left them set. `clearSearchState` in `aicore.lua` now catches every drop, but it's a list someone has to keep up. |
 | Old path killed before the search | So a half built path never gets followed. | The bot stands still while thinking, `IsBusyBuildingPath` and the "overthinking" hack cope with it. Allies see no path for the whole search. |
 | Tasks own repathing | Picking a goal is expensive, and each task's "worth a new path" is its own. Intercept only repaths if the new spot is further from the enemy. | The setup dance, in 35 `SetupPathShell` and 16 `SetupFlankingPath` calls across our bots, drifting. |
-| Failure side effects | Failed paths on maps with tens of thousands of areas were lag spikes, over and over. So failures flood unreachable areas, share them between fodder, and count toward `overrideVeryStuck`. A blocked area found on the way sets `encounteredABlockedAreaWhenPathing`, which is how bots find locked doors to bash. | Effects tasks never see, but rely on. |
+| Failure side effects | Failed paths on maps with tens of thousands of areas were lag spikes, over and over. So failures flood unreachable areas, share them between fodder, and count toward `overrideVeryStuck`. When a path fails and the orphan check met a blocked area, that sets `encounteredABlockedAreaWhenPathing`, which is how bots find locked doors to bash. | Effects tasks never see, but rely on. |
 
 ### Following a path
 
 | Piece | Why it exists | What it costs us |
 |---|---|---|
-| `pathMeta.Update` in `whenBusy` | The motion coroutine runs out of budget mid loop. `loco:Approach` has to be called every tick or the bot slows, `Update` keeps calling it until the loop comes back round. | Steering we don't own. It turns us, jumps gaps with a weak hop, moves the goal on through navmesh holes. |
+| `pathMeta.Update` in `whenBusy` | `loco:Approach` has to be called every tick or the bot slows. On a walk segment `MoveAlongPath` never approaches anything itself, `Update` does all of it: picks the goal, moves it on, steers round small things with the engine's own feelers. It runs at the end of every motion loop that asked for it, and on ticks the loop ran out of time. On a ladder segment `whenBusy` calls `TermHandleLadder` instead. | Steering we don't own, and it's all of the walking. It turns us, jumps gaps with a weak hop, moves the goal on through navmesh holes. It never runs when the last yield was A*'s, so nothing steers while we search. |
 | `DemandPathUpdates`, 2 at a time | `MoveAlongPath` vouches for `Update` for the next two finished loops. Stop vouching, during a gap say, and `Update` stops. | The only thing keeping stale steering from running on. A counter in `aicore.lua`, easy to miss. |
 | Yaw rate zeroed around `Update` | `Update` turns the bot to face the path, which breaks aiming while moving. | A hack in `aicore.lua`. |
 | `GetNextPathArea` | The engine's current goal can be the bottom or the top of a jump, it depends. This finds the next area by scanning every segment for the one we're in. | Called many times a tick, by `MoveAlongPath`, run and walk speed, crouching, aiming, blocker checks. Every call scans the whole path. |
@@ -65,9 +65,11 @@ Each piece was the right call with what the engine gave us.
 | `GetJumpBlockState`, `PosThatWillBringUsTowards` | The world isn't the navmesh. Props, doors, debris, krangled stairs. These look at what's really in front of us: clear, small enough to hop, or blocked so find a way round. `PosThatWillBringUsTowards` tries a prop's corners, a step aside, feelers and a jump over first, then falls back to random hull traces. | Called from both `MoveAlongPath` and `GotoPosSimple`, each deciding when its own way. |
 | Obstacle avoid, `m_PathObstacleAvoidPos` | A spot off the path to get round a blocker. Drop downs use it too, droptypes are over generated, so it finds a way down that isn't straight. | A branch that takes steering away, and often ends in a repath. |
 | `airCandidates`, `MoveOffGroundTowardsVisible` | Mid air, the path's next area flips as we fly over it. So we steer at the first of nine candidates we can see, each added for some jump shape. The setpos crouch jump gets bots into vents. | Guessing where we meant to land. |
-| Ladders driven by hand, gravity off | The engine marks ladder segments, nothing climbs them for us. So we snap on, turn gravity off, set velocity along it. | With gravity off, a bot whose coroutine is busy elsewhere hangs in the air, so `TermHandleLadder` is called from everywhere, `nextNewPathIsGood` and `CanDoNewPath` included. Every exit kills the path and repaths from scratch. |
-| Leaping, `TryLeapAlongPath` | `Term_Leaps` bots jump to a point further along the path. | Skips segments, the follower has to catch up on landing. |
-| Catch up and fell off checks | After a jump we can land past our goal, or below the path. | Two more invalidations. |
+| Ladders driven by hand, gravity off | The engine marks ladder segments, nothing climbs them for us. So we snap on, turn gravity off, set velocity along it. | With gravity off, a bot whose coroutine is busy elsewhere hangs in the air. So `TermHandleLadder` is called from `whenBusy`, `nextNewPathIsGood`, `CanDoNewPath` and `EnemyAcquired`, and `HandlePathRemovedWhileOnladder` runs every tick. Mid search the path is invalid, `TermHandleLadder` finds no segment and does nothing, and we get dropped. Every exit kills the path, gravity comes back on a `timer.Simple( 0 )`. |
+| Leaping, `TryLeapAlongPath`, `JumpToPos` | `Term_Leaps` bots jump to a point further along the path. | Skips segments, the follower has to catch up on landing. While `m_JumpingToPos` is set, `MoveAlongPath` and `GotoPosSimple` both do nothing. |
+| Catch up and fell off checks | After a jump we can land past our goal, or below the path. | Two more invalidations. Falling off also sets `terminator_FellOffPath`, which anger reads. |
+| Repathing by killing the path | The follower can't build a path, only a task can. So when it needs a new one it invalidates, and the task's next `primaryPathInvalidOrOutdated` builds one. `MoveAlongPath` does this in 9 places: navmesh changed, transient area, fake drop gap, caught up, fell off, three obstacle avoid outcomes, and the hole detour giving up. `ExitLadder` does it too, and sets `needsPathRecalculate` as a second way of asking. | The bot stands still for the search. A task can't tell "the follower wants a new path" from "the path failed". Some read a dead path as failure, like the "my path doesn't exist" check at [shared.lua:6549](lua/entities/terminator_nextbot/shared.lua#L6549). |
+| Two movers at once | Some things have to move the bot while a task is also following. | Each has its own lock. `beatUpEnt` steers with `GotoPosSimple` and sets `blockControlPath` for 0.15s so the task's `ControlPath2` doesn't fight it. `reallystuck_handler` walks from the priority coroutine and holds repaths off with `nextNewPath`. `StopMoving` and the zambie call use `RejectPathUpdates` to stop `Update`. |
 
 ### Getting unstuck
 
@@ -76,13 +78,42 @@ There are layers, and only one is about the path.
 | Layer | What it does | After |
 |---|---|---|
 | `StuckCheck`, `OnStuck` | Inside geometry, finds a clear spot nearby and teleports there. | Stays, it's not about the path. |
-| `HunterIsStuck` in `ControlPath2` | Not moving along the path. Flags the connection as bad, beats up blockers, walks an escape path, then repaths to where it was going. | Moves into the follower. |
+| `HunterIsStuck` and the backwards unstuck, in `ControlPath2` | See below. | Rewritten, see Stuck, flags and getting free. |
 | `reallystuck_handler` | Watches `overrideVeryStuck`. Walks to a freedom spot, then teleports or removes. | Stays, reads the follower's progress. |
 | `overrideMiniStuck` | Doors that hit us, stale doors, the fists. Forces `HunterIsStuck` to fire. | Stays, as "stuck now" on the follower. |
 | `terminatorStucker` | Beartraps. Stops following entirely. | Stays. |
 
-`primaryPathIsValid` says true while unstucking, so tasks don't fail and stomp the escape path.
-It's called 86 times across our bots. Tasks can't tell going from escaping.
+How `ControlPath2` gets us unstuck today:
+
+1. **Notice.** Five position samples, taken every 0.25 to 0.55s while there's a path. Stuck when the last few are within 20 units of each other, 2D, or 3D on a ladder, and we're away from the path's start and end. `overrideMiniStuck` and a beartrap skip straight to stuck.
+2. **Flag.** Every connection from our area on the side the path heads, plus the engine's current goal area to the next path area. Broad on purpose, the "current area" here is a guess.
+3. **Bash.** With fists, beat up whatever's blocking us first. Nothing follows the path while that runs.
+4. **Back up.** Flood 1000 units, score areas behind us, away from the path's end, highest. Then a full `SetupPathShell` to a random spot in the best one, up to 4 tries. Skipped after `OnHardBlocked`, that stuck only flags and bashes.
+5. **Escaped** at 200 units out in a new area, on arriving, or after 10s. Then a plain `SetupPathShell` to where we were going, no flank costs, default tolerance.
+
+Every unstuck also does `ReallyAnger( 10 )`.
+
+Why it backs up: a flag alone doesn't free a wedged bot.
+Repath from the same spot and the body still has to get round the same corner.
+Backing up gives it room, and a different start area.
+
+What makes it a hack:
+
+- The escape is a whole path, through the same pipe as a task's. It fires `OnFinishBuildingPath`, and `OnPathFail` if it fails, as if it were the task's own.
+- While escaping, every other `SetupPathShell` returns `false, "blocked3"`, and `primaryPathIsValid` lies true so tasks don't fail and stomp it. That's called 86 times across our bots.
+- Tasks read `isUnstucking` straight, about 25 times, across this addon, the zambies, the homeless and supercop.
+- The flagged pair is guessed, so good connections get flagged beside the bad one.
+- `OnHardBlocked` is `MoveAlongPath` knowing exactly which segment it can't cross. It only speeds up the stuck check, it doesn't flag that segment.
+- After escaping, the path back drops the task's flank costs and tolerance.
+
+### Flagged connections
+
+`flagConnectionAsShit( from, to )` is what makes bots learn a map.
+A connection, one way, flagged bad costs ×10 + 3000 for 120s.
+Flagged again while still bad, it's super bad, ×1000 + 20000000 for 520s.
+Every bot shares the flags, and the cost generator reads them for walks and ladders alike.
+It works amazingly, when it flags the right connection.
+Today the only thing that flags is step 2 above.
 
 ### Who reads a path
 
@@ -91,21 +122,22 @@ Not just the task that made it.
 - **Squadmates.** `GetOtherHuntersProbableEntrance` flanks around an ally's halfway point. Csoldiers follow the leader's end, and check killzones along every area of the path.
 - **Speed.** `canRunOnPath` and `shouldDoWalkOnPath` read segment curvature, and the next area's cliff and crouch flags.
 - **Crouching.** The next area's crouch flag, and `term_LastApproachPos`.
-- **Aiming.** `Term_LookAround` looks up to three segments ahead, the furthest one we can see. `ControlPath2`'s aim mode.
+- **Aiming.** `Term_LookAround` looks up to three segments ahead, the furthest one we can see. `ControlPath2`'s aim mode. Running bots look at `term_LastApproachPos`. On a walk that's the engine's current goal, not where `Update` is steering.
 - **Leaping.** `GetCursorPosition` and `GetPositionOnPath`.
-- **Anger.** A long path with no enemy makes a bot angrier.
-- **Glee.** `sv_wrongnavgroup.lua` keeps a hunter that's on the wrong nav group if it has a path over 500 long.
-- **Tasks.** 16 `GetPath():GetEnd()`, often without checking the path is valid first.
+- **Anger.** A path over 1000 long with no enemy, falling off the path, and `isUnstucking` all make a bot angrier.
+- **Glee.** `sv_wrongnavgroup.lua` keeps a hunter that's on the wrong nav group if it has a path over 500 long. Mid search the path is a fresh one, length 0, so a hunter that's thinking counts as not pathing.
+- **Tasks.** 16 `GetPath():GetEnd()`, often without checking the path is valid first. The homeless and supercop ask whether the end can see the enemy, a reader, not a partial check.
 
 ### What tasks already built for themselves
 
 - **Csoldiers' `walkTowards`.** Repath when stale, flank round an avoid spot, take a step along it, false when there's no way. It's the request API, written locally.
-- **Zambies, homeless, supercop.** `GetPath():GetEnd():Distance( goal ) > something` to tell a path that won't get there. That's `plan.status == "partial"`.
+- **Zambies.** `GetPath():GetEnd():Distance( toPos ) > DuelEnemyDist` to tell a path that won't get there. That's `plan.status == "partial"`.
+- **Supercop.** `GetEnd()` near the enemy to tell the path's still current. That's `WantsGoal`.
 - **Every flanking task.** Flank, then a plain `SetupPathShell` if that failed. That's `flankFallback`.
 
 ### Pathing without a path
 
-`GotoPosSimple` is called 30 times by tasks.
+`GotoPosSimple` is called 18 times by tasks.
 `SimplePathTo` is string pulled corners with a `GotoPosSimple` at each.
 Glee's big infernal skeleton chases with it, and it works.
 That's the local mover this plan builds on.
@@ -154,14 +186,28 @@ The cost generator doesn't change.
 
 `Follow` from anyone but the owner gets `"failed", "notMine"`.
 When the owning task ends, the task runner releases the plan.
+`endTask` in `terminator_nextbot_base/tasks.lua` is the one place every task end goes through, `TaskComplete` and `TaskFail` both.
 Released, it stops steering, but stays readable to allies until something replaces it.
+A task can end from the priority coroutine while the motion coroutine is mid search on its request. Releasing cancels that search.
+
+**One mover at a time.**
+Anything else that moves the body takes it from the plan, and gives it back.
+`beatUpEnt` closing in, `reallystuck_handler` walking to freedom, a leap, `StopMoving`.
+`myTbl.PathHold( self, myTbl, who, seconds )` pauses following, the plan keeps its place.
+That replaces `blockControlPath`, `nextNewPath` used as a lock, and `RejectPathUpdates`.
+
+**The follower never kills the plan to ask for a new one.**
+It runs the same request again, the task keeps getting `"moving"`.
+Every invalidation in "Repathing by killing the path" becomes that.
+Only the task, or `PathStop`, ends a plan.
 
 `WantsGoal` is today's `primaryPathInvalidOrOutdated`, distance bands and all.
 Intercept and the like check their own condition instead.
 
 Fail reasons:
 
-- `"unreachable"`, flooded and remembered, `OnPathFail` ran. `plan.blockedArea` says a blocked area was in the way, the locked door check reads that.
+- `"unreachable"`, flooded and remembered, `OnPathFail` ran. `plan.blockedArea` says the orphan check met a blocked area, the locked door check reads that.
+- `"known"`, already remembered as unreachable, didn't search. Today's `"blocked4"`, `OnPathFail` doesn't run.
 - `"offnav"`, we aren't on the navmesh, or the goal isn't
 - `"midair"`, didn't try, we're falling
 - `"cancelled"`, something else stopped the search, says nothing about the goal
@@ -170,8 +216,9 @@ Fail reasons:
 
 A plan that only got close says so, `plan.status` is `"found"` or `"partial"`.
 
-While unstucking, `Follow` says `"moving"`, and `plan.unstucking` is true.
-When the escape's done the same request goes again, costs and all.
+While getting free, `Follow` says `"moving"`, and `plan.recovering` is true.
+A `Go` from the owner then replaces the request we go back to, it doesn't search over the top.
+That's what `"blocked3"` was for.
 
 
 ### 2. The plan
@@ -218,7 +265,18 @@ The plan remembers when it was built. When `NavAreasChangedSince` says areas cha
 It already does what walking needs, on the ground and off it.
 Jumping up to a goal above, leaping, swimming, `GetJumpBlockState`, stepping aside, feeling around with `PosThatWillBringUsTowards`, steering mid air, looking at what's blocking us.
 `SimplePathTo` already proves corners plus `GotoPosSimple` works.
+`MoveAlongPath` already hands it the obstacle avoid and the hole detour.
 `MoveAlongPath`'s own copy of the jump and blocked handling goes. One copy, the one every pathless task uses too.
+
+It does things `MoveAlongPath` doesn't, that a path walk shouldn't get by accident:
+
+- moving slow, it turns to look at what's in front of it, and stops aiming at the enemy for a moment
+- it only jumps up to a goal above while angry
+- fodder only check `GetJumpBlockState` on a quarter of calls
+- `Term_Leaps` bots leap at the goal when they can't walk straight there
+
+The follower calls it with its own settings, a table, so each of those is a choice.
+`GotoPosSimple` already has 4 arguments, so this is where it moves to one table.
 
 **Think** runs in the motion coroutine.
 It runs the current segment's `how`, and a walk is just `GotoPosSimple` at the next corner.
@@ -226,8 +284,14 @@ It annotates segments as they come into range, and watches for stuck.
 
 **Steer** runs every tick in `whenBusy`'s slot, while Think's loop hasn't come back round.
 It calls `loco:Approach` at whatever Think last approached, and moves the index on. No traces.
-That's all `Update` was doing for us that we want.
 What Think last said lasts two finished loops, the same as the demand counter now.
+
+On walks `Update` is all the steering we have, so Steer and Think take on all of it.
+Picking the next corner and moving it on, Think's `pullString`.
+Getting round small things, `GotoPosSimple`'s `PosThatWillBringUsTowards`, in place of the engine's feelers.
+
+`whenBusy` skips any tick whose last yield was A*'s.
+Steer can't, the ladder climb and searching while moving both need it every tick.
 
 Each `how` beyond walking is a small state machine with named phases:
 
@@ -247,13 +311,55 @@ That's what `detourAroundHole` was fixing.
 After a leap, a ladder dismount, or a fall, the follower finds its place again.
 The furthest segment ahead whose area we're in, or "fell off", and the same request goes again.
 
-**Stuck** is "the index hasn't moved".
-We know exactly which portal we're failing, so `flagConnectionAsShit` gets the real pair.
-The escape goes in front of the plan.
-Beating up blockers, `OnHardBlocked` and `overrideMiniStuck` stay as they are.
+**Stuck**, see Stuck, flags and getting free.
 
 A blocker in the way is `GotoPosSimple`'s problem, every tick, same as now.
 One it can't get past makes a detour waypoint in front of the plan, with a timeout, instead of a branch that takes over.
+
+
+### Stuck, flags and getting free
+
+A full rewrite of the backwards unstuck.
+Getting free is a phase of the follower, not a second path.
+The task never sees it, it just keeps getting `"moving"`.
+
+**The flag goes on the segment we're failing.**
+The plan knows it, `segments[index]` into `segments[index + 1]`, ladder and all.
+So no guessing, and nothing beside it gets flagged.
+The flag store, its tiers, timeouts and sharing don't change. Only who calls it and with what.
+
+What flags, each the moment it knows:
+
+- **Hard blocked.** `GotoPosSimple` can't find a way past what's in front of us, `PosThatWillBringUsTowards` came back empty. Today that only speeds up the stuck check.
+- **A `how` phase failed.** A gap that landed short or below, a climb that didn't make it, a drop with no way down, a ladder we couldn't mount or get off.
+- **Stuck.** Distance left along the plan hasn't dropped for a while, how long scaled by the segment's length and its `how`.
+
+Two failures on the same connection make it super bad, same as now.
+
+The side-wide flagging stays only for when we can't place ourselves on the plan.
+That's the case it was built for.
+
+The plan knows the pair was a real edge, A* crossed it, so its flags skip the `IsConnected` check.
+
+Flags from one bot reach the others' costs straight away.
+Their plans don't notice until they get stuck there themselves.
+A plan could watch for a flag on a segment ahead and run the same request again, like it does for navmesh edits.
+That's a behaviour change, and a horde repathing at once is a lag spike, so it's an open question.
+
+**Getting free.** A small state machine on the plan, `plan.recovering`.
+
+1. **flag**, as above
+2. **bash**, if something bashable is in the way, `beatUpEnt` as now, for up to 3s. Fists only, like today.
+3. **back off**, walk back over the segments we just crossed. We know they're walkable, we just walked them. Only walks and steps, stop at the first drop, gap, ladder or climb, those only go one way. About 200 units, or into a different area, like today. With nothing to walk back over, a fresh plan or a teleport, flood for a spot behind us like today, and `SimplePathTo` it, not a full path.
+4. **search again**, the same request, costs, flank and tolerance included, from where we are now. The flags push it round.
+5. **give up**, the search fails, or we've had to get free too often too quickly. `Follow` says `"failed", "stuck"`, `overrideVeryStuck` is set, `reallystuck_handler` takes it from there.
+
+No `SetupPathShell` for the escape, so no `OnFinishBuildingPath` or `OnPathFail` for it, and nothing to block.
+`ReallyAnger( 10 )` stays, on starting to get free.
+`overrideMiniStuck` and `OnHardBlocked` go straight to flag. A beartrap pauses following, it isn't stuck.
+Allies can still read the plan while we're getting free, it's still where we're going.
+
+`isUnstucking` stays set while recovering, for other people's bots. Ours read `plan.recovering`.
 
 
 ### Ladders
@@ -268,9 +374,10 @@ A ladder's top can exit forward, behind, left or right. Never assume forward.
 - **dismount**, the clear spot trace `ExitLadder` does now, a push toward the exit area, gravity back on
 - **landed**, find our place, on to the next segment
 
-The climb is only a velocity, so Steer runs it every tick.
+The climb is only a velocity, so Steer runs it every tick, searching or not.
 That's what keeps a bot from hanging mid ladder while its coroutine is busy.
-Every call there today to keep the climb going goes, the ones in `nextNewPathIsGood` and `CanDoNewPath` too.
+Every call there today to keep the climb going goes: `whenBusy`'s, `nextNewPathIsGood`'s, `CanDoNewPath`'s, `EnemyAcquired`'s, and `HandlePathRemovedWhileOnladder`.
+Gravity comes back on dismount, not on a `timer.Simple( 0 )`.
 
 Dismounting doesn't repath, the plan knows what's next. `isHoppingOffLadder` goes.
 
@@ -299,6 +406,8 @@ Nothing we own calls it once step 6 is done.
   `GetEnd` on no plan still returns a Vector, callers don't check.
   `Invalidate` does everything `InvalidatePath` does, supercop calls it straight.
 - `OnPathFail` and `OnFinishBuildingPath` fire from the same places.
+- `RejectPathUpdates` and `blockControlPath` become a short `PathHold`.
+- `TermHandleLadder` called from outside does nothing, Steer has the climb.
 
 
 ## Getting there
@@ -312,9 +421,12 @@ Each step ships alone, and each can be turned back off.
    Building the plan should cost less than the `:Compute` it will replace.
 3. **Readers move to the plan.** Speed, crouching, aiming, leaping, squadmates, the segment cache.
    The engine still steers. No behaviour should change, and the per tick segment scans go.
+   `HunterIsStuck` flags the plan's pair, side-wide only when it can't place us. `OnHardBlocked` flags its segment.
+   Flagging the right edge is the one change here players will feel, check it with the debug drawing.
 4. **The follower, behind a convar.** `term_pathfollower 0/1`, flip it live, same map, same bots.
-   Think, Steer, `GotoPosSimple` underneath, the `how` phases, ladders. We stop calling `Update`, the yaw rate hack goes with it.
-5. **The request API.** Search state moves onto the request. Owners, and the task runner releasing plans.
+   Think, Steer, `GotoPosSimple` underneath, the `how` phases, ladders, getting free. We stop calling `Update`, the yaw rate hack goes with it.
+   The follower reruns the request instead of invalidating. Until step 5 that's the old `SetupPathShell` with the last destination, like the unstuck does today.
+5. **The request API.** Search state moves onto the request. Owners, the task runner releasing plans, `PathHold` for the other movers.
 6. **Every bot we own moves over.** This addon's tasks, the csoldiers, the zambies, the homeless, supercop, Glee.
    `movement_inertia` first, then a flanking one, then the squad tasks.
 7. **Drop `:Compute`. The old API goes into `deprecatedhelpers.lua`.**
@@ -333,11 +445,12 @@ So it's on the request, `whileSearching = "hold" | "keepOld"`, default `"hold"`.
 
 ## Risks
 
-- **What `Update` did that we never noticed.** Steps 1 and 4 are there to find out. Ledge climbing especially.
+- **What `Update` did that we never noticed.** Steps 1 and 4 are there to find out. Ledge climbing, and its feelers getting us round small props, especially.
 - **Lua steering per tick, per bot.** Step 2 measures it.
 - **The long tail.** Every check in `MoveAlongPath` was some map. Keep the debug drawing good, test on those maps.
 - **`GotoPosSimple` as the only mover.** It makes different jump calls than `MoveAlongPath` does today. The `how` phases cover the segments that need it, step 4's convar is where we find out.
 - **Helpers that path for whoever calls them.** `beatUpEnt` paths from inside other tasks. It takes its caller's owner.
+- **Backing off over our own segments.** A walk segment can still be one way, a ramp that's only steep going up, a door that closed behind us. Backing off has its own stuck check, and falls back to the flood.
 
 
 ## Open questions
@@ -345,6 +458,7 @@ So it's on the request, `whileSearching = "hold" | "keepOld"`, default `"hold"`.
 - Does anything rely on the engine's ledge climbing?
 - Should aiming move out of pathing entirely? `lookAlong` keeps it as it is for now.
 - Is `"hold"` right for every task while searching?
+- Should a plan search again when another bot flags a segment ahead of it? How do we keep a horde from all doing it at once?
 
 
 ## Found while planning
@@ -353,3 +467,6 @@ Raise, don't fix in the rewrite.
 
 - [motionoverrides.lua:1570](lua/entities/terminator_nextbot/motionoverrides.lua#L1570), `GetJumpBlockState`'s filter is `{ enemy, self }`. With no enemy that's `{ nil, self }`.
   Worth checking in game whether the trace still filters us out. If it reads the filter in order, it stops at the nil.
+- [pathoverrides.lua:1379-1399](lua/entities/terminator_nextbot/pathoverrides.lua#L1379-L1399), `buildAdjacentDatas`. When an area is both a plain neighbour and reachable by a ladder, the plain entry gets the ladder written onto it, then gets added to the list a second time.
+  So that step costs like a ladder, which skips heat, flank and drop costs, and A* sees it twice.
+  Step 1 records the ladder from these entries, so this has to be fixed first, or a walk gets `how = "ladder"`. Make a new entry for the ladder instead of changing the plain one.

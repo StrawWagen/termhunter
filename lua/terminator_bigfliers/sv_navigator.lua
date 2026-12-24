@@ -69,15 +69,20 @@ end
     the engine flies at a path_track, moving it is how it steers
 --------------------------------------]]
 
+-- each track gets its own name, SetTrack takes the first entity with it, FindEntityByName from the head of the list
+-- sharing one, that's the old track, still there till it's removed, the flier followed it and was left with nothing
 local function pointTrackAt( ent, navData, pos )
     SafeRemoveEntityDelayed( navData.track, 0.1 )
 
+    navData.trackCount = navData.trackCount + 1
+    local name = navData.trackPrefix .. navData.trackCount
     local newTrack = ents.Create( "path_track" )
     newTrack:SetPos( pos )
-    newTrack:SetKeyValue( "targetname", navData.trackName )
+    newTrack:SetKeyValue( "targetname", name )
     navData.track = newTrack
+    navData.trackName = name
 
-    ent:Fire( "SetTrack", navData.trackName )
+    ent:Fire( "SetTrack", name )
 
 end
 
@@ -187,8 +192,14 @@ end
 
 --[[------------------------------------
     Speed
-    fast where the way ahead is clear, slow near walls
+    fast where the way ahead is clear, slow near walls, slowing down well before the goal
 --------------------------------------]]
+
+-- top speed for how far it's got left, cfg.brakeRate a unit, so it brakes from speedLimit / brakeRate out
+local function brakedSpeed( cfg, dist, leastSpeed )
+    return math.Clamp( dist * cfg.brakeRate, leastSpeed, cfg.speedLimit )
+
+end
 
 local function manageSpeedLimit( ent, navData, idealMovePos, loveSkybox )
     local speedOverride = navData.speedOverride
@@ -204,7 +215,7 @@ local function manageSpeedLimit( ent, navData, idealMovePos, loveSkybox )
     local myPos = ent:GetPos()
     local distToGoal = myPos:Distance( idealMovePos )
 
-    local newSpeed = math.Clamp( distToGoal * 1.5, cfg.closeToObstacleSpeedLimit, cfg.speedLimit )
+    local newSpeed = brakedSpeed( cfg, distToGoal, cfg.closeToObstacleSpeedLimit )
     local engineVel = ent:GetVelocity()
     local moveDir = engineVel:GetNormalized()
     local curSpeed = engineVel:Length()
@@ -287,6 +298,7 @@ end
 
 -- cfg:
 --   speedLimit                 top speed, when the way ahead is clear
+--   brakeRate                  top speed per unit left to the goal, low brakes from further out, so it doesn't overshoot
 --   closeToObstacleSpeedLimit  speed near walls, also when the smaller slow hull kicks in
 --   tooFarFromGround           above this, steer back down
 --   tooCloseToGround           below this, steer back up
@@ -300,7 +312,8 @@ end
 function navigator.Attach( ent, cfg, firstGoalPos )
     local navData = {
         cfg = cfg,
-        trackName = "terminator_bigfliers_track_" .. ent:GetCreationID(),
+        trackPrefix = "terminator_bigfliers_track_" .. ent:GetCreationID() .. "_",
+        trackCount = 0,
         measuredVel = Vector( 0, 0, 0 ),
         unstuckDist = 0,
         awayFromIdealTime = 0,
@@ -332,6 +345,8 @@ function navigator.UpdateVelocity( ent )
     local now = CurTime()
 
     local sinceLastUpdate = math.max( now - ( navData.lastUpdate or now ), engine.TickInterval() )
+    -- the first measure has nothing to measure from, its 0 isn't standing still, see Steer's unstick
+    navData.velocityMeasured = navData.lastPos ~= nil
     local oldPos = navData.lastPos or myPos
 
     navData.measuredVel = ( myPos - oldPos ) / sinceLastUpdate
@@ -354,6 +369,22 @@ function navigator.PointTrackAt( ent, pos )
     local navData = ent.term_BigFliersNav
     pointTrackAt( ent, navData, pos )
     return navData.trackName
+
+end
+
+--[[---
+    navigator.FlyStraightAt
+    @desc Flies straight at pos, braking to arrive, for a way the flier's already checked is clear, eg the dropship's swoop.
+        No steering round anything, and the track's only moved when pos does.
+    @param ent Entity
+    @param pos Vector
+    @param leastSpeed number, it never brakes slower than this
+---]]
+function navigator.FlyStraightAt( ent, pos, leastSpeed )
+    local navData = ent.term_BigFliersNav
+    local track = navData.track
+    if not IsValid( track ) or track:GetPos() ~= pos then pointTrackAt( ent, navData, pos ) end
+    ent:SetSaveValue( "m_flPathMaxSpeed", brakedSpeed( navData.cfg, ent:GetPos():Distance( pos ), leastSpeed ) )
 
 end
 
@@ -699,7 +730,9 @@ function navigator.Steer( ent, idealMovePos, loveSkybox )
         navData.lastBestPenalty = nil
 
     -- cant find somewhere to goto or we are literally not moving
-    elseif not oneWasClear or curSpeed <= 1 then
+    -- not yet measured, it read as stuck the moment it spawned, and its first track went somewhere random, 400 from where it spawned
+    -- the engine took that up ~2 seconds later, and the flier turned round to fly back to it
+    elseif not oneWasClear or curSpeed <= 1 and navData.velocityMeasured then
         bestPos = unstick( ent, navData, loveSkybox )
 
     -- not stuck, find best result

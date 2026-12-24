@@ -2100,10 +2100,10 @@ end
 
 
 function ENT:ResetUnstuckInfo()
-    self.StuckPos5 = vec_zero
-    self.StuckPos4 = vec_zero
-    self.StuckPos3 = vec_zero
-    self.StuckPos2 = vec_zero
+    self.StuckPos5 = nil
+    self.StuckPos4 = nil
+    self.StuckPos3 = nil
+    self.StuckPos2 = nil
 
     self.StuckEnt3 = nil
     self.StuckEnt2 = nil
@@ -2278,7 +2278,11 @@ function ENT:ControlPath2( AimMode )
 
     if badPathAndStuck or posBasedStuck then -- new unstuck
         local myPos = self:GetPos()
-        myTbl.startUnstuckDestination = myTbl.m_PathPos -- save where we were going
+        -- save where we were going. mid escape, m_PathPos is the escape spot
+        if not myTbl.isUnstucking then
+            myTbl.startUnstuckDestination = myTbl.m_PathPos
+
+        end
         myTbl.startUnstuckPos = myPos
         myTbl.lastUnstuckStart = CurTime()
 
@@ -2353,12 +2357,8 @@ function ENT:ControlPath2( AimMode )
                         score = score * 15
                     elseif bearing < 135 then
                         score = score * 5
-                    elseif bearing > 135 then
-                        score = 0.1
                     else
-                        local dist = scoreData.bearingPos:Distance( area2:GetCenter() )
-                        local removed = dist * 0.01
-                        score = math.Clamp( 1 - removed, 0, 1 )
+                        score = 0.1
                     end
                     if not scoreData.canDoUnderWater and area2:IsUnderwater() then
                         score = score * 0.001

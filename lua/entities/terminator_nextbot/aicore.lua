@@ -10,6 +10,7 @@ local IsValid = IsValid
 local math = math
 local pairs = pairs
 local CurTime = CurTime
+local vecZero = Vector( 0, 0, 0 )
 
 hook.Add( "Terminator_CoroutineCounterStarted", "relocalize_resume", function()
     coroutine_resume = coroutine.resume
@@ -110,7 +111,7 @@ function ENT:BehaveUpdate( interval )
     myTbl.BehaveInterval = interval
 
     if myTbl.m_Physguned then
-        myTbl.loco:SetVelocity( vector_origin )
+        myTbl.loco:SetVelocity( vecZero )
 
     end
 

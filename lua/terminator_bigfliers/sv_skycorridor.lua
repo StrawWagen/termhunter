@@ -14,6 +14,10 @@ local maxDirMaxZ = 1
 -- if EVERY direction is trigger pushed, just go ahead and ignore them
 local triggerPushHitsBeforeIgnoring = 25
 
+-- searching toward a way, degrees either side of it, wider every attempt, till it searches all round
+local startingTowardSpread = 30
+local towardSpreadGrowth = 15
+
 -- cfg:
 --   corridorHull  half-width of the widest corridor we look for
 --   minHull       half-width of the narrowest, also the corridor's half-height
@@ -33,6 +37,7 @@ function SkyCorridorSearch:Reset()
     self.dirMaxZ = startingDirMaxZ
     self.startingOffset = 0 -- from fromPos to the start of the trace, in the trace's dir
     self.triggerPushHits = 0
+    self.towardSpread = startingTowardSpread
 
 end
 
@@ -44,7 +49,8 @@ end
 
 -- returns the spot to enter the map at, and the spot the corridor starts from, or nil if this attempt failed
 -- ignoreTooClose, take short corridors too, for when fromPos is known to be in a tight space
-function SkyCorridorSearch:Step( fromPos, ignoreTooClose )
+-- towardDir, optional, it searches that way first, wider each attempt, see startingTowardSpread
+function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
     local cfg = self.cfg
     local corridorHull = cfg.corridorHull
     local minHull = cfg.minHull
@@ -104,6 +110,12 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose )
         randDir = VectorRand()
         randDir.z = 0
         randDir:Normalize()
+
+    end
+    if towardDir then
+        local spread = self.towardSpread
+        self.towardSpread = math.min( spread + towardSpreadGrowth, 180 )
+        randDir = Angle( 0, towardDir:Angle().y + math.Rand( -spread, spread ), 0 ):Forward()
 
     end
     randDir.z = math.Rand( -0.05, self.dirMaxZ ) -- nearly level at first, looking further up each time it fails
@@ -296,15 +308,16 @@ end
     @param groundPos Vector
     @param cfg table, the sky corridor cfg, see navigator.NewSkyCorridorSearch and navigator.LiftedPos
         entryTries and entryJitter, optional
+    @param towardDir Vector or nil, the way from groundPos it'd rather enter from, it looks there first
     @return Vector, where it enters
     @return Vector or nil, where it heads first
 ---]]
-function navigator.SkyEntry( groundPos, cfg )
+function navigator.SkyEntry( groundPos, cfg, towardDir )
     local liftedPos = navigator.LiftedPos( groundPos, cfg )
     local search = navigator.NewSkyCorridorSearch( cfg )
 
     for _ = 1, entryCfg( cfg, "entryTries" ) do
-        local entryPos, goalPos = search:Step( jitteredPos( liftedPos, cfg ) )
+        local entryPos, goalPos = search:Step( jitteredPos( liftedPos, cfg ), nil, towardDir )
         if entryPos then return entryPos, goalPos end
 
     end
@@ -313,5 +326,32 @@ function navigator.SkyEntry( groundPos, cfg )
     if fallbackPos then return fallbackPos, liftedPos end
 
     return liftedPos
+
+end
+
+--[[---
+    navigator.PlaceAtSkyEntry
+    @desc Moves ent to its sky entry, see navigator.SkyEntry, facing the spot it heads to first. Call after Spawn.
+        The engine's flier keeps steering for, and facing, wherever it was when it spawned, until its first track lands.
+        With an enemy it hasn't seen, it keeps a facing nothing set, and turned to yaw 0 for its first second. This sets both.
+    @param ent Entity, an engine flier, npc_combinegunship, npc_combinedropship
+    @param groundPos Vector
+    @param cfg table, the sky corridor cfg
+    @param towardDir Vector or nil, the way from groundPos it'd rather come in from, eg where the spawning player's looking
+    @return Vector, where it enters
+    @return Vector or nil, where it heads first
+---]]
+function navigator.PlaceAtSkyEntry( ent, groundPos, cfg, towardDir )
+    local entryPos, goalPos = navigator.SkyEntry( groundPos, cfg, towardDir )
+    ent:SetPos( entryPos )
+    if not goalPos then return entryPos end
+
+    local facing = goalPos - entryPos
+    facing.z = 0
+    facing:Normalize()
+    ent:SetAngles( facing:Angle() )
+    ent:SetSaveValue( "m_vecDesiredPosition", goalPos )
+    ent:SetSaveValue( "m_vecDesiredFaceDir", facing )
+    return entryPos, goalPos
 
 end

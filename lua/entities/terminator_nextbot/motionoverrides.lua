@@ -907,7 +907,7 @@ function ENT:shouldDoWalkOnPath( myTbl )
     if not IsValid( myArea ) then return end
     local minSize = math.min( myArea:GetSizeX(), myArea:GetSizeY() )
     if minSize < 45 then return true end
-    if myTbl.getMaxPathCurvature( self, myTbl, myArea, myTbl.WalkSpeed, true ) > 0.85 then return true end
+    if myTbl.getMaxPathCurvature( self, myTbl, myArea, myTbl.WalkSpeed ) > 0.85 then return true end
 
     local nextArea = myTbl.GetNextPathArea( self )
     if myTbl.confinedSlope( self, myArea, nextArea ) then return true end
@@ -922,6 +922,8 @@ function ENT:shouldDoWalk( myTbl )
 
     if myTbl.IsSeeEnemy and entMeta.Health( self ) == entMeta.GetMaxHealth( self ) and not myTbl.IsReallyAngry( self ) then return true end
 
+    -- TODO: both branches walk. off a path, bots that can't run walk instead of going MoveSpeed like they did before e3a4488
+    -- feels intentional, think about it more later
     return true
 
 end
@@ -3212,13 +3214,12 @@ function ENT:GotoPosSimple( myTbl, pos, distance, noAdapt )
                 coroutine_yield()
 
             end
-            local stepAside, asidePos
+            local asidePos
             if not goalBasedJump and not doJumpTowards then
                 asidePos = myTbl.PosThatWillBringUsTowards( self, myPos + vec_up15, pos, 0 )
-                stepAside = asidePos ~= nil
 
             end
-            if stepAside then
+            if asidePos then
                 pos = asidePos
 
             elseif doJumpTowards then
@@ -3684,7 +3685,7 @@ local function StartFalling( falling )
         if not IsValid( falling ) then return end
         falling:StopSound( airSoundPath )
         falling.terminator_playingFallingSound = nil
-        falling.m_Falling = true
+        falling.m_Falling = false
 
     end
 
@@ -4016,7 +4017,7 @@ function ENT:OnLandOnGround( ent )
         for _, entToKill in ipairs( toKill ) do
             if entToKill == self then continue end
 
-            if ent.huntersglee_breakablenails and damage < 250 then continue end
+            if entToKill.huntersglee_breakablenails and damage < 250 then continue end
 
             local dmg = DamageInfo()
             dmg:SetAttacker( self )

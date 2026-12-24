@@ -2132,12 +2132,17 @@ function ENT:Initialize()
 
     end
 
-    -- defaults to ENT.Models
+    -- ENT.Models, a list to pick from, or a function( self ) returning the model
+    -- a list on a child gets the base's list merged in, any slot it leaves empty is filled from the base's
+    -- so a child of a base with a longer list, eg terminator_nextbot_csoldier, wants the function
     -- if ENT.Models is false, uses ENT.Model
     -- cannot do ENT.Models = nil, has to be = false, ( setting it to nil makes it use parent ent's variable! )
     local models = myTbl.Models
     local model
-    if models then
+    if isfunction( models ) then
+        model = models( self )
+
+    elseif models then
         model = models[math.random( #models )]
 
     end
