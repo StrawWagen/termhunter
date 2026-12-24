@@ -1,7 +1,7 @@
--- the path follower, for anything that walks a graph, terminators and big vehicles alike, see PATH_REWRITE_PLAN.md
+-- the path follower, for anything with a wayfinder to search and check lines with, terminators and big vehicles alike, see PATH_REWRITE_PLAN.md
 -- the task asks where to go, the follower takes it from there, and says how it's going, "moving", "arrived", or "failed" and why
 --
--- terminator_Extras.Paths.Init( ent, graph ) -- first thing when it spawns, readies its tables, graph is how it searches, see Graphs
+-- terminator_Extras.Paths.Init( ent, wayfinder ) -- first thing when it spawns, readies its tables, wayfinder is how it searches, see Wayfinders
 -- terminator_Extras.Paths.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the methods without a copy each
 --
 -- if myTbl.PathWantsGoal( self, myTbl, "movement_wander", pos ) then
@@ -12,6 +12,7 @@
 --
 -- start at PathFollow, Following is what it does every think, Stuck is getting free
 -- a task that ends lets go of the plan it owns, see terminator_tasks.lua's endTask
+-- terminator_debug_paths draws every plan, see Debugging
 terminator_Extras = terminator_Extras or {}
 
 local Paths = terminator_Extras.Paths or {}
@@ -21,30 +22,37 @@ local entMeta = FindMetaTable( "Entity" )
 local CurTime = CurTime
 
 --[[------------------------------------
-    Graphs
+    Wayfinders
     what a body searches over, and how it checks a line, handed to Init, kept, not copied
-    a graph doesn't know the follower, the follower doesn't know the graph, a crossing's key is only ever handed back
+    a wayfinder doesn't know the follower, the follower doesn't know the wayfinder, a crossing's key is only ever handed back
 
-    Search( ent, from, to, flags ), returns { status, points, keys }, anything else on it is the graph's own
+    Search( ent, from, to, flags ), returns { status, points, keys }, anything else on it is the wayfinder's own
         status, "found", "partial" to the end of what it knows, "pending" nothing known where it starts yet, "none" no way there
         points, Vectors, from where it starts, the corners to walk
         keys, [i] = the crossing into points[i], what a flag goes on
-        flags, [key] = { tier, expires }, every crossing it got stuck on, the graph prices them
+        flags, [key] = { tier, expires }, every crossing it got stuck on, the wayfinder prices them
     Clear( ent, a, b ), bool, whether it can head straight from a to b
     LookAhead( ent ), number, how far along the plan it heads for, further at speed
     Changed( ent, plan ), bool, optional, what the plan was built from has changed since plan.builtAt
-    OnStuck( ent, pos, aim ), optional, it's getting nowhere, anything the graph can look at again
+    OnStuck( ent, pos, aim ), optional, it's getting nowhere, anything the wayfinder can look at again
+    Arrived( ent, pos, goal, radius ), bool, optional, whether pos counts as at the task's goal, straight line distance without one
+    Reached( ent, pos, corner, radius ), bool, optional, the same for a corner of its plan, or where it's backing off to
+        a body that stands off what holds it, its corners up where it'd stand, measures across what holds it
     DrawKey( ent, key, flag, duration ), optional, where a flagged crossing is, for Paths.Draw
-    flags, table, optional, one store every body on this graph shares, without one each keeps its own
+    flags, table, optional, one store every body on this wayfinder shares, without one each keeps its own
     cfg, table, optional, numbers that differ from Paths.Defaults
 --------------------------------------]]
 
--- a graph's cfg falls back to these, refilled in place, so it still does after a save
+-- a wayfinder's cfg falls back to these, refilled in place, so it still does after a save
 local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     tolerance = 50, -- this close to the goal, it's arrived
     reachedWithin = 100, -- this close to a corner, it's on to the next, this close to where it's backing off to, it's there
     aimCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few Clears
     aimChecks = 4, -- Clears a look at most, spread over the corners in reach, furthest first
+    -- a corner further on is only headed straight for when the straight line's at least this share of the plan's way there
+    -- shorter, the plan went round something, down a wall, across a street and up the next, a line through the air between had nothing in the way
+    -- a plan stepping diagonally over a grid is at most ~1.4 times the straight line, so 0.7 still cuts those
+    leastStraightShare = 0.7,
     replanCheckSeconds = 0.5, -- how often it asks whether the plan needs searching again
     -- a goal that's moved this far, or this share of how far off it is, a far goal can drift further, wants a new plan
     regoalLeast = 150,
@@ -63,16 +71,16 @@ local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
 
 --[[------------------------------------
     Flags
-    every crossing it got stuck on, one store per graph if it shares one, otherwise each body's own
-    the graph prices them, it only ever sees the ones still on
+    every crossing it got stuck on, one store per wayfinder if it shares one, otherwise each body's own
+    the wayfinder prices them, it only ever sees the ones still on
 --------------------------------------]]
 
 -- how long a flag's on, then flagged again while it's still on, the terminator's flagConnectionAsShit
--- a graph prices each tier, see RouteWalk.flagCosts in sv_bigvehiclecfg.lua
+-- a wayfinder prices each tier, see RouteWalk.flagCosts in sv_bigvehiclecfg.lua
 local flagSeconds = { 120, 520 }
 
 local function flagsOf( myTbl )
-    return myTbl.m_PathGraph.flags or myTbl.m_PathFlags
+    return myTbl.m_PathWayfinder.flags or myTbl.m_PathFlags
 
 end
 
@@ -96,13 +104,26 @@ end
     The plan
     myTbl.m_PathPlan, one per body, a body has one body
     request, the table Go was handed, owner, pos, tolerance
-    found, what the graph's Search handed back, status, points, keys
+    found, what the wayfinder's Search handed back, status, points, keys
     index, the corner it's heading for, points[1] is where it started
     leftFrom, [i] = how far it is along the corners from points[i] to the end
     aim, where it's heading this think
     failed, why it can't, until failedUntil, then WantsGoal asks for another go
     recovering, getting free, see Stuck
 --------------------------------------]]
+
+-- whether pos counts as at goal, or at corner, the wayfinder's say, see Wayfinders
+local function arrived( self, wayfinder, pos, goal, radius )
+    if wayfinder.Arrived then return wayfinder.Arrived( self, pos, goal, radius ) end
+    return pos:DistToSqr( goal ) <= radius * radius
+
+end
+
+local function reached( self, wayfinder, pos, corner, radius )
+    if wayfinder.Reached then return wayfinder.Reached( self, pos, corner, radius ) end
+    return pos:DistToSqr( corner ) < radius * radius
+
+end
 
 -- how far it has left, along the corners, or straight to the goal without any
 local function leftToGo( plan, pos )
@@ -115,13 +136,13 @@ end
 
 local function search( self, myTbl, plan )
     local now = CurTime()
-    local cfg = myTbl.m_PathGraph.cfg
+    local cfg = myTbl.m_PathWayfinder.cfg
     local flags = flagsOf( myTbl )
     pruneFlags( flags, now )
 
     local pos = self:GetPos()
     local oldLeft = plan.progressSince and leftToGo( plan, pos )
-    local found = myTbl.m_PathGraph.Search( self, pos, plan.request.pos, flags )
+    local found = myTbl.m_PathWayfinder.Search( self, pos, plan.request.pos, flags )
     plan.found = found
     plan.builtAt = now
     plan.index = math.min( 2, #found.points )
@@ -154,10 +175,11 @@ end
 
 --[[------------------------------------
     Stuck
-    no nearer for a while, it flags the crossing it's failing, the graph prices it, the next search goes round
+    no nearer for a while, it flags the crossing it's failing, the wayfinder prices it, the next search goes round
     then it backs off over what it just walked, it knows it can, and searches again from there, the task just keeps getting "moving"
     getting free too often too quickly, it gives up, "failed", "stuck"
-    holding, something else is moving it, it isn't stuck, see PathHold
+    it audits, it only asks whether it got nearer, never why not, a body excused while busy got stuck in a loop of being busy
+    only something else taking over moving it holds the clock, see PathHold
 --------------------------------------]]
 
 -- walking back over the corners behind index, backOffDistance from pos
@@ -178,7 +200,7 @@ local function backOffTo( plan, pos, distance )
 end
 
 local function startRecovering( self, myTbl, plan, pos, now )
-    local cfg = myTbl.m_PathGraph.cfg
+    local cfg = myTbl.m_PathWayfinder.cfg
 
     local recoveries = myTbl.m_PathRecoveries
     for i = #recoveries, 1, -1 do
@@ -207,7 +229,7 @@ end
 
 -- whether it's got nowhere for a while, the clock starts over while it's held
 local function noProgress( myTbl, plan, left, now )
-    local cfg = myTbl.m_PathGraph.cfg
+    local cfg = myTbl.m_PathWayfinder.cfg
     if now < myTbl.m_PathHeldUntil or not plan.progressSince or left < plan.progressBest - cfg.progressDistance then
         plan.progressBest = left
         plan.progressSince = now
@@ -221,19 +243,20 @@ local function noProgress( myTbl, plan, left, now )
 
 end
 
--- getting nowhere straight at the goal, failed or nothing known yet, there's no plan to back off over, the graph gets a look
+-- getting nowhere straight at the goal, failed or nothing known yet, there's no plan to back off over, the wayfinder gets a look
 local function stuckStraightAt( self, myTbl, plan, pos, now )
     local goal = plan.request.pos
-    local graph = myTbl.m_PathGraph
-    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and graph.OnStuck then graph.OnStuck( self, pos, goal ) end
+    local wayfinder = myTbl.m_PathWayfinder
+    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and wayfinder.OnStuck then wayfinder.OnStuck( self, pos, goal ) end
 
 end
 
 --[[------------------------------------
     Following
-    the index moves on within reachedWithin of its corner, or once it's past it and can head straight for the next
+    the index moves on within reachedWithin of its corner, once it's past it and can head straight for the next, or once it heads straight for one further on
     it heads for the furthest corner within LookAhead it can head straight for, so it doesn't zig zag corner to corner
-    it searches again only when it has to, a partial plan running out, nothing known yet, the graph changing under it
+    one it can head straight for is clear, and the plan didn't go round something to get there, see leastStraightShare
+    it searches again only when it has to, a partial plan running out, nothing known yet, the wayfinder changing under it
     every search from scratch, two near equal ways round a building swapped, and it dithered
 --------------------------------------]]
 
@@ -246,24 +269,24 @@ local function pastCorner( points, index, pos )
 
 end
 
-local function moveIndexOn( self, graph, plan, pos, looking )
+local function moveIndexOn( self, wayfinder, plan, pos, looking )
     local points = plan.found.points
     local count = #points
-    local within = graph.cfg.reachedWithin
-    while plan.index < count and pos:DistToSqr( points[plan.index] ) < within * within do
+    local within = wayfinder.cfg.reachedWithin
+    while plan.index < count and reached( self, wayfinder, pos, points[plan.index], within ) do
         plan.index = plan.index + 1
 
     end
-    if looking and plan.index < count and pastCorner( points, plan.index, pos ) and graph.Clear( self, pos, points[plan.index + 1] ) then
+    if looking and plan.index < count and pastCorner( points, plan.index, pos ) and wayfinder.Clear( self, pos, points[plan.index + 1] ) then
         plan.index = plan.index + 1
 
     end
 end
 
-local function lookForAim( self, graph, plan, pos )
+local function lookForAim( self, wayfinder, plan, pos )
     local points = plan.found.points
     local index = plan.index
-    local ahead = graph.LookAhead( self )
+    local ahead = wayfinder.LookAhead( self )
     local furthest = index
     local along = pos:Distance( points[index] )
     while furthest < #points do
@@ -275,30 +298,35 @@ local function lookForAim( self, graph, plan, pos )
 
     -- the checks spread from the furthest to the next corner, with more corners in reach than checks the near ones still get a look
     local span = furthest - index
-    if span <= 0 then return points[index] end
-    local checks = math.min( graph.cfg.aimChecks, span )
+    if span <= 0 then return index end
+    local cfg = wayfinder.cfg
+    local checks = math.min( cfg.aimChecks, span )
+    local toNext = pos:Distance( points[index] )
+    local leftFrom = plan.leftFrom
     for check = 0, checks - 1 do
         local j = checks == 1 and furthest or furthest - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
-        if graph.Clear( self, pos, points[j] ) then return points[j] end
+        -- the plan went round something to get there, nothing in the way isn't a way, a straight line over a street cleared, see leastStraightShare
+        local alongTo = toNext + leftFrom[index] - leftFrom[j]
+        if pos:Distance( points[j] ) >= alongTo * cfg.leastStraightShare and wayfinder.Clear( self, pos, points[j] ) then return j end
 
     end
-    return points[index]
+    return index
 
 end
 
-local function needsSearch( self, graph, plan )
+local function needsSearch( self, wayfinder, plan )
     local status = plan.found.status
     if status == "pending" then return true end
     if status == "partial" and plan.index >= #plan.found.points - 1 then return true end
-    return graph.Changed ~= nil and graph.Changed( self, plan )
+    return wayfinder.Changed ~= nil and wayfinder.Changed( self, plan )
 
 end
 
 -- backing off, true while it still is, then it searches again from where it got to
 local function followRecovering( self, myTbl, plan, pos, now )
     local recovering = plan.recovering
-    local within = myTbl.m_PathGraph.cfg.reachedWithin
-    if pos:DistToSqr( recovering.to ) >= within * within and now < recovering.giveUpAt then return true end
+    local wayfinder = myTbl.m_PathWayfinder
+    if not reached( self, wayfinder, pos, recovering.to, wayfinder.cfg.reachedWithin ) and now < recovering.giveUpAt then return true end
 
     plan.recovering = nil
     plan.progressSince = nil
@@ -309,11 +337,11 @@ end
 
 -- one think along the plan, searching again if it has to, the next corner, where to head, and whether it's getting nowhere
 local function followPlan( self, myTbl, plan, pos, now )
-    local graph = myTbl.m_PathGraph
-    local cfg = graph.cfg
+    local wayfinder = myTbl.m_PathWayfinder
+    local cfg = wayfinder.cfg
     if now >= plan.nextReplanCheck then
         plan.nextReplanCheck = now + cfg.replanCheckSeconds
-        if needsSearch( self, graph, plan ) then
+        if needsSearch( self, wayfinder, plan ) then
             search( self, myTbl, plan )
             if plan.failed then return end
 
@@ -329,15 +357,18 @@ local function followPlan( self, myTbl, plan, pos, now )
     end
 
     local looking = now >= plan.nextAim
-    moveIndexOn( self, graph, plan, pos, looking )
+    moveIndexOn( self, wayfinder, plan, pos, looking )
     if looking then
         plan.nextAim = now + cfg.aimCheckSeconds
-        plan.aim = Vector( lookForAim( self, graph, plan, pos ) )
+        -- heading straight for a corner further on, the ones before it are done, how far it has left is from there
+        -- left on the nearer one, cutting toward the further one took it away from the nearer, and it read as getting nowhere
+        plan.index = lookForAim( self, wayfinder, plan, pos )
+        plan.aim = Vector( plan.found.points[plan.index] )
 
     end
 
     if noProgress( myTbl, plan, leftToGo( plan, pos ), now ) then
-        if graph.OnStuck then graph.OnStuck( self, pos, plan.aim ) end
+        if wayfinder.OnStuck then wayfinder.OnStuck( self, pos, plan.aim ) end
         startRecovering( self, myTbl, plan, pos, now )
 
     end
@@ -376,9 +407,10 @@ function methods:PathWantsGoal( myTbl, owner, pos )
     local here = self:GetPos()
     local request = plan.request
     local tolerance = request.tolerance
-    if here:DistToSqr( request.pos ) <= tolerance * tolerance then return here:DistToSqr( pos ) > tolerance * tolerance end
+    local wayfinder = myTbl.m_PathWayfinder
+    if arrived( self, wayfinder, here, request.pos, tolerance ) then return not arrived( self, wayfinder, here, pos, tolerance ) end
 
-    local cfg = myTbl.m_PathGraph.cfg
+    local cfg = wayfinder.cfg
     local allowed = math.max( cfg.regoalLeast, cfg.regoalShare * here:Distance( pos ) )
     return request.pos:DistToSqr( pos ) > allowed * allowed
 
@@ -391,10 +423,10 @@ end
     Arg2: table | request | A fresh table each call, kept.
         owner, string, the task asking, the same string it passes to TaskFail.
         pos, Vector, where to.
-        tolerance, number or nil, this close it's arrived, the graph's cfg.tolerance by default.
+        tolerance, number or nil, this close it's arrived, the wayfinder's cfg.tolerance by default.
 --]]------------------------------------
 function methods:PathGo( myTbl, request )
-    request.tolerance = request.tolerance or myTbl.m_PathGraph.cfg.tolerance
+    request.tolerance = request.tolerance or myTbl.m_PathWayfinder.cfg.tolerance
     local plan = myTbl.m_PathPlan
     if plan and plan.recovering and plan.request.owner == request.owner then
         plan.request = request
@@ -422,7 +454,7 @@ function methods:PathFollow( myTbl, owner )
 
     local now = CurTime()
     local pos = self:GetPos()
-    if plan.lastFollow and now - plan.lastFollow > myTbl.m_PathGraph.cfg.followGapSeconds then plan.progressSince = nil end
+    if plan.lastFollow and now - plan.lastFollow > myTbl.m_PathWayfinder.cfg.followGapSeconds then plan.progressSince = nil end
     plan.lastFollow = now
 
     if plan.failed then
@@ -430,8 +462,7 @@ function methods:PathFollow( myTbl, owner )
         return "failed", plan.failed
 
     end
-    local tolerance = plan.request.tolerance
-    if pos:DistToSqr( plan.request.pos ) <= tolerance * tolerance then return "arrived" end
+    if arrived( self, myTbl.m_PathWayfinder, pos, plan.request.pos, plan.request.tolerance ) then return "arrived" end
 
     if plan.recovering and followRecovering( self, myTbl, plan, pos, now ) then return "moving", "recovering" end
     if not plan.failed then followPlan( self, myTbl, plan, pos, now ) end
@@ -452,6 +483,7 @@ end
 --[[------------------------------------
     Name: ENT:PathHold
     Desc: Something else is moving it for a while, it isn't getting nowhere, the plan keeps its place.
+        Another mover taking over, not the body's own steps or waits, see Stuck.
     Arg1: table | myTbl |
     Arg2: number | seconds |
 --]]------------------------------------
@@ -463,13 +495,16 @@ end
 --[[------------------------------------
     Name: ENT:PathAim
     Desc: Where to head this think, for a body that moves itself. Nil with no plan, or a failed one, don't change it.
+        A corner's where the wayfinder says the body goes, a big vehicle's routes put it up where its body would be, the goal's wherever it was asked for.
     Arg1: table | myTbl |
     Ret1: Vector or nil |
+    Ret2: bool | Whether it's the goal, heading straight there, nothing known yet, or the last stretch of a found plan.
 --]]------------------------------------
 function methods:PathAim( myTbl )
     local plan = myTbl.m_PathPlan
     if not plan or plan.failed then return end
-    return plan.aim
+    local atGoal = not plan.recovering and ( plan.index < 1 or plan.found.status == "found" and plan.index >= #plan.found.points )
+    return plan.aim, atGoal
 
 end
 
@@ -528,19 +563,20 @@ for tbl in pairs( Paths.attached ) do Paths.Attach( tbl ) end
     Name: Paths.Init
     Desc: Readies ent's follower, the only place its tables are made. Its class didn't Attach, it gets its own copy of the methods.
     Arg1: Entity | ent |
-    Arg2: table | graph | How it searches, see Graphs. Kept, not copied.
+    Arg2: table | wayfinder | How it searches, see Wayfinders. Kept, not copied.
 --]]------------------------------------
-function Paths.Init( ent, graph )
+function Paths.Init( ent, wayfinder )
     local myTbl = entMeta.GetTable( ent )
     if not ent.PathGo then Paths.Attach( myTbl ) end
-    -- everything reads graph.cfg from here on
-    graph.cfg = graph.cfg or {}
-    if getmetatable( graph.cfg ) == nil then setmetatable( graph.cfg, { __index = defaults } ) end
-    myTbl.m_PathGraph = graph
+    -- everything reads wayfinder.cfg from here on
+    wayfinder.cfg = wayfinder.cfg or {}
+    if getmetatable( wayfinder.cfg ) == nil then setmetatable( wayfinder.cfg, { __index = defaults } ) end
+    myTbl.m_PathWayfinder = wayfinder
     myTbl.m_PathPlan = nil
     myTbl.m_PathFlags = {}
     myTbl.m_PathHeldUntil = 0
     myTbl.m_PathRecoveries = {}
+    Paths.following[ent] = true
 
 end
 
@@ -559,25 +595,55 @@ end
 
 --[[------------------------------------
     Debugging
+    terminator_debug_paths, needs developer 1, every plan, yellow its corners, the cross the one it's heading for
+    orange where it's aiming, red while it's backing off, and over the aim how it's going, flagged crossings the wayfinder draws
 --------------------------------------]]
+
+-- everything Init readied, for the debug view
+Paths.following = Paths.following or setmetatable( {}, { __mode = "k" } )
 
 local planColor = Color( 255, 220, 60 )
 local aimColor = Color( 255, 150, 0 )
 local recoverColor = Color( 255, 60, 60 )
 
 --[[------------------------------------
+    Name: Paths.Lines
+    Desc: How ent's plan is going, as lines of text, for Paths.Draw, or a body's own readout. Nil with no plan.
+    Arg1: Entity | ent |
+    Ret1: table or nil | strings
+--]]------------------------------------
+function Paths.Lines( ent )
+    local myTbl = entMeta.GetTable( ent )
+    local plan = myTbl.m_PathPlan
+    if not plan then return end
+
+    -- the stuck clock, against what trips it, see Stuck
+    local now = CurTime()
+    local cfg = myTbl.m_PathWayfinder.cfg
+    local _, why = statusOf( plan )
+    local stuckFor = plan.progressSince and now - plan.progressSince or 0
+    local held = now < myTbl.m_PathHeldUntil and ", held" or ""
+    return {
+        string.format( "%s %s, corner %d of %d%s", plan.request.owner, why, plan.index, #plan.found.points, held ),
+        string.format( "%d left, best %d, %d nearer to count", leftToGo( plan, ent:GetPos() ), plan.progressBest or 0, cfg.progressDistance ),
+        string.format( "no nearer %.1f of %ds, got free %d of %d", stuckFor, cfg.noProgressSeconds, #myTbl.m_PathRecoveries, cfg.mostRecoveries ),
+    }
+
+end
+
+--[[------------------------------------
     Name: Paths.Draw
-    Desc: ent's plan, where it's heading, how it's going, and every crossing it's flagged, for a body's own debug view.
+    Desc: ent's plan, where it's heading, how it's going, see Paths.Lines, and every crossing it's flagged, see Debugging.
     Arg1: Entity | ent |
     Arg2: number | duration |
 --]]------------------------------------
 function Paths.Draw( ent, duration )
     local myTbl = entMeta.GetTable( ent )
-    local graph = myTbl.m_PathGraph
-    if graph and graph.DrawKey then
+    local wayfinder = myTbl.m_PathWayfinder
+    if wayfinder and wayfinder.DrawKey then
         local now = CurTime()
         for key, on in pairs( flagsOf( myTbl ) ) do
-            if on.expires > now then graph.DrawKey( ent, key, on, duration ) end
+            if on.expires > now then wayfinder.DrawKey( ent, key, on, duration ) end
         end
     end
 
@@ -593,11 +659,24 @@ function Paths.Draw( ent, duration )
     debugoverlay.Line( pos, aim, duration, color, true )
     debugoverlay.Sphere( aim, 16, duration, color, true )
 
-    local now = CurTime()
-    local _, why = statusOf( plan )
-    local stuckFor = plan.progressSince and now - plan.progressSince or 0
-    local held = now < myTbl.m_PathHeldUntil and ", held" or ""
-    debugoverlay.Text( aim + Vector( 0, 0, 30 ), string.format( "%s %s, corner %d of %d, %d left, no nearer %.1fs%s",
-        plan.request.owner, why, plan.index, #points, leftToGo( plan, pos ), stuckFor, held ), duration, false )
+    local textPos = aim + Vector( 0, 0, 30 )
+    for i, line in ipairs( Paths.Lines( ent ) ) do debugoverlay.EntityTextAtPosition( textPos, i - 1, line, duration ) end
 
 end
+
+local debugging = CreateConVar( "terminator_debug_paths", "0", FCVAR_NONE, "Draw every path follower's plan, needs developer 1" )
+local drawSeconds = 0.2
+
+local function drawAll()
+    for ent in pairs( Paths.following ) do
+        if IsValid( ent ) then Paths.Draw( ent, drawSeconds * 1.05 ) end
+
+    end
+end
+
+local function toggled( on )
+    if on then timer.Create( "terminator_debug_paths", drawSeconds, 0, drawAll ) else timer.Remove( "terminator_debug_paths" ) end
+
+end
+cvars.AddChangeCallback( "terminator_debug_paths", function( _, _, new ) toggled( tobool( new ) ) end, "terminator_debug_paths" )
+toggled( debugging:GetBool() )

@@ -3,7 +3,7 @@
 -- terminator_Extras.Tasks.Init( ent, taskList ) -- first thing when it spawns, readies the runner's tables, no callbacks run
 -- terminator_Extras.Tasks.Startup( ent ) -- once it's ready for its tasks' OnStarts, starts every one marked StartsOnInitialize, the terminator's is in SetupTasks
 -- terminator_Extras.Tasks.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the runner's methods without a copy each
--- terminator_Extras.Tasks.Behave( ent ) -- every think, a body that isn't a nextbot, the terminator runs its tasks from its coroutines
+-- terminator_Extras.Tasks.Behave( ent ) -- every think, a body with no coroutines, its tasks straight through
 --
 -- a task is a table of callbacks, OnStart, OnEnd, OnComplete, OnFail, BehaveUpdateMotion, any event RunTask is asked to run
 -- each gets the entity and the task's own data, see StartTask, and whatever RunTask was handed
@@ -639,8 +639,7 @@ end
 --[[------------------------------------
     Name: Tasks.Behave
     Desc: One think of ent's tasks, BehaveUpdatePriority, Think, then BehaveUpdateMotion, the events the terminator's coroutines run.
-        Straight through, nothing here yields, a task that wants to has to wait.
-        The terminator's coroutine driver is meant to move in here, a body calling this won't have to change.
+        Straight through, nothing here yields, a task that wants to has to wait. A body with coroutines runs them in terminator_aicore.lua's ThinkThreads instead.
     Arg1: Entity | ent |
 --]]------------------------------------
 function Tasks.Behave( ent )

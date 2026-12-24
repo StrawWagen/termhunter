@@ -41,7 +41,7 @@ define( "Routes", {
     settleSeconds = 0.5,
 } )
 
--- walking a route, see sv_routegraph.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
+-- walking a route, see sv_routewayfinder.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
 define( "RouteWalk", {
     -- a chunk it got stuck in costs this much more, then flagged again while that's on, one per flag tier, see flagSeconds in terminator_paths.lua
     flagCosts = { 2, 10 },

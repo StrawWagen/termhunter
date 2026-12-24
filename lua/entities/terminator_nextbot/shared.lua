@@ -285,7 +285,6 @@ if CLIENT then
     return
 
 elseif SERVER then
-    include( "aicore_profilers.lua" )
     include( "aicore.lua" )
     -- gun stuff
     include( "weapons.lua" )

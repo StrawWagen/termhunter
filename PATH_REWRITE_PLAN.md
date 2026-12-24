@@ -26,12 +26,12 @@ The task still decides when it wants a new path, and where to.
 That's task logic, it stays in the task.
 Everything between "go here" and "it worked, or here's why not" moves into pathing.
 
-The follower's graph-agnostic half exists, `autorun/server/terminator_paths.lua`, `terminator_Extras.Paths`.
-Big vehicles walk their routes with it first, through `terminator_bigvehicle/sv_routegraph.lua`.
-The terminators plug the navmesh in as a graph of their own, see Graphs there, they don't write a second follower.
+The follower's half that knows no map exists, `autorun/server/terminator_paths.lua`, `terminator_Extras.Paths`.
+Big vehicles walk their routes with it first, through `terminator_bigvehicle/sv_routewayfinder.lua`.
+The terminators plug the navmesh in as a wayfinder of their own, see Wayfinders there, they don't write a second follower.
 What's only the navmesh's, the `how` phases, ladders, `GotoPosSimple` as the mover, bashing, the shared flags, stays theirs.
 Everything moves to a coroutine, the strider too, building it without one was a mistake.
-So a graph's `Search` can yield like the terminator's A*, and `PathGo` blocks like `SetupPathShell` does.
+So a wayfinder's `Search` can yield like the terminator's A*, and `PathGo` blocks like `SetupPathShell` does.
 Today `Search` returns at once, and `PathFollow` searches inside itself, both change with the move.
 
 The current system is a hack perfected.

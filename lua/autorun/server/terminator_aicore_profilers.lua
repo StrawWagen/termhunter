@@ -1,6 +1,6 @@
 
 -- debug trackers for the bot's coroutines, all switched on and off with term_debug_ convars
--- ENT:Think in aicore.lua feeds every resume in through RecordSegment, start there
+-- AiCore.ThinkThreads in terminator_aicore.lua feeds every resume in through RecordSegment, start there
 -- the yield trackers rank yield sites, the path tracker times each step of building a path
 
 local entMeta = FindMetaTable( "Entity" )
@@ -9,13 +9,13 @@ local SysTime = SysTime
 local pairs = pairs
 local ipairs = ipairs
 
-local profilers = terminator_Extras.term_Profilers or {} -- kept across autorefresh, aicore and pathoverrides hold onto it
+local profilers = terminator_Extras.term_Profilers or {} -- kept across autorefresh, terminator_aicore.lua makes it, it and pathoverrides hold onto it
 terminator_Extras.term_Profilers = profilers
 
 local pathProfiler = profilers.Path or {}
 profilers.Path = pathProfiler
 
--- the one place these get set. aicore mirrors them into locals for its hot loop, see terminator_ProfilingFlagsChanged
+-- the one place these get set. ThinkThreads mirrors them into locals for its hot loop, see terminator_ProfilingFlagsChanged
 -- an autorefresh wipes the trackers' state below, so they start off again too
 profilers.profiling = false -- any tracker on
 profilers.profilingMem = false -- the only tracker allowed to touch the collector
@@ -479,9 +479,9 @@ addTracker(
 )
 
 
--- what ENT:Think calls
+-- what ThinkThreads calls
 
--- aicore replaces this with one that reads its local, so dont clobber that on autorefresh
+-- terminator_aicore.lua replaces this with one that reads its local, so dont clobber that on autorefresh
 profilers.GetResumeStartedAt = profilers.GetResumeStartedAt or function()
     return 0
 

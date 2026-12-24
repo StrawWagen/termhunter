@@ -8,7 +8,7 @@ local locoMeta  = FindMetaTable( "CLuaLocomotion" )
 
 local terminator_Extras = terminator_Extras
 local fastAreaIsValid = terminator_Extras.fastAreaIsValid
-local pathProfiler = terminator_Extras.term_Profilers.Path -- times each step of a path build while term_debug_pathsteps is on, see aicore_profilers.lua
+local pathProfiler = terminator_Extras.term_Profilers.Path -- times each step of a path build while term_debug_pathsteps is on, see autorun/server/terminator_aicore_profilers.lua
 
 local cheatsVar = GetConVar( "sv_cheats" )
 local function isCheats()

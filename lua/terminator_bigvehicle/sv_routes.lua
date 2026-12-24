@@ -10,7 +10,7 @@ terminator_Extras = terminator_Extras or {}
 -- local route = routes.Route( "crawler", from, to, costs ) -- route.status, route.points to walk, see routes.Route
 -- local spot = routes.Flood( "crawler", { from = pos, most = 6000, score = scoreFn } ) -- the best place in reach by your own score, see routes.Flood
 --
--- nothing here knows who's moving, a body only says where it can be held, how big it is moving, and how it prices a chunk
+-- nothing here knows who's moving, a body only says where it can be held and what a step there costs, how big it is moving, and how it prices a chunk
 -- footholds chunks are only where footholds are kept, a body's chunks are its own grid, they wait on the footholds chunks they read
 -- start at routes.Route and routes.Flood, near the bottom, Building is what it reads, Bodies says what a body can ask for
 -- terminator_bigvehicle_debug_routes draws it, terminator_bigvehicle_route tries a route, terminator_bigvehicle_flood a flood, see Debugging
@@ -125,30 +125,89 @@ local function faceSpot( body, d, u, v )
 
 end
 
--- steps from source to every spot of its island, dist[index], along clear moves only
+--[[------------------------------------
+    Within a chunk
+    the cheapest way between spots of one island, building prices its ends' edges with it, a route its first and last stretch
+--------------------------------------]]
+
+-- spread's own heap of spots, by dist, cheapest on top, a route's search holds the other one while it spreads
+local spreadIndices, spreadKeys, spreadSize = {}, {}, 0
+
+local function spreadPush( index, key )
+    spreadSize = spreadSize + 1
+    local i = spreadSize
+    while i > 1 do
+        local parent = math_floor( i / 2 )
+        if spreadKeys[parent] <= key then break end
+        spreadIndices[i], spreadKeys[i] = spreadIndices[parent], spreadKeys[parent]
+        i = parent
+
+    end
+    spreadIndices[i], spreadKeys[i] = index, key
+
+end
+
+local function spreadPop()
+    local top, topKey = spreadIndices[1], spreadKeys[1]
+    local lastIndex, lastKey = spreadIndices[spreadSize], spreadKeys[spreadSize]
+    spreadIndices[spreadSize], spreadKeys[spreadSize] = nil, nil
+    spreadSize = spreadSize - 1
+    if spreadSize == 0 then return top, topKey end
+
+    local i = 1
+    while true do
+        local child = i * 2
+        if child > spreadSize then break end
+        if child < spreadSize and spreadKeys[child + 1] < spreadKeys[child] then child = child + 1 end
+        if spreadKeys[child] >= lastKey then break end
+        spreadIndices[i], spreadKeys[i] = spreadIndices[child], spreadKeys[child]
+        i = child
+
+    end
+    spreadIndices[i], spreadKeys[i] = lastIndex, lastKey
+    return top, topKey
+
+end
+
+-- what a step between spots costing a and b costs, in steps, see spotOk in routes.Register
+-- their average, 1 or more each, so never under a plain step, and changeSteps for every unit they differ by, see changeCost there
+-- crossing a chunk face is a step too, see expand, priced flat, a wall step across a face cost what a floor one did
+local function stepCost( a, b, changeSteps )
+    local change = a > b and a - b or b - a
+    return ( a + b ) * 0.5 + change * changeSteps
+
+end
+
+-- steps from source to every spot of its island, dist[index], along clear moves only, cheapest first, see stepCost
 -- parent[index] is the spot before it, back toward source
 local function spread( body, chunk, source, dist, parent )
     table.Empty( dist )
     table.Empty( parent )
     local dirs = body.dirs
     local links = chunk.links
-    local open, head = { source }, 1
+    local changeSteps = body.changeSteps
+    local spotCosts = chunk.spotCosts
     dist[source] = 0
-    while head <= #open do
-        local index = open[head]
-        head = head + 1
+    spreadSize = 0
+    spreadPush( source, 0 )
+    while spreadSize > 0 do
+        local index, at = spreadPop()
         local mask = links[index]
-        if not mask then continue end
+        if at > dist[index] or not mask then continue end
 
-        local steps = dist[index] + 1
+        local here = spotCosts[index] or 1
         for d = 1, 6 do
             local dir = dirs[d]
             local other = index + dir.step
-            if band( mask, dir.bit ) ~= 0 and not dist[other] then
-                dist[other] = steps
-                parent[other] = index
-                open[#open + 1] = other
+            if band( mask, dir.bit ) ~= 0 then
+                local steps = at + stepCost( here, spotCosts[other] or 1, changeSteps )
+                local was = dist[other]
+                if not was or steps < was then
+                    dist[other] = steps
+                    parent[other] = index
+                    spreadPush( other, steps )
 
+                end
             end
         end
     end
@@ -175,15 +234,6 @@ local function pathPoints( body, chunk, parent, index, fromSource )
 
     end
     return points
-
-end
-
--- what a unit of moving through chunk costs, its multiplier, times 1 + what the caller's costs add there, see routes.Route
--- never under 1, see weights in routes.Register
-local function chunkCost( chunk, costs )
-    local extra = costs and costs[chunk.key]
-    if not extra then return chunk.multiplier end
-    return chunk.multiplier * ( 1 + extra )
 
 end
 
@@ -244,12 +294,20 @@ local function inSight( a, b )
 
 end
 
--- which of the chunk's spots can hold the body, and the clear moves between them, into chunk.links
+-- which of the chunk's spots can hold the body, what each costs, into chunk.spotCosts, and the clear moves between them, into chunk.links
 -- returns the supported spots, [index] = true
 local function scanSpots( body, chunk )
     local supported = {}
+    local spotCosts = {}
+    chunk.spotCosts = spotCosts
     for index = 1, body.perChunk do
-        if body.spotOk( spotPos( body, chunk, index ) ) then supported[index] = true end
+        local ok, cost = body.spotOk( spotPos( body, chunk, index ) )
+        if ok then
+            supported[index] = true
+            -- under 1 and a route's straight line estimate could overshoot, see weights in routes.Register
+            if cost and cost > 1 then spotCosts[index] = cost end
+
+        end
         coroutine.yield()
 
     end
@@ -516,7 +574,7 @@ end
 local buildDist, buildParent = {}, {}
 
 -- every end's way to each other end of its island, edgesOf[end] = { { to, cost, path }, ... }
--- cost is the bare length, chunkCost goes on as a route reads it, so a caller's costs need no rebuild
+-- cost is the length, each step priced by its spots, see spread, chunkCost goes on as a route reads it, so a caller's costs need no rebuild
 local function islandEdges( body, chunk, ends )
     local byIsland = {}
     for _, e in ipairs( ends ) do
@@ -690,9 +748,9 @@ end
 -- built over, its footholds changed, once they've settled, see settleSeconds
 -- the old chunk is read till then, one mid build finishes and is built over after
 local function rebuild( body, key )
+    if not body.chunks[key] and not isBuilding( body, key ) then return end
     -- the timing report's churn, footholds changing under what's built, a prop moved, a wall broke
     if timing.On then timing.Work( "routes rebuilt", 1 ) end
-    if not body.chunks[key] and not isBuilding( body, key ) then return end
     body.settling[key] = CurTime() + routesCfg.settleSeconds
 
 end
@@ -799,6 +857,13 @@ end )
 hook.Add( "Tick", "terminator_bigvehicle_buildroutes", buildTick )
 -- still queued when the report's printed, draining or not
 timing.CountOut( "route chunks queued", function() return #routes.queue end )
+-- every body's, a search that doesn't reach its goal opens every node it can reach, see routes.Route
+timing.CountOut( "route chunks built", function()
+    local count = 0
+    for _, body in pairs( routes.bodies ) do count = count + table.Count( body.chunks ) end
+    return count
+
+end )
 
 -- a full build is where a body really is, the chunks reading it ask for the rest of what they read, coarse
 -- a body only asks for footholds about its reach out, a chunk reads its box plus reach, so on their own they never all landed
@@ -819,14 +884,23 @@ hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_rout
     end
 end )
 
+-- the body's graph, gone, nothing of it built, queued or settling
+local function forgetBody( body )
+    if routes.building and routes.building.body == body then routes.building = nil end
+    for i = #routes.queue, 1, -1 do
+        if routes.queue[i].name == body.name then table.remove( routes.queue, i ) end
+
+    end
+    table.Empty( body.chunks )
+    table.Empty( body.queued )
+    table.Empty( body.settling )
+
+end
+
 -- every body's graph, gone, built again wherever its footholds already are
 local function forgetAll()
-    routes.building = nil
-    table.Empty( routes.queue )
     for _, body in pairs( routes.bodies ) do
-        table.Empty( body.chunks )
-        table.Empty( body.queued )
-        table.Empty( body.settling )
+        forgetBody( body )
         wakeAll( body )
 
     end
@@ -872,19 +946,6 @@ local function attachOffsets( radius, spacing )
 
 end
 
--- a body laid out anew, its chunks can't be read at the new size, they go and are built again
-local function dropLayout( body )
-    if routes.building and routes.building.body == body then routes.building = nil end
-    for i = #routes.queue, 1, -1 do
-        if routes.queue[i].name == body.name then table.remove( routes.queue, i ) end
-
-    end
-    table.Empty( body.chunks )
-    table.Empty( body.queued )
-    table.Empty( body.settling )
-
-end
-
 --[[---
     routes.Register
     @desc Adds a body the routes are baked for. Its chunks build round every footholds already built, and wherever more land.
@@ -894,6 +955,9 @@ end
     @param def table
         spotOk, function( pos ), whether the body could be held at a spot, from whatever footholds are built, coarse included.
             It's asked about every spot of a chunk, and may only read footholds within reach, the chunk only waits for those.
+            It can return a cost too, how much more a step there costs, 1 or more, eg a wall it climbs slowly, under 1 counts as 1.
+        changeCost, number, optional, units a step costs on top for every unit its two spots' costs differ by, a body that slows changing surface.
+            Without it, climbing anything was only ever its length, and routes went up over a building and back down to save a little wall. Defaults to 0.
         reach, number, the furthest a foothold can be and still change spotOk.
         attachRadius, number, how far from a route's start and goal to look for a spot the body can be held at.
         hull, Vector, half the body's size moving between spots, the move trace is -hull to hull. Only read by the default moveOk.
@@ -919,16 +983,17 @@ function routes.Register( name, def )
 
     end
 
-    local body = routes.bodies[name] or { chunks = {}, queued = {} }
-    body.settling = body.settling or {} -- a body kept through autorefresh from before settling
+    local body = routes.bodies[name] or { chunks = {}, queued = {}, settling = {} }
     body.name = name
-    if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then dropLayout( body ) end
+    -- laid out anew, its chunks can't be read at the new size, they go and are built again
+    if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then forgetBody( body ) end
 
     local spacing = cell * spotCells
     local perSide = chunkCells / spotCells
     body.chunkCells, body.spotCells = chunkCells, spotCells
     body.chunkSize = cell * chunkCells
     body.spacing = spacing
+    body.changeSteps = ( def.changeCost or 0 ) / spacing -- see stepCost
     body.perSide = perSide -- spots along a chunk's edge
     body.perLayer = perSide * perSide
     body.perChunk = perSide * perSide * perSide
@@ -1034,6 +1099,15 @@ local function noRoute( status )
 
 end
 
+-- what a unit of moving through chunk costs, its multiplier, times 1 + what the caller's costs add there, see routes.Route
+-- never under 1, see weights in routes.Register
+local function chunkCost( chunk, costs )
+    local extra = costs and costs[chunk.key]
+    if not extra then return chunk.multiplier end
+    return chunk.multiplier * ( 1 + extra )
+
+end
+
 -- a search from the spot from attaches to, the ends of that spot's island relaxed
 -- goal, Vector, what the estimate's toward, nil for a Flood, it spreads out cheapest first
 -- returns the start chunk and spot index, or, when there's nowhere to start, nil, nil and the result to hand back
@@ -1070,7 +1144,11 @@ local function expand( body, node, g, costs )
     local cost = chunkCost( node.chunk, costs )
     for _, edge in ipairs( node.edges ) do relax( edge.to, g + edge.cost * cost, node, edge.path ) end
     local partner = node.partner
-    if partner then relax( partner, g + body.spacing, node, node.crossing ) end
+    if partner then
+        local crossing = stepCost( node.chunk.spotCosts[node.index] or 1, partner.chunk.spotCosts[partner.index] or 1, body.changeSteps )
+        relax( partner, g + crossing * body.spacing, node, node.crossing )
+
+    end
 
 end
 
@@ -1179,6 +1257,7 @@ function routes.Route( name, from, to, costs )
 
     local found = false
     local stubs = {} -- in the order they're reached, so cheapest first
+    local opened = 0 -- for the timing report, its us/work is a node's cost, and work per call how far each search spread
     while true do
         local node = heapPop()
         if not node then break end
@@ -1190,6 +1269,7 @@ function routes.Route( name, from, to, costs )
         if closed[node] then continue end
 
         closed[node] = true
+        opened = opened + 1
         local g = gScore[node]
         if not node.partner then stubs[#stubs + 1] = node end
 
@@ -1201,6 +1281,7 @@ function routes.Route( name, from, to, costs )
         end
     end
 
+    if timing.On then timing.Work( "routes.Route", opened ) end
     if found then
         local points, keys = routePoints( search, goalNode )
         return { status = "found", points = points, cost = gScore[goalNode], keys = keys }
@@ -1368,10 +1449,12 @@ end
 -- what face d does, a faceColors key, nil when no island reaches it
 local function faceKind( body, chunk, d )
     local ends = chunk.faceEnds[d]
-    if ends and ends[1] then return ends[1].partner and "portals" or "frontier" end
+    if not ends or not ends[1] then return end
+    if ends[1].partner then return "portals" end
 
     local dir = body.dirs[d]
     if body.chunks[chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz )] then return "closed" end
+    return "frontier"
 
 end
 
@@ -1630,3 +1713,10 @@ end )
 local lost = routes.building
 routes.building = nil
 if lost then queueBuild( lost.body, lost.key ) end
+
+-- a body's laid out by its Register, and its file saving again lays it out anew, until then it's laid out from before this file
+-- a field this file reads that the old Register didn't set is nil then, a build reading it fails, and a failed build isn't tried again
+for _, body in pairs( routes.bodies ) do
+    body.changeSteps = body.changeSteps or 0
+
+end

@@ -79,6 +79,7 @@ Big vehicles, footholds and routes for striders and the like. Drawing needs deve
 terminator_bigvehicle_debug_footholds 0/1 "Draw the built footholds near each player?"
 terminator_bigvehicle_debug_timing 0/1 "Time big vehicles' hot spots on the server, and print the report when turned off?"
 terminator_bigvehicle_debug_routes 0/2 "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're looking at too"
+terminator_debug_paths 0/1 "Draw every path follower's plan, needs developer 1"
 terminator_bigvehicle_route <body name> "Admin. A route from where you stand to where you're looking, redrawn while it bakes"
 terminator_bigvehicle_rebuildroutes "Admin. Builds every body's routes over, keeps the footholds"
 terminator_bigvehicle_rebuildfootholds "Admin. Forgets every foothold, and the routes with them"

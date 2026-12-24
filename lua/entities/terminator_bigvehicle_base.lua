@@ -18,6 +18,8 @@ local thinking = terminator_Extras.bigVehicleThinking
 Tasks.Attach( ENT )
 
 ENT.ThinkSeconds = 0.1
+-- who the engine's npcs side with, set as it spawns, the terminator's Term_NPCCLASS, a variant can set its own
+ENT.Term_NPCCLASS = CLASS_NONE
 -- [name] = task, the brain's tasks, its class sets them, a variant inherits them
 ENT.DefaultTasks = nil
 -- a variant's own task, it starts with the rest, every class in the tree gets its own, as <class>_handler, see Tasks.AddClassTasks
@@ -63,6 +65,7 @@ end
 
 function ENT:Initialize()
     self:SetupTasks()
+    self:SetNPCClass( self.Term_NPCCLASS )
     self:BigVehicleSetup()
     Tasks.Startup( self )
     thinking.Start( self, self.ThinkSeconds, bigVehicleThink )
