@@ -1,7 +1,7 @@
 -- the base for big vehicles, striders, gunships, helis, whatever drives
 -- footholds, where a body could stand or hold on, start at terminator_bigvehicle/sv_footholds.lua
 -- routes over them, each body its own, start at terminator_Extras.bigVehicleRoutes.Register, in terminator_bigvehicle/sv_routes.lua
--- walking one, the routes as a wayfinder for the path follower, start at terminator_Extras.bigVehicleRouteWayfinder.New, in terminator_bigvehicle/sv_routewayfinder.lua
+-- walking one, the routes as a pathfinder for the path follower, start at terminator_Extras.bigVehicleRoutePathfinder.New, in terminator_bigvehicle/sv_routepathfinder.lua
 -- how one's hurt, a cap, a cooldown and a health floor, start at terminator_Extras.bigVehicleWounds.DamageToTake, in terminator_bigvehicle/sv_wounds.lua
 -- terminator_bigvehicle_debug_timing for where a body's server time goes, _cl for the client's, see terminator_bigvehicle/sh_timing.lua
 --
@@ -17,7 +17,7 @@ include( "terminator_bigvehicle/sv_thinking.lua" )
 include( "terminator_bigvehicle/sv_bigvehiclecfg.lua" )
 include( "terminator_bigvehicle/sv_footholds.lua" ) -- needs its cfg
 include( "terminator_bigvehicle/sv_routes.lua" ) -- needs the footholds and its cfg
-include( "terminator_bigvehicle/sv_routewayfinder.lua" ) -- needs the routes
+include( "terminator_bigvehicle/sv_routepathfinder.lua" ) -- needs the routes
 -- how it fights, who it saw last, how it's hurt, who it holds a grudge against, and how it circles them
 include( "terminator_bigvehicle/sv_sightings.lua" )
 include( "terminator_bigvehicle/sv_wounds.lua" )

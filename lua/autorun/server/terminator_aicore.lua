@@ -5,6 +5,7 @@
 -- positional, every bot every tick, a table of args would be writes and reads the loop doesn't need
 --
 -- each thread is { cor, onDone, whenBusy, onDrop } in myTbl.BehaviourThreads, keyed by name, the body makes them, see the terminator's aicore.lua
+-- a thread thrown away mid work goes through AiCore.DropThread, so its onDrop always runs, one that ends itself, DONE_CLEANUP, doesn't need it
 -- a thread yields a BOT_COROUTINE_RESULTS, or nothing to keep going this tick while there's budget
 -- the yield trackers watch every resume, see terminator_aicore_profilers.lua, the tasks the threads run are terminator_tasks.lua's
 terminator_Extras = terminator_Extras or {}
@@ -77,6 +78,23 @@ local nearDist = 3000
 local nextToDist = 650
 if game.IsDedicated() then
     budgetEveryoneGets = 3
+
+end
+
+--[[------------------------------------
+    Name: AiCore.DropThread
+    Desc: Throws away one of ent's threads, mid work or not, and runs its onDrop, what it set across a yield goes with it.
+        Every drop goes through here, so no drop site has to remember what to clean up.
+    Arg1: Entity | ent |
+    Arg2: table | myTbl |
+    Arg3: string | name | Its key in myTbl.BehaviourThreads.
+--]]------------------------------------
+function AiCore.DropThread( ent, myTbl, name )
+    local threads = myTbl.BehaviourThreads
+    local threadDat = threads and threads[name]
+    if not threadDat then return end
+    threads[name] = nil
+    if threadDat.onDrop then threadDat.onDrop( ent, myTbl ) end
 
 end
 
@@ -173,9 +191,7 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
 
             if noErrors == false then -- something errored in there
                 local stackAfter = debug.traceback( thread )
-                threads[index] = nil
-                -- dropped mid work, it cleans up what it set across a yield
-                if threadDat.onDrop then threadDat.onDrop( ent, myTbl ) end
+                AiCore.DropThread( ent, myTbl, index )
                 result = result or "unknown error"
                 ErrorNoHalt( "TERM ERROR: " .. tostring( ent ) .. " in " .. index .. "\n" .. result .. "\n" .. stackAfter .. "\n" )
                 wasBusy = false

@@ -23,6 +23,7 @@ end
 
 -- see autorun/server/terminator_aicore.lua
 local BOT_COROUTINE_RESULTS = terminator_Extras.BOT_COROUTINE_RESULTS
+local AiCore = terminator_Extras.AiCore
 
 -- demand path updates for 2 movement coroutine completions
 -- otherwise bot would just mosey along with :Approaches, not actually checking if it should jump, or update the current path segment
@@ -39,7 +40,7 @@ function ENT:RejectPathUpdates( myTbl )
 end
 
 -- a path search thrown away mid yield never clears what it set up, see SetupFlankingPath and SetupPath
--- call it wherever the motion coroutine is dropped
+-- the motion thread's onDrop, so AiCore.DropThread runs it
 local function clearSearchState( myTbl )
     myTbl.hunterIsFlanking = nil
     myTbl.flankingIsReallyAngry = nil
@@ -65,7 +66,8 @@ function ENT:RestartMotionCoroutine( myTbl )
 
     end, self:GetClass() )
 
-    clearSearchState( myTbl )
+    -- the old work's gone, it's dropped as far as what it set is concerned
+    motionCor.onDrop( self, myTbl )
 
     -- just in case
     myTbl.debug_MotionCoroutineResets = ( myTbl.debug_MotionCoroutineResets or 0 ) + 1
@@ -111,10 +113,9 @@ function ENT:BehaveUpdate( interval )
 
     if disable then -- make sure we call the Think task callback even if we're disabled
         if not threads.disabledCor then
-            threads.priorityCor = nil
-            threads.motionCor = nil
-            clearSearchState( myTbl )
-            threads.playerControlCor = nil
+            AiCore.DropThread( self, myTbl, "priorityCor" )
+            AiCore.DropThread( self, myTbl, "motionCor" )
+            AiCore.DropThread( self, myTbl, "playerControlCor" )
             threads.disabledCor = {
                 cor = coroutine.create( function( self, myTbl ) myTbl.DisabledBehaviourCoroutine( self, myTbl ) end ),
 
@@ -146,10 +147,9 @@ function ENT:BehaveUpdate( interval )
         self:BehaviourPlayerControlThink( ply )
 
         if not threads.playerControlCor then
-            threads.priorityCor = nil
-            threads.motionCor = nil
-            clearSearchState( myTbl )
-            threads.disabledCor = nil
+            AiCore.DropThread( self, myTbl, "priorityCor" )
+            AiCore.DropThread( self, myTbl, "motionCor" )
+            AiCore.DropThread( self, myTbl, "disabledCor" )
             threads.playerControlCor = {
                 cor = coroutine.create( function( self, myTbl ) myTbl.BehaviourPlayerControlCoroutine( self, myTbl ) end ),
 
@@ -222,16 +222,13 @@ function ENT:BehaveUpdate( interval )
             }
         end
         if updated then
-            threads.disabledCor = nil
-            threads.playerControlCor = nil
+            AiCore.DropThread( self, myTbl, "disabledCor" )
+            AiCore.DropThread( self, myTbl, "playerControlCor" )
 
         end
     end
 end
 
-
--- the coroutines themselves, every tick, see autorun/server/terminator_aicore.lua
-local AiCore = terminator_Extras.AiCore
 
 -- process the threads every tick if we can
 function ENT:Think()

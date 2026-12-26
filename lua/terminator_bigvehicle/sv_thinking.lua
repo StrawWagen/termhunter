@@ -35,25 +35,9 @@ local function timerName( ent )
 
 end
 
--- the tick each brain last thought on, a Tick hook can run before or after the timers, so both sides get checked
-local thoughtOnTick = setmetatable( {}, { __mode = "k" } )
-
---[[---
-    thinking.ThinksThisTick
-    @desc Whether ent's think lands on this tick, already ran or about to, for work that shouldn't stack on top of it.
-    @param ent Entity
-    @return bool
----]]
-function thinking.ThinksThisTick( ent )
-    if thoughtOnTick[ent] == engine.TickCount() then return true end
-    local left = timer.TimeLeft( timerName( ent ) )
-    return left ~= nil and left <= engine.TickInterval()
-
-end
-
 --[[---
     thinking.Start
-    @desc A brain's think, every seconds, until ent's gone. Not while it's dead.
+    @desc A brain's think, every seconds, 0 every tick, until ent's gone. Not while it's dead.
         ai_disabled, it hangs where it is like every npc, noclip and the fliers' tracks would carry it on at its last velocity.
     @param ent Entity
     @param seconds number
@@ -68,7 +52,6 @@ function thinking.Start( ent, seconds, think, frozen )
             return
 
         end
-        thoughtOnTick[ent] = engine.TickCount()
         if ent:Health() <= 0 then return end
         if thinking.AiDisabled() then
             ent:SetLocalVelocity( vecZero )

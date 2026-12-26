@@ -12,6 +12,7 @@ terminator_Extras = terminator_Extras or {}
 -- hit = timing.Wrap( "hit", hit, function( ent, seg, thing ) return thing:GetClass() end ) -- what a spike was doing, worked out before the call
 -- timing.Work( "findFoothold", priced ) -- inside it, what it got through, for the time per unit of work
 -- timing.CountOut( "striders", function() return strider.OutCount end ) -- once, so the report says how many were out
+-- timing.Yield() -- in a body's coroutines, in place of coroutine.yield, so a timed call open across the yield only counts its own coroutine's time
 local timing = terminator_Extras.bigVehicleTiming or {}
 terminator_Extras.bigVehicleTiming = timing
 
@@ -35,11 +36,27 @@ timing.On = false
 timing.StartedAt = timing.StartedAt or SysTime()
 timing.StartedTick = timing.StartedTick or unitCount()
 
--- the timed calls open now, [depth] = { [child name] = seconds it spent in this call }, innermost deepest
+-- the timed calls open now, one stack per coroutine, a body's coroutines interleave, see timing.Yield
+-- childrenAt[depth] = { [child name] = seconds it spent in this call }, innermost deepest
 -- each depth's table is reused, a fresh one a call was garbage charged to the code being timed
+-- paused, pausedKb, what this thread's spent yielded so far, a call open across a yield takes off what passed meanwhile
 -- an error inside a timed call leaves it open, turning timing on again closes them all
-local childrenAt = {}
-local depth = 0
+local mainThread = {} -- coroutine.running() is nil outside any thread
+local stacks = setmetatable( {}, { __mode = "k" } )
+local coroutine_running = coroutine.running
+local coroutine_yield = coroutine.yield
+
+local function stackOf( thread )
+    local key = thread or mainThread
+    local stack = stacks[key]
+    if not stack then
+        stack = { depth = 0, childrenAt = {}, paused = 0, pausedKb = 0 }
+        stacks[key] = stack
+
+    end
+    return stack
+
+end
 
 -- "2 striders out, 1 gunships out"
 local function countsLine()
@@ -113,7 +130,7 @@ local function toggled( on )
         timing.Spikes = {}
         timing.Cycles = {}
         timing.StartedAt, timing.StartedTick = SysTime(), unitCount()
-        depth = 0
+        for key in pairs( stacks ) do stacks[key] = nil end
 
     else
         report()
@@ -144,11 +161,14 @@ local function childrenLine( children )
 
 end
 
-local function finish( name, started, kbBefore, what, ... )
-    local seconds = SysTime() - started
-    local grown = collectgarbage( "count" ) - kbBefore
+local function finish( stack, name, started, kbBefore, pausedBefore, pausedKbBefore, what, ... )
+    local seconds = SysTime() - started - ( stack.paused - pausedBefore )
+    local grown = collectgarbage( "count" ) - kbBefore - ( stack.pausedKb - pausedKbBefore )
+    local childrenAt = stack.childrenAt
+    local depth = stack.depth
     local children = childrenAt[depth]
     depth = math.max( depth - 1, 0 )
+    stack.depth = depth
     local parent = childrenAt[depth]
     if depth > 0 and parent then parent[name] = ( parent[name] or 0 ) + seconds end
 
@@ -184,6 +204,7 @@ end
 --[[---
     timing.Wrap
     @desc fn, timed under name while the convar's on, returns all it returns. Off, it costs a call and a check.
+        fn can yield, through timing.Yield, only the time its own coroutine spent in it counts.
     @param name string
     @param fn function
     @param describe function or nil, given fn's arguments before it runs, a string for what it was doing, listed with its spikes
@@ -193,7 +214,10 @@ function timing.Wrap( name, fn, describe )
     return function( ... )
         if not timing.On then return fn( ... ) end
         local what = describe and describe( ... )
-        depth = depth + 1
+        local stack = stackOf( coroutine_running() )
+        local depth = stack.depth + 1
+        stack.depth = depth
+        local childrenAt = stack.childrenAt
         local children = childrenAt[depth]
         if children then
             for child in pairs( children ) do children[child] = nil end
@@ -204,9 +228,29 @@ function timing.Wrap( name, fn, describe )
         end
         local kb = collectgarbage( "count" )
         local started = SysTime()
-        return finish( name, started, kb, what, fn( ... ) )
+        return finish( stack, name, started, kb, stack.paused, stack.pausedKb, what, fn( ... ) )
 
     end
+end
+
+--[[---
+    timing.Yield
+    @desc coroutine.yield, for every yield a big vehicle's coroutines make, so a timed call open across it doesn't count what ran meanwhile.
+        What it's resumed with is dropped, nothing that yields through it reads that.
+    @param result number or nil, a terminator_Extras.BOT_COROUTINE_RESULTS, nil to carry on this tick while there's time
+---]]
+function timing.Yield( result )
+    if not timing.On then
+        coroutine_yield( result )
+        return
+
+    end
+    local stack = stackOf( coroutine_running() )
+    local from, kb = SysTime(), collectgarbage( "count" )
+    coroutine_yield( result )
+    stack.paused = stack.paused + ( SysTime() - from )
+    stack.pausedKb = stack.pausedKb + ( collectgarbage( "count" ) - kb )
+
 end
 
 --[[---

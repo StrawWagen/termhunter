@@ -69,7 +69,7 @@ Questions only the maintainer can answer, like whether an idea fits, are what a 
 - **A named function, a loop, or a local holding a number, has to earn it.** Shared by entries that would otherwise copy it, needed outside the list, or too long to read inline, like a head that sings, dances and fires lasers.
 
 Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a strider's hidden hull:
-- **Only nextbots attach `ENT.MyExtraModels` themselves.** Anything else, a big vehicle, a prop, attaches it in its client `Initialize`, and again in `OnReloaded`, see Hunter's Glee's `glee_christmas_present`.
+- **Only nextbots attach `ENT.MyExtraModels` themselves.** Anything else, a big vehicle, a prop, attaches it in its client `Initialize`, and again in `OnReloaded`, see Hunter's Glee's `glee_heavyturret`.
 - **Never stick an extra to a bone that's been scaled down to hide it.** Its offset scales with the bone, and lands on the bone's pivot. Place it off something unscaled in `draw` instead.
 - **A `draw` reading its parent's bones calls `SetupBones` on the parent first.** Extras can draw before what they're on, and get last frame's bones, a strider at a run left its toilet behind.
 - **A pulse on top of the entry's `scale` goes in a render matrix, `prop:EnableMatrix( "RenderMultiply", m )`.** The system only sets the model scale when the entry's changes, a `SetModelScale` of your own is never undone, and the entry's scale is lost under it.

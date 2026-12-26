@@ -653,7 +653,7 @@ local function buildChunk( body, key, level )
         for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
 
     end
-    -- a route through it from before now is out of date, see routes.ChunkBuiltAt, stamped as it lands, a route mid build used the old one
+    -- which build this is, a route records the one it read, see routes.ChunkBuiltAt, stamped as it lands, a route mid build used the old one
     chunk.builtAt = CurTime()
     body.chunks[key] = chunk
 
@@ -1035,12 +1035,60 @@ local function attach( body, pos )
     end
 end
 
--- a binary heap of nodes, by key, cheapest on top, every route's
-local heapNodes, heapKeys, heapSize = {}, {}, 0
+-- one search's state, Route's and Flood's alike
+-- a search in a coroutine yields as it goes, so several can be part way at once, each has its own
+-- pooled, its tables emptied and kept, a table per node would be garbage every route
+-- one dropped part way, its coroutine killed, is never handed back, the collector has it
+local searchPool = {}
 
-local function heapPush( node, key )
-    heapSize = heapSize + 1
-    local i = heapSize
+local function newSearch()
+    return {
+        heapNodes = {}, -- a binary heap of nodes, by heapKeys, cheapest on top
+        heapKeys = {},
+        heapSize = 0,
+        startNode = {}, -- stand ins for the start and goal spots
+        goalNode = {},
+        startDist = {},
+        startParent = {},
+        goalDist = {},
+        goalParent = {},
+        gScore = {},
+        closed = {},
+        cameFrom = {}, -- [node] = the node it was reached from
+        cameBy = {}, -- [node] = the path of that move, see relax
+        goalPos = nil, -- what the estimate's toward, see beginSearch
+    }
+end
+
+local function takeSearch()
+    local search = table.remove( searchPool )
+    if search then return search end
+    return newSearch()
+
+end
+
+local function giveBack( search )
+    table.Empty( search.heapNodes )
+    table.Empty( search.heapKeys )
+    search.heapSize = 0
+    table.Empty( search.startDist )
+    table.Empty( search.startParent )
+    table.Empty( search.goalDist )
+    table.Empty( search.goalParent )
+    table.Empty( search.gScore )
+    table.Empty( search.closed )
+    table.Empty( search.cameFrom )
+    table.Empty( search.cameBy )
+    search.goalPos = nil
+    search.goalNode.pos = nil
+    searchPool[#searchPool + 1] = search
+
+end
+
+local function heapPush( search, node, key )
+    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
+    local i = search.heapSize + 1
+    search.heapSize = i
     while i > 1 do
         local parent = math_floor( i / 2 )
         if heapKeys[parent] <= key then break end
@@ -1052,13 +1100,16 @@ local function heapPush( node, key )
 
 end
 
-local function heapPop()
+local function heapPop( search )
+    local heapSize = search.heapSize
     if heapSize == 0 then return end
 
+    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
     local top = heapNodes[1]
     local lastNode, lastKey = heapNodes[heapSize], heapKeys[heapSize]
     heapNodes[heapSize] = nil
     heapSize = heapSize - 1
+    search.heapSize = heapSize
     if heapSize == 0 then return top end
 
     local i = 1
@@ -1076,28 +1127,22 @@ local function heapPop()
 
 end
 
--- one search's state, set as it starts, Route's and Flood's alike
-local startNode, goalNode = {}, {} -- stand ins for the start and goal spots
-local startDist, startParent, goalDist, goalParent = {}, {}, {}, {}
-local gScore, closed = {}, {}
--- [node] = the node it was reached from, and the path of that move, kept across searches, a table per node would be garbage every route
-local cameFrom, cameBy = {}, {}
-local goalPos -- what the estimate's toward, see beginSearch
-
 -- path, a route's points for the move, or "start", "goal" or "direct", worked out only for the route that's kept
-local function relax( node, g, previous, path )
-    if closed[node] then return end
+local function relax( search, node, g, previous, path )
+    if search.closed[node] then return end
+    local gScore = search.gScore
     local known = gScore[node]
     if known and known <= g then return end
 
     gScore[node] = g
-    cameFrom[node], cameBy[node] = previous, path
-    heapPush( node, goalPos and g + node.pos:Distance( goalPos ) or g )
+    search.cameFrom[node], search.cameBy[node] = previous, path
+    local goalPos = search.goalPos
+    heapPush( search, node, goalPos and g + node.pos:Distance( goalPos ) or g )
 
 end
 
 local function noRoute( status )
-    return { status = status, points = {}, cost = 0, keys = {} }
+    return { status = status, points = {}, cost = 0, keys = {}, versions = {} }
 
 end
 
@@ -1112,55 +1157,56 @@ end
 
 -- a search from the spot from attaches to, the ends of that spot's island relaxed
 -- goal, Vector, what the estimate's toward, nil for a Flood, it spreads out cheapest first
--- returns the start chunk and spot index, or, when there's nowhere to start, nil, nil and the result to hand back
+-- returns the search, its startChunk and startIndex set, or, when there's nowhere to start, nil and the result to hand back
 local function beginSearch( body, from, costs, goal )
     local startChunk, startIndex = attach( body, from )
     if not startChunk then
         local key = chunkKey( chunkAt( body, from ) )
-        if body.chunks[key] then return nil, nil, noRoute( "none" ) end
+        if body.chunks[key] then return nil, noRoute( "none" ) end
         requestAround( body, key )
-        return nil, nil, noRoute( "pending" )
+        return nil, noRoute( "pending" )
 
     end
 
-    table.Empty( gScore )
-    table.Empty( cameFrom )
-    table.Empty( cameBy )
-    table.Empty( closed )
-    table.Empty( heapNodes )
-    heapSize = 0
-    goalPos = goal
-    spread( body, startChunk, startIndex, startDist, startParent )
+    local search = takeSearch()
+    search.body, search.from = body, from
+    search.startChunk, search.startIndex = startChunk, startIndex
+    search.goalPos = goal
+    -- spread never yields, its heap's every spread's own, see Within a chunk
+    spread( body, startChunk, startIndex, search.startDist, search.startParent )
 
+    local startDist = search.startDist
     local startIsland = startChunk.island[startIndex]
     local perStep = body.spacing * chunkCost( startChunk, costs )
     for _, e in ipairs( startChunk.ends ) do
-        if e.island == startIsland then relax( e, startDist[e.index] * perStep, startNode, "start" ) end
+        if e.island == startIsland then relax( search, e, startDist[e.index] * perStep, search.startNode, "start" ) end
 
     end
-    return startChunk, startIndex
+    return search
 
 end
 
 -- on from node, to the other ends of its island, and across its portal
-local function expand( body, node, g, costs )
+local function expand( search, node, g, costs )
+    local body = search.body
     local cost = chunkCost( node.chunk, costs )
-    for _, edge in ipairs( node.edges ) do relax( edge.to, g + edge.cost * cost, node, edge.path ) end
+    for _, edge in ipairs( node.edges ) do relax( search, edge.to, g + edge.cost * cost, node, edge.path ) end
     local partner = node.partner
     if partner then
         local crossing = stepCost( node.chunk.spotCosts[node.index] or 1, partner.chunk.spotCosts[partner.index] or 1, body.changeSteps )
-        relax( partner, g + crossing * body.spacing, node, node.crossing )
+        relax( search, partner, g + crossing * body.spacing, node, node.crossing )
 
     end
 
 end
 
--- the points from the start to target, each a new Vector, and [i] = the key of the chunk walked through to reach points[i]
--- search is the route's own, { body, from, to, startChunk, startIndex, goalChunk, goalIndex }
+-- the points from the start to target, each a new Vector, [i] = the key of the chunk walked through to reach points[i]
+-- and [key] = that chunk's builtAt as the search read it, see routes.ChunkBuiltAt
 local function routePoints( search, target )
     local body = search.body
     local moves = {}
     local node = target
+    local startNode, cameFrom, cameBy = search.startNode, search.cameFrom, search.cameBy
     while node ~= startNode do
         local previous = cameFrom[node]
         moves[#moves + 1] = { reached = node, previous = previous, path = cameBy[node] }
@@ -1171,33 +1217,35 @@ local function routePoints( search, target )
     local startChunk = search.startChunk
     local points = { Vector( search.from ), spotPos( body, startChunk, search.startIndex ) }
     local keys = { startChunk.key, startChunk.key }
+    local versions = { [startChunk.key] = startChunk.builtAt }
     for i = #moves, 1, -1 do
         local move = moves[i]
         local path = move.path
         if path == "start" then
-            path = pathPoints( body, startChunk, startParent, move.reached.index, true )
+            path = pathPoints( body, startChunk, search.startParent, move.reached.index, true )
 
         elseif path == "goal" then
-            path = pathPoints( body, search.goalChunk, goalParent, move.previous.index, false )
+            path = pathPoints( body, search.goalChunk, search.goalParent, move.previous.index, false )
 
         elseif path == "direct" then
-            path = pathPoints( body, startChunk, startParent, search.goalIndex, true )
+            path = pathPoints( body, startChunk, search.startParent, search.goalIndex, true )
 
         end
         -- the goal's a stand in with no chunk, its path is in the goal's chunk, or the start's for a direct one
         local walked = move.reached.chunk or ( move.path == "direct" and startChunk or search.goalChunk )
+        versions[walked.key] = walked.builtAt
         for _, point in ipairs( path ) do
             points[#points + 1] = Vector( point )
             keys[#points] = walked.key
 
         end
     end
-    if target == goalNode then
+    if target == search.goalNode then
         points[#points + 1] = Vector( search.to )
         keys[#points] = keys[#points - 1]
 
     end
-    return points, keys
+    return points, keys, versions
 
 end
 
@@ -1222,47 +1270,69 @@ local function bodyNamed( name )
 
 end
 
+-- in a coroutine, every searchYieldEvery nodes opened, a PATHING yield, every bot's pathing shares one budget, see AiCore.ThinkThreads
+-- outside one, a console command's, it runs straight through
+-- the graph can change while it's yielded, what it read stays whole, the old chunk's ends still join up, a route's versions says it's stale
+-- the results are looked up here, autorun/server/terminator_aicore.lua loads after this file
+-- returns false when it yielded and stillWanted, nil for always, says it's no longer wanted, the terminator's term_cancelPathGen
+local function carryOn( opened, yields, stillWanted )
+    if not yields or opened % routesCfg.searchYieldEvery ~= 0 then return true end
+    timing.Yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
+    return not stillWanted or stillWanted()
+
+end
+
 --[[---
     routes.Route
     @desc The cheapest way the body can get from one place to another, over what's built of its graph so far.
         Ask again as it goes, it bakes further each time it can't get there.
+        In a coroutine it yields as it goes, see carryOn, outside one it runs straight through.
     @param name string, the body's, see Register
     @param from Vector
     @param to Vector
     @param costs table or nil, your own, [chunkKey] = extra, moving through that chunk costs 1 + extra times more
         every extra 0 or more, the estimate needs it. Your own, so one body's lessons never reroute another.
-    @return table, { status, points, cost, keys }
+    @param stillWanted function or nil, asked after every yield, false and it stops, "cancelled"
+    @return table, { status, points, cost, keys, versions }
         status, "found", all the way to a spot near to.
             "partial", to the end of what's built that looks cheapest, it's asked for what's past there.
             "pending", nothing's built where it starts, it's asked for that.
             "none", it can't get anywhere from there, or can't start at all.
+            "cancelled", stillWanted said no part way.
         points, Vectors from from to to, or to where a partial route stops, the turns only, empty when there's no route.
         cost, of the points, 0 when there are none.
         keys, [i] = the key of the chunk walked through to reach points[i], for a costs table, see routes.ChunkKeyAt.
+        versions, [key] = each of those chunks' routes.ChunkBuiltAt as the search read it, a different one now, the route's out of date there.
 ---]]
-function routes.Route( name, from, to, costs )
+function routes.Route( name, from, to, costs, stillWanted )
     local body = bodyNamed( name )
+    local yields = coroutine.running() ~= nil
 
     local goalChunk, goalIndex = attach( body, to )
     local goalIsland = goalChunk and goalChunk.island[goalIndex]
-    goalNode.pos = goalChunk and spotPos( body, goalChunk, goalIndex ) or to
+    local goalPos = goalChunk and spotPos( body, goalChunk, goalIndex ) or to
 
-    local startChunk, startIndex, failed = beginSearch( body, from, costs, goalNode.pos )
-    if failed then return failed end
-    local search = { body = body, from = from, to = to, startChunk = startChunk, startIndex = startIndex, goalChunk = goalChunk, goalIndex = goalIndex }
+    local search, failed = beginSearch( body, from, costs, goalPos )
+    if not search then return failed end
+    search.to, search.goalChunk, search.goalIndex = to, goalChunk, goalIndex
+    local goalNode = search.goalNode
+    goalNode.pos = goalPos
 
     local spacing = body.spacing
-    if goalChunk then spread( body, goalChunk, goalIndex, goalDist, goalParent ) end
+    local startChunk, startIndex = search.startChunk, search.startIndex
+    local goalDist = search.goalDist
+    if goalChunk then spread( body, goalChunk, goalIndex, goalDist, search.goalParent ) end
     if goalChunk == startChunk and goalIsland == startChunk.island[startIndex] then
-        relax( goalNode, startDist[goalIndex] * spacing * chunkCost( startChunk, costs ), startNode, "direct" )
+        relax( search, goalNode, search.startDist[goalIndex] * spacing * chunkCost( startChunk, costs ), search.startNode, "direct" )
 
     end
 
     local found = false
     local stubs = {} -- in the order they're reached, so cheapest first
     local opened = 0 -- for the timing report, its us/work is a node's cost, and work per call how far each search spread
+    local closed, gScore = search.closed, search.gScore
     while true do
-        local node = heapPop()
+        local node = heapPop( search )
         if not node then break end
         if node == goalNode then
             found = true
@@ -1276,32 +1346,42 @@ function routes.Route( name, from, to, costs )
         local g = gScore[node]
         if not node.partner then stubs[#stubs + 1] = node end
 
-        expand( body, node, g, costs )
+        expand( search, node, g, costs )
         local chunk = node.chunk
         if chunk == goalChunk and node.island == goalIsland then
-            relax( goalNode, g + goalDist[node.index] * spacing * chunkCost( chunk, costs ), node, "goal" )
+            relax( search, goalNode, g + goalDist[node.index] * spacing * chunkCost( chunk, costs ), node, "goal" )
+
+        end
+        if not carryOn( opened, yields, stillWanted ) then
+            giveBack( search )
+            return noRoute( "cancelled" )
 
         end
     end
 
     if timing.On then timing.Work( "routes.Route", opened ) end
+    local result
     if found then
-        local points, keys = routePoints( search, goalNode )
-        return { status = "found", points = points, cost = gScore[goalNode], keys = keys }
+        local points, keys, versions = routePoints( search, goalNode )
+        result = { status = "found", points = points, cost = gScore[goalNode], keys = keys, versions = versions }
 
+    else
+        expandStubs( body, stubs )
+        local best = stubs[1]
+        if best then
+            local points, keys, versions = routePoints( search, best )
+            result = { status = "partial", points = points, cost = gScore[best], keys = keys, versions = versions }
+
+        else
+            result = noRoute( "none" )
+
+        end
     end
-
-    expandStubs( body, stubs )
-    local best = stubs[1]
-    if not best then return noRoute( "none" ) end
-    local points, keys = routePoints( search, best )
-    return { status = "partial", points = points, cost = gScore[best], keys = keys }
+    giveBack( search )
+    return result
 
 end
 routes.Route = timing.Wrap( "routes.Route", routes.Route )
-
--- what Flood hands score, refilled for every end
-local floodInfo = {}
 
 --[[---
     routes.Flood
@@ -1309,6 +1389,7 @@ local floodInfo = {}
         It spreads out cheapest first and scores every end it reaches, where routes come into or leave an island, every chunk face it can cross.
         For picking where to go, wandering, searching, the terminator's findValidNavResult.
         It never asks for more to be built, a route toward a frontier end does, see routes.Route.
+        In a coroutine it yields as it goes, as routes.Route does.
     @param name string, the body's, see Register
     @param args table
         from, Vector, where it starts.
@@ -1319,22 +1400,26 @@ local floodInfo = {}
             chunkKey, number, the chunk it's in, see routes.ChunkKeyAt.
             frontier, bool, it faces a chunk that isn't built, nobody's looked past it yet.
             multiplier, number, what moving through its chunk costs, open ground is lowest, see weights in routes.Register.
-            It mustn't call routes.Route or routes.Flood, they share the search.
         costs, table, optional, your own extra cost per chunk, as routes.Route's.
-    @return table, { status, pos, points, cost, keys }, as routes.Route's, pos the place picked
-        status, "found", "pending" when nothing's built where it starts, "none" when nothing reached scored.
+        stillWanted, function, optional, as routes.Route's.
+    @return table, { status, pos, points, cost, keys, versions }, as routes.Route's, pos the place picked
+        status, "found", "pending" when nothing's built where it starts, "none" when nothing reached scored, "cancelled".
 ---]]
 function routes.Flood( name, args )
     local body = bodyNamed( name )
     local costs = args.costs
+    local yields = coroutine.running() ~= nil
 
-    local startChunk, startIndex, failed = beginSearch( body, args.from, costs, nil )
-    if failed then return failed end
+    local search, failed = beginSearch( body, args.from, costs, nil )
+    if not search then return failed end
 
     local most, score = args.most, args.score
+    local info = {}
     local best, bestScore
+    local opened = 0
+    local closed, gScore = search.closed, search.gScore
     while true do
-        local node = heapPop()
+        local node = heapPop( search )
         if not node then break end
         if closed[node] then continue end
 
@@ -1342,23 +1427,36 @@ function routes.Flood( name, args )
         -- with no estimate the heap is in cost order, everything left costs more
         if g > most then break end
         closed[node] = true
+        opened = opened + 1
 
         local chunk = node.chunk
-        floodInfo.pos = node.pos
-        floodInfo.cost = g
-        floodInfo.chunkKey = chunk.key
-        floodInfo.frontier = not node.partner
-        floodInfo.multiplier = chunk.multiplier
-        local scored = score( floodInfo )
+        info.pos = node.pos
+        info.cost = g
+        info.chunkKey = chunk.key
+        info.frontier = not node.partner
+        info.multiplier = chunk.multiplier
+        local scored = score( info )
         if scored and ( not bestScore or scored > bestScore ) then best, bestScore = node, scored end
 
-        expand( body, node, g, costs )
+        expand( search, node, g, costs )
+        if not carryOn( opened, yields, args.stillWanted ) then
+            giveBack( search )
+            return noRoute( "cancelled" )
 
+        end
     end
 
-    if not best then return noRoute( "none" ) end
-    local points, keys = routePoints( { body = body, from = args.from, startChunk = startChunk, startIndex = startIndex }, best )
-    return { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], keys = keys }
+    local result
+    if best then
+        local points, keys, versions = routePoints( search, best )
+        result = { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], keys = keys, versions = versions }
+
+    else
+        result = noRoute( "none" )
+
+    end
+    giveBack( search )
+    return result
 
 end
 routes.Flood = timing.Wrap( "routes.Flood", routes.Flood )
@@ -1377,7 +1475,7 @@ end
 
 --[[---
     routes.ChunkBuiltAt
-    @desc When the body's chunk was last built, nil once it's gone. A route through it from before then is out of date.
+    @desc When the body's chunk was last built, nil once it's gone. Not what a route's versions says it read, the route's out of date there.
     @param name string, the body's, see Register
     @param key number, a route's keys are these, see routes.ChunkKeyAt
     @return number or nil, CurTime

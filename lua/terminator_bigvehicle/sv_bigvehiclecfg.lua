@@ -36,12 +36,14 @@ define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
     buildSecondsPerTick = 0.002, -- building the routes, shared by every body
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
+    -- a search in a coroutine yields every this many nodes it opens, every yield's one of the pathing budget every bot shares
+    searchYieldEvery = 16,
     -- a chunk whose footholds changed is built again once they've stopped changing this long
     -- props tumbling and a wall coming down change them over and over, every rebuild in between was thrown away
     settleSeconds = 0.5,
 } )
 
--- walking a route, see sv_routewayfinder.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
+-- walking a route, see sv_routepathfinder.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
 define( "RouteWalk", {
     -- a chunk it got stuck in costs this much more, then flagged again while that's on, one per flag tier, see flagSeconds in terminator_paths.lua
     flagCosts = { 2, 10 },

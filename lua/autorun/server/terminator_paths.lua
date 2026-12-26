@@ -1,16 +1,20 @@
--- the path follower, for anything with a wayfinder to search and check lines with, terminators and big vehicles alike, see PATH_REWRITE_PLAN.md
+-- the path follower, for anything with a pathfinder to build paths and check lines with, terminators and big vehicles alike, see PATH_REWRITE_PLAN.md
 -- the task asks where to go, the follower takes it from there, and says how it's going, "moving", "arrived", or "failed" and why
 --
--- terminator_Extras.Paths.Init( ent, wayfinder ) -- first thing when it spawns, readies its tables, wayfinder is how it searches, see Wayfinders
+-- terminator_Extras.Paths.Init( ent, pathfinder ) -- first thing when it spawns, readies its tables, pathfinder is how it builds paths, see Pathfinders
 -- terminator_Extras.Paths.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the methods without a copy each
 --
--- if myTbl.PathWantsGoal( self, myTbl, "movement_wander", pos ) then
---     myTbl.PathGo( self, myTbl, { owner = "movement_wander", pos = pos } )
+-- every think, data is the task's own, see StartTask in terminator_tasks.lua, the plan's that task's
+-- local status, reason = myTbl.PathTo( self, myTbl, { parentTask = data, pos = pos } )
+-- if status == "moving" then
+--     local approach = myTbl.PathApproach( self, myTbl ) -- where to head, for a body that moves itself
+-- elseif status == "failed" then
+--     -- no path, it drives itself straight there, the map will always surprise us, keep calling PathTo
 -- end
--- local status, reason = myTbl.PathFollow( self, myTbl, "movement_wander" ) -- every think
--- local aim = myTbl.PathAim( self, myTbl ) -- where to head, for a body that moves itself
 --
--- start at PathFollow, Following is what it does every think, Stuck is getting free
+-- PathTo is PathWantsGoal, PathBuild and PathFollow in one, they're there for a task that needs them apart
+--
+-- start at PathFollow, Following is what it does every think, Stuck is unstucking
 -- a task that ends lets go of the plan it owns, see terminator_tasks.lua's endTask
 -- terminator_debug_paths draws every plan, see Debugging
 terminator_Extras = terminator_Extras or {}
@@ -22,65 +26,70 @@ local entMeta = FindMetaTable( "Entity" )
 local CurTime = CurTime
 
 --[[------------------------------------
-    Wayfinders
-    what a body searches over, and how it checks a line, handed to Init, kept, not copied
-    a wayfinder doesn't know the follower, the follower doesn't know the wayfinder, a crossing's key is only ever handed back
+    Pathfinders
+    what a body builds its paths over, and how it checks a line, handed to Init, kept, not copied
+    a pathfinder doesn't know the follower, the follower doesn't know the pathfinder, a crossing's key is only ever handed back
 
-    Search( ent, from, to, flags ), returns { status, points, keys }, anything else on it is the wayfinder's own
+    Build( ent, from, to, flags, stillWanted ), returns { status, points, keys }, anything else on it is the pathfinder's own
         status, "found", "partial" to the end of what it knows, "pending" nothing known where it starts yet, "none" no way there
+            "cancelled", stillWanted said no, the terminator's term_cancelPathGen
         points, Vectors, from where it starts, the corners to walk
         keys, [i] = the crossing into points[i], what a flag goes on
-        flags, [key] = { tier, expires }, every crossing it got stuck on, the wayfinder prices them
-    Clear( ent, a, b ), bool, whether it can head straight from a to b
+        flags, [key] = { tier, expires }, every crossing it got stuck on, the pathfinder prices them
+        stillWanted, function(), bool, a build that yields asks it as it goes, false and it stops
+        in a coroutine it can yield, the plan it's for only takes what it found once it's done, see build
+    CanWalkLineTo( ent, pos ), bool, whether it can head straight from where it is to pos
     LookAhead( ent ), number, how far along the plan it heads for, further at speed
-    Changed( ent, plan ), bool, optional, what the plan was built from has changed since plan.builtAt
-    OnStuck( ent, pos, aim ), optional, it's getting nowhere, anything the wayfinder can look at again
+    Changed( ent, plan ), bool, optional, what plan.found was built from has changed since
+    SameGoal( ent, a, b ), bool, optional, whether two goals are the same place, a new plan there keeps the stuck clock, see Stuck
+    OnStuck( ent, pos, approach ), optional, it's getting nowhere, anything the pathfinder can look at again
     Arrived( ent, pos, goal, radius ), bool, optional, whether pos counts as at the task's goal, straight line distance without one
     Reached( ent, pos, corner, radius ), bool, optional, the same for a corner of its plan, or where it's backing off to
         a body that stands off what holds it, its corners up where it'd stand, measures across what holds it
     DrawKey( ent, key, flag, duration ), optional, where a flagged crossing is, for Paths.Draw
-    flags, table, optional, one store every body on this wayfinder shares, without one each keeps its own
+    flags, table, optional, one store every body on this pathfinder shares, without one each keeps its own
     cfg, table, optional, numbers that differ from Paths.Defaults
 --------------------------------------]]
 
--- a wayfinder's cfg falls back to these, refilled in place, so it still does after a save
+-- a pathfinder's cfg falls back to these, refilled in place, so it still does after a save
 local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     tolerance = 50, -- this close to the goal, it's arrived
     reachedWithin = 100, -- this close to a corner, it's on to the next, this close to where it's backing off to, it's there
-    aimCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few Clears
-    aimChecks = 4, -- Clears a look at most, spread over the corners in reach, furthest first
-    -- a corner further on is only headed straight for when the straight line's at least this share of the plan's way there
-    -- shorter, the plan goes round something, down a wall, across a street and up the next, and a line through the air between has nothing in the way
-    -- a plan stepping diagonally over a grid is at most ~1.4 times the straight line, so 0.7 still cuts those
+    approachCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few CanWalkLineTos
+    approachChecks = 4, -- CanWalkLineTos a look at most, spread over the corners in reach, furthest first
+    -- a corner further on is only headed straight for when the plan's way there is no longer than the grid walk of the straight line, over this
+    -- longer, the plan goes round something, down a wall, across a street and up the next, and a line through the air between has nothing in the way
+    -- the grid walk, |dx| + |dy| + |dz|, is what a plan stepping diagonally over the grid costs, on any number of axes, so those always cut
+    -- a rough guess on purpose, not a check it could be held all along the line
     leastStraightShare = 0.7,
-    replanCheckSeconds = 0.5, -- how often it asks whether the plan needs searching again
+    replanCheckSeconds = 0.5, -- how often it asks whether the plan needs building again
     -- a goal that's moved this far, or this share of how far off it is, a far goal can drift further, wants a new plan
-    regoalLeast = 150,
-    regoalShare = 0.25,
-    unreachableSeconds = 3, -- failed, it won't search for that goal again for this long
+    repathLeast = 150,
+    repathShare = 0.25,
+    unreachableSeconds = 3, -- failed, it won't build for that goal again for this long
     -- getting nowhere, no nearer by progressDistance in noProgressSeconds, see Stuck
     noProgressSeconds = 10,
     progressDistance = 100,
     backOffDistance = 200, -- back over what it just walked
-    backOffSeconds = 6, -- backing off, it gives up and searches again after this
-    mostRecoveries = 3, -- getting free this many times inside recoveryWindowSeconds, it gives up, "stuck"
-    recoveryWindowSeconds = 30,
-    stuckSeconds = 5, -- given up, it won't search again for this long
+    backOffSeconds = 6, -- backing off, it gives up and builds again after this
+    mostUnstucks = 3, -- unstucking this many times inside unstuckWindowSeconds, it gives up, "stuck"
+    unstuckWindowSeconds = 30,
+    stuckSeconds = 5, -- given up, it won't build again for this long
     followGapSeconds = 1, -- not followed this long, nothing was trying to move it, getting nowhere starts over
 } )
 
 --[[------------------------------------
     Flags
-    every crossing it got stuck on, one store per wayfinder if it shares one, otherwise each body's own
-    the wayfinder prices them, it only ever sees the ones still on
+    every crossing it got stuck on, one store per pathfinder if it shares one, otherwise each body's own
+    the pathfinder prices them, it only ever sees the ones still on
 --------------------------------------]]
 
 -- how long a flag's on, then flagged again while it's still on, the terminator's flagConnectionAsShit
--- a wayfinder prices each tier, see RouteWalk.flagCosts in sv_bigvehiclecfg.lua
+-- a pathfinder prices each tier, see RouteWalk.flagCosts in sv_bigvehiclecfg.lua
 local flagSeconds = { 120, 520 }
 
 local function flagsOf( myTbl )
-    return myTbl.m_PathWayfinder.flags or myTbl.m_PathFlags
+    return myTbl.m_Pathfinder.flags or myTbl.m_PathFlags
 
 end
 
@@ -103,30 +112,37 @@ end
 --[[------------------------------------
     The plan
     myTbl.m_PathPlan, one per body, a body has one body
-    request, the table Go was handed, owner, pos, tolerance
-    found, what the wayfinder's Search handed back, status, points, keys
+    request, the table PathBuild was handed, parentTask, pos, tolerance
+    found, what the pathfinder's Build handed back, status, points, keys
     index, the corner it's heading for, points[1] is where it started
     leftFrom, [i] = how far it is along the corners from points[i] to the end
-    aim, where it's heading this think
+    approach, where it's heading this think
     failed, why it can't, until failedUntil, then WantsGoal asks for another go
-    recovering, getting free, see Stuck
+    unstucking, see Stuck
+    outdated, why it wants the same request built again, the next think does it, see PathFollow
 --------------------------------------]]
 
--- whether pos counts as at goal, or at corner, the wayfinder's say, see Wayfinders
-local function arrived( self, wayfinder, pos, goal, radius )
-    if wayfinder.Arrived then return wayfinder.Arrived( self, pos, goal, radius ) end
+-- the name of the task the request's for, what Paths.Release is handed
+local function taskOf( request )
+    return request.parentTask.myTaskName
+
+end
+
+-- whether pos counts as at goal, or at corner, the pathfinder's say, see Pathfinders
+local function arrived( self, pathfinder, pos, goal, radius )
+    if pathfinder.Arrived then return pathfinder.Arrived( self, pos, goal, radius ) end
     return pos:DistToSqr( goal ) <= radius * radius
 
 end
 
-local function reached( self, wayfinder, pos, corner, radius )
-    if wayfinder.Reached then return wayfinder.Reached( self, pos, corner, radius ) end
+local function reached( self, pathfinder, pos, corner, radius )
+    if pathfinder.Reached then return pathfinder.Reached( self, pos, corner, radius ) end
     return pos:DistToSqr( corner ) < radius * radius
 
 end
 
 -- how far it has left, along the corners, or straight to the goal without any
-local function leftToGo( plan, pos )
+local function distanceToGoal( plan, pos )
     local points = plan.found.points
     local index = plan.index
     if index < 1 then return pos:Distance( plan.request.pos ) end
@@ -134,21 +150,36 @@ local function leftToGo( plan, pos )
 
 end
 
-local function search( self, myTbl, plan )
-    local now = CurTime()
-    local cfg = myTbl.m_PathWayfinder.cfg
-    local flags = flagsOf( myTbl )
-    pruneFlags( flags, now )
+-- the request as it's kept, a copy, the task's own can change after, a goal Vector it moves included
+local function keep( myTbl, request )
+    local kept = {}
+    for key, value in pairs( request ) do kept[key] = value end
+    kept.pos = Vector( request.pos )
+    kept.tolerance = request.tolerance or myTbl.m_Pathfinder.cfg.tolerance
+    return kept
 
-    local pos = self:GetPos()
-    local oldLeft = plan.progressSince and leftToGo( plan, pos )
-    local found = myTbl.m_PathWayfinder.Search( self, pos, plan.request.pos, flags )
+end
+
+-- a fresh plan for request, kept already, the pathfinder's build, then what it found, all at once
+-- the build can yield, the plan it'd replace is still the one followed and read meanwhile, see PathApproach
+-- PathStop, the task ending, or another build starting while it's yielded cancels it, see Paths.Release
+-- returns the plan, nil cancelled
+local function build( self, myTbl, request )
+    local cfg = myTbl.m_Pathfinder.cfg
+    local flags = flagsOf( myTbl )
+    pruneFlags( flags, CurTime() )
+
+    local plan = { request = request }
+    myTbl.m_PathBuilding = plan
+    local found = myTbl.m_Pathfinder.Build( self, self:GetPos(), request.pos, flags, function() return myTbl.m_PathBuilding == plan end )
+    if myTbl.m_PathBuilding ~= plan then return end
+    myTbl.m_PathBuilding = nil
+    -- from here nothing yields
+    local now = CurTime()
     plan.found = found
-    plan.builtAt = now
     plan.index = math.min( 2, #found.points )
-    plan.nextAim = 0
+    plan.nextApproach = 0
     plan.nextReplanCheck = now + cfg.replanCheckSeconds
-    plan.failed = nil
 
     local points = found.points
     local leftFrom = {}
@@ -160,26 +191,46 @@ local function search( self, myTbl, plan )
 
     end
     plan.leftFrom = leftFrom
-    plan.aim = points[plan.index] and Vector( points[plan.index] ) or Vector( plan.request.pos )
-
-    -- how far it has left means something else on a new plan, a partial one's shorter than the found one after it
-    -- the best moves by the difference, so it keeps what it's earned, and the clock keeps running, searching again isn't getting anywhere
-    if oldLeft then plan.progressBest = plan.progressBest + leftToGo( plan, pos ) - oldLeft end
+    plan.approach = points[plan.index] and Vector( points[plan.index] ) or Vector( request.pos )
 
     if found.status == "none" then
         plan.failed = "unreachable"
         plan.failedUntil = now + cfg.unreachableSeconds
 
     end
+    return plan
+
+end
+
+-- whether two goals are the same place, the pathfinder's SameGoal, the same spot without one
+local function sameGoal( self, pathfinder, a, b )
+    if a == b then return true end
+    return pathfinder.SameGoal ~= nil and pathfinder.SameGoal( self, a, b )
+
+end
+
+-- the new plan in place of the old, the stuck clock carries on for the same task and the same place, see Stuck
+-- how far it has left means something else on the new plan, the best moves by the difference, so it keeps what it's earned
+-- a failed one's clock was on the straight line to the goal, see stuckStraightAt, it starts over
+local function takeOver( self, myTbl, old, new )
+    myTbl.m_PathPlan = new
+    if not old or old.failed or not old.progressSince or taskOf( old.request ) ~= taskOf( new.request ) then return end
+    if not sameGoal( self, myTbl.m_Pathfinder, old.request.pos, new.request.pos ) then return end
+
+    local pos = self:GetPos()
+    new.progressSince = old.progressSince
+    new.progressBest = old.progressBest + distanceToGoal( new, pos ) - distanceToGoal( old, pos )
+
 end
 
 --[[------------------------------------
     Stuck
-    no nearer for a while, it flags the crossing it's failing, the wayfinder prices it, the next search goes round
-    then it backs off over what it just walked, it knows it can, and searches again from there, the task just keeps getting "moving"
-    getting free too often too quickly, it gives up, "failed", "stuck"
+    no nearer for a while, it flags the crossing it's failing, the pathfinder prices it, the next build goes round
+    then it backs off over what it just walked, it knows it can, and builds again from there, the task just keeps getting "moving"
+    unstucking too often too quickly, it gives up, "failed", "stuck"
     it audits, it only asks whether it got nearer, never why not, a body excused while busy got stuck in a loop of being busy
     only something else taking over moving it holds the clock, see PathHold
+    a new plan to the same place keeps the clock, see takeOver, a goal that keeps moving, a chase, still gets stuck
 --------------------------------------]]
 
 -- walking back over the corners behind index, backOffDistance from pos
@@ -199,17 +250,17 @@ local function backOffTo( plan, pos, distance )
 
 end
 
-local function startRecovering( self, myTbl, plan, pos, now )
-    local cfg = myTbl.m_PathWayfinder.cfg
+local function startUnstucking( self, myTbl, plan, pos, now )
+    local cfg = myTbl.m_Pathfinder.cfg
 
-    local recoveries = myTbl.m_PathRecoveries
-    for i = #recoveries, 1, -1 do
-        if now - recoveries[i] > cfg.recoveryWindowSeconds then table.remove( recoveries, i ) end
+    local unstucks = myTbl.m_PathUnstucks
+    for i = #unstucks, 1, -1 do
+        if now - unstucks[i] > cfg.unstuckWindowSeconds then table.remove( unstucks, i ) end
 
     end
-    recoveries[#recoveries + 1] = now
+    unstucks[#unstucks + 1] = now
     flag( myTbl, plan.found.keys[plan.index], now )
-    if #recoveries > cfg.mostRecoveries then
+    if #unstucks > cfg.mostUnstucks then
         plan.failed = "stuck"
         plan.failedUntil = now + cfg.stuckSeconds
         return
@@ -218,18 +269,18 @@ local function startRecovering( self, myTbl, plan, pos, now )
 
     local to = backOffTo( plan, pos, cfg.backOffDistance )
     if not to then
-        search( self, myTbl, plan )
+        plan.outdated = "cornered"
         return
 
     end
-    plan.recovering = { to = to, giveUpAt = now + cfg.backOffSeconds }
-    plan.aim = Vector( to )
+    plan.unstucking = { to = to, giveUpAt = now + cfg.backOffSeconds }
+    plan.approach = Vector( to )
 
 end
 
 -- whether it's got nowhere for a while, the clock starts over while it's held
 local function noProgress( myTbl, plan, left, now )
-    local cfg = myTbl.m_PathWayfinder.cfg
+    local cfg = myTbl.m_Pathfinder.cfg
     if now < myTbl.m_PathHeldUntil or not plan.progressSince or left < plan.progressBest - cfg.progressDistance then
         plan.progressBest = left
         plan.progressSince = now
@@ -243,11 +294,11 @@ local function noProgress( myTbl, plan, left, now )
 
 end
 
--- getting nowhere straight at the goal, failed or nothing known yet, there's no plan to back off over, the wayfinder gets a look
+-- getting nowhere straight at the goal, failed or nothing known yet, there's no plan to back off over, the pathfinder gets a look
 local function stuckStraightAt( self, myTbl, plan, pos, now )
     local goal = plan.request.pos
-    local wayfinder = myTbl.m_PathWayfinder
-    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and wayfinder.OnStuck then wayfinder.OnStuck( self, pos, goal ) end
+    local pathfinder = myTbl.m_Pathfinder
+    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and pathfinder.OnStuck then pathfinder.OnStuck( self, pos, goal ) end
 
 end
 
@@ -256,8 +307,9 @@ end
     the index moves on within reachedWithin of its corner, once it's past it and can head straight for the next, or once it heads straight for one further on
     it heads for the furthest corner within LookAhead it can head straight for, so it doesn't zig zag corner to corner
     one it can head straight for is clear, and the plan didn't go round something to get there, see leastStraightShare
-    it searches again only when it has to, a partial plan running out, nothing known yet, the wayfinder changing under it
-    every search from scratch, two near equal ways round a building swapped, and it dithered
+    it builds again only when it has to, a partial plan running out, nothing known yet, the pathfinder changing under it
+    every build from scratch, two near equal ways round a building swapped, and it dithered
+    it builds the same request again itself, asking the task would have it pick a goal again, a wander would pick a new one
 --------------------------------------]]
 
 -- past the corner it's heading for, along the way it came in
@@ -269,24 +321,24 @@ local function pastCorner( points, index, pos )
 
 end
 
-local function moveIndexOn( self, wayfinder, plan, pos, looking )
+local function moveIndexOn( self, pathfinder, plan, pos, looking )
     local points = plan.found.points
     local count = #points
-    local within = wayfinder.cfg.reachedWithin
-    while plan.index < count and reached( self, wayfinder, pos, points[plan.index], within ) do
+    local within = pathfinder.cfg.reachedWithin
+    while plan.index < count and reached( self, pathfinder, pos, points[plan.index], within ) do
         plan.index = plan.index + 1
 
     end
-    if looking and plan.index < count and pastCorner( points, plan.index, pos ) and wayfinder.Clear( self, pos, points[plan.index + 1] ) then
+    if looking and plan.index < count and pastCorner( points, plan.index, pos ) and pathfinder.CanWalkLineTo( self, points[plan.index + 1] ) then
         plan.index = plan.index + 1
 
     end
 end
 
-local function lookForAim( self, wayfinder, plan, pos )
+local function lookForApproach( self, pathfinder, plan, pos )
     local points = plan.found.points
     local index = plan.index
-    local ahead = wayfinder.LookAhead( self )
+    local ahead = pathfinder.LookAhead( self )
     local furthest = index
     local along = pos:Distance( points[index] )
     while furthest < #points do
@@ -299,77 +351,73 @@ local function lookForAim( self, wayfinder, plan, pos )
     -- the checks spread from the furthest to the next corner, with more corners in reach than checks the near ones still get a look
     local span = furthest - index
     if span <= 0 then return index end
-    local cfg = wayfinder.cfg
-    local checks = math.min( cfg.aimChecks, span )
+    local cfg = pathfinder.cfg
+    local checks = math.min( cfg.approachChecks, span )
     local toNext = pos:Distance( points[index] )
     local leftFrom = plan.leftFrom
+    local px, py, pz = pos:Unpack()
     for check = 0, checks - 1 do
         local j = checks == 1 and furthest or furthest - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
-        -- much shorter than the plan's way there, the plan goes round something, nothing in the way isn't a way, see leastStraightShare
+        -- much longer than the straight line's grid walk, the plan goes round something, nothing in the way isn't a way, see leastStraightShare
         local alongTo = toNext + leftFrom[index] - leftFrom[j]
-        if pos:Distance( points[j] ) >= alongTo * cfg.leastStraightShare and wayfinder.Clear( self, pos, points[j] ) then return j end
+        local cx, cy, cz = points[j]:Unpack()
+        local gridWalk = math.abs( cx - px ) + math.abs( cy - py ) + math.abs( cz - pz )
+        if gridWalk >= alongTo * cfg.leastStraightShare and pathfinder.CanWalkLineTo( self, points[j] ) then return j end
 
     end
     return index
 
 end
 
-local function needsSearch( self, wayfinder, plan )
+-- why the plan wants building again, nil it doesn't
+local function outdatedBecause( self, pathfinder, plan )
     local status = plan.found.status
-    if status == "pending" then return true end
-    if status == "partial" and plan.index >= #plan.found.points - 1 then return true end
-    return wayfinder.Changed ~= nil and wayfinder.Changed( self, plan )
+    if status == "pending" then return "pending" end
+    if status == "partial" and plan.index >= #plan.found.points - 1 then return "partial" end
+    if pathfinder.Changed and pathfinder.Changed( self, plan ) then return "changed" end
 
 end
 
--- backing off, true while it still is, then it searches again from where it got to
-local function followRecovering( self, myTbl, plan, pos, now )
-    local recovering = plan.recovering
-    local wayfinder = myTbl.m_PathWayfinder
-    if not reached( self, wayfinder, pos, recovering.to, wayfinder.cfg.reachedWithin ) and now < recovering.giveUpAt then return true end
+-- backing off, true while it still is, then it builds again from where it got to
+local function followUnstucking( self, myTbl, plan, pos, now )
+    local unstucking = plan.unstucking
+    local pathfinder = myTbl.m_Pathfinder
+    if not reached( self, pathfinder, pos, unstucking.to, pathfinder.cfg.reachedWithin ) and now < unstucking.giveUpAt then return true end
 
-    plan.recovering = nil
+    plan.unstucking = nil
+    -- it walked away from the goal on purpose
     plan.progressSince = nil
-    search( self, myTbl, plan )
+    plan.outdated = "backedOff"
     return false
 
 end
 
--- one think along the plan, searching again if it has to, the next corner, where to head, and whether it's getting nowhere
+-- one think along the plan, the next corner, where to head, and whether it's getting nowhere
 local function followPlan( self, myTbl, plan, pos, now )
-    local wayfinder = myTbl.m_PathWayfinder
-    local cfg = wayfinder.cfg
-    if now >= plan.nextReplanCheck then
-        plan.nextReplanCheck = now + cfg.replanCheckSeconds
-        if needsSearch( self, wayfinder, plan ) then
-            search( self, myTbl, plan )
-            if plan.failed then return end
-
-        end
-    end
-
+    local pathfinder = myTbl.m_Pathfinder
+    local cfg = pathfinder.cfg
     if plan.index < 1 then
         -- nothing known yet, it heads straight there
-        plan.aim = Vector( plan.request.pos )
+        plan.approach = Vector( plan.request.pos )
         stuckStraightAt( self, myTbl, plan, pos, now )
         return
 
     end
 
-    local looking = now >= plan.nextAim
-    moveIndexOn( self, wayfinder, plan, pos, looking )
+    local looking = now >= plan.nextApproach
+    moveIndexOn( self, pathfinder, plan, pos, looking )
     if looking then
-        plan.nextAim = now + cfg.aimCheckSeconds
+        plan.nextApproach = now + cfg.approachCheckSeconds
         -- heading straight for a corner further on, the ones before it are done, how far it has left is from there
         -- left on the nearer one, cutting toward the further one takes it away from the nearer, and reads as getting nowhere
-        plan.index = lookForAim( self, wayfinder, plan, pos )
-        plan.aim = Vector( plan.found.points[plan.index] )
+        plan.index = lookForApproach( self, pathfinder, plan, pos )
+        plan.approach = Vector( plan.found.points[plan.index] )
 
     end
 
-    if noProgress( myTbl, plan, leftToGo( plan, pos ), now ) then
-        if wayfinder.OnStuck then wayfinder.OnStuck( self, pos, plan.aim ) end
-        startRecovering( self, myTbl, plan, pos, now )
+    if noProgress( myTbl, plan, distanceToGoal( plan, pos ), now ) then
+        if pathfinder.OnStuck then pathfinder.OnStuck( self, pos, plan.approach ) end
+        startUnstucking( self, myTbl, plan, pos, now )
 
     end
 end
@@ -377,14 +425,14 @@ end
 -- what PathFollow says, anything but arrived
 local function statusOf( plan )
     if plan.failed then return "failed", plan.failed end
-    if plan.recovering then return "moving", "recovering" end
+    if plan.unstucking then return "moving", "unstucking" end
     return "moving", plan.found.status
 
 end
 
 --[[------------------------------------
     The follower
-    every function here becomes a method of whatever Attach is handed, ENT.PathGo and so on
+    every function here becomes a method of whatever Attach is handed, ENT.PathBuild and so on
     they take myTbl, the entity's table, the terminator's hot paths already have it
 --------------------------------------]]
 
@@ -392,91 +440,144 @@ local methods = {}
 
 --[[------------------------------------
     Name: ENT:PathWantsGoal
-    Desc: Whether owner should Go to pos. No plan of its, its plan's failed and cooled down, or the goal's moved enough to matter.
+    Desc: Whether parentTask should build a plan to pos. No plan of its own, its plan's failed and cooled down, or the goal's moved enough to matter.
         Arrived, anywhere it wouldn't count as arriving matters.
     Arg1: table | myTbl |
-    Arg2: string | owner | The task asking.
+    Arg2: table | parentTask | The data of the task asking, see StartTask.
     Arg3: Vector | pos | Where it wants to go now.
     Ret1: bool |
 --]]------------------------------------
-function methods:PathWantsGoal( myTbl, owner, pos )
+function methods:PathWantsGoal( myTbl, parentTask, pos )
     local plan = myTbl.m_PathPlan
-    if not plan or plan.request.owner ~= owner then return true end
+    if not plan or taskOf( plan.request ) ~= parentTask.myTaskName then return true end
     if plan.failed then return CurTime() >= plan.failedUntil end
 
     local here = self:GetPos()
     local request = plan.request
     local tolerance = request.tolerance
-    local wayfinder = myTbl.m_PathWayfinder
-    if arrived( self, wayfinder, here, request.pos, tolerance ) then return not arrived( self, wayfinder, here, pos, tolerance ) end
+    local pathfinder = myTbl.m_Pathfinder
+    if arrived( self, pathfinder, here, request.pos, tolerance ) then return not arrived( self, pathfinder, here, pos, tolerance ) end
 
-    local cfg = wayfinder.cfg
-    local allowed = math.max( cfg.regoalLeast, cfg.regoalShare * here:Distance( pos ) )
+    local cfg = pathfinder.cfg
+    local allowed = math.max( cfg.repathLeast, cfg.repathShare * here:Distance( pos ) )
     return request.pos:DistToSqr( pos ) > allowed * allowed
 
 end
 
 --[[------------------------------------
-    Name: ENT:PathGo
-    Desc: A new plan, searched now. Getting free, it only changes where it goes back to, it doesn't search over the top.
+    Name: ENT:PathBuild
+    Desc: A new plan, built now, it blocks, in a coroutine it can yield. Unstucking, it only changes where it goes back to, it doesn't build over the top.
+        PathStop or the task ending while it's building cancels it, the old plan stays.
+        A new plan to the same place, by the pathfinder's SameGoal, keeps the stuck clock, see Stuck.
     Arg1: table | myTbl |
-    Arg2: table | request | A fresh table each call, kept.
-        owner, string, the task asking, the same string it passes to TaskFail.
+    Arg2: table | request | Copied, the task's own can change after.
+        parentTask, table, the data of the task asking, see StartTask, the plan goes when that task ends.
         pos, Vector, where to.
-        tolerance, number or nil, this close it's arrived, the wayfinder's cfg.tolerance by default.
+        tolerance, number or nil, this close it's arrived, the pathfinder's cfg.tolerance by default.
+        whileBuilding, string or nil, while a build for it yields, "hold", the default, PathApproach says nothing, the body stands
+            "keepOld", PathApproach keeps the plan it had, a body that steps on in a coroutine of its own walks on along it
 --]]------------------------------------
-function methods:PathGo( myTbl, request )
-    request.tolerance = request.tolerance or myTbl.m_PathWayfinder.cfg.tolerance
+function methods:PathBuild( myTbl, request )
+    request = keep( myTbl, request )
     local plan = myTbl.m_PathPlan
-    if plan and plan.recovering and plan.request.owner == request.owner then
+    if plan and plan.unstucking and taskOf( plan.request ) == taskOf( request ) then
         plan.request = request
         return
 
     end
-    plan = { request = request }
-    myTbl.m_PathPlan = plan
-    search( self, myTbl, plan )
+    local new = build( self, myTbl, request )
+    -- what it replaces is whatever's there once it's done
+    if new then takeOver( self, myTbl, myTbl.m_PathPlan, new ) end
 
 end
 
 --[[------------------------------------
     Name: ENT:PathFollow
     Desc: One think of following, every think. See Following and Stuck.
+        It can build the same request again, it blocks then like PathBuild.
     Arg1: table | myTbl |
-    Arg2: string | owner | Only the task that asked follows.
+    Arg2: table | parentTask | The data of the task following, only the task that asked follows.
+    Arg3: Vector or nil | goal | Where the task wants to be now, arrived is there, the plan's goal by default, see PathTo.
     Ret1: string | "moving", "arrived" or "failed".
-    Ret2: string | Why. Moving, "found", "partial", "pending" or "recovering". Failed, "unreachable", "stuck", "notMine", or "noPlan".
+    Ret2: string | Why. Moving, "found", "partial", "pending" or "unstucking". Failed, "unreachable", "stuck", "notMine", or "noPlan".
 --]]------------------------------------
-function methods:PathFollow( myTbl, owner )
+function methods:PathFollow( myTbl, parentTask, goal )
     local plan = myTbl.m_PathPlan
     if not plan then return "failed", "noPlan" end
-    if plan.request.owner ~= owner then return "failed", "notMine" end
+    if taskOf( plan.request ) ~= parentTask.myTaskName then return "failed", "notMine" end
 
     local now = CurTime()
     local pos = self:GetPos()
-    if plan.lastFollow and now - plan.lastFollow > myTbl.m_PathWayfinder.cfg.followGapSeconds then plan.progressSince = nil end
+    if plan.lastFollow and now - plan.lastFollow > myTbl.m_Pathfinder.cfg.followGapSeconds then plan.progressSince = nil end
     plan.lastFollow = now
 
+    -- first, failed it can still walk straight there, and standing on the goal isn't getting nowhere
+    if arrived( self, myTbl.m_Pathfinder, pos, goal or plan.request.pos, plan.request.tolerance ) then return "arrived" end
     if plan.failed then
         stuckStraightAt( self, myTbl, plan, pos, now )
         return "failed", plan.failed
 
     end
-    if arrived( self, myTbl.m_PathWayfinder, pos, plan.request.pos, plan.request.tolerance ) then return "arrived" end
 
-    if plan.recovering and followRecovering( self, myTbl, plan, pos, now ) then return "moving", "recovering" end
+    if plan.unstucking and followUnstucking( self, myTbl, plan, pos, now ) then return "moving", "unstucking" end
+
+    local cfg = myTbl.m_Pathfinder.cfg
+    if not plan.outdated and now >= plan.nextReplanCheck then
+        plan.nextReplanCheck = now + cfg.replanCheckSeconds
+        plan.outdated = outdatedBecause( self, myTbl.m_Pathfinder, plan )
+
+    end
+    -- the one place it builds again, the same request, into a fresh plan, see build
+    -- someone else's build on, it'll replace this one, the old plan's followed till then
+    if plan.outdated and not myTbl.m_PathBuilding then
+        local new = build( self, myTbl, plan.request )
+        if not new then
+            -- let go of, or replaced, while it built, it follows whatever's there now, still this one, it tries again next think
+            if myTbl.m_PathPlan ~= plan then return myTbl.PathFollow( self, myTbl, parentTask, goal ) end
+            return statusOf( plan )
+
+        end
+        takeOver( self, myTbl, plan, new )
+        plan = new
+        -- read again, the build can have yielded
+        now, pos = CurTime(), self:GetPos()
+
+    end
     if not plan.failed then followPlan( self, myTbl, plan, pos, now ) end
     return statusOf( plan )
 
 end
 
 --[[------------------------------------
+    Name: ENT:PathTo
+    Desc: A task's every think. A new plan when PathWantsGoal says it's worth one, then a think of following it.
+        Arrived is at request.pos as it is now, not where the plan was built to, a chase arrives where its target is.
+        A task with its own rule for when a new plan's worth it holds pos still till then.
+        Failed, keep calling it and drive the body straight there meanwhile, it builds again once the fail's cooled down.
+    Arg1: table | myTbl |
+    Arg2: table | request | See PathBuild. Copied when it builds, one the task keeps and changes each think is fine.
+    Ret1: string | See PathFollow.
+    Ret2: string |
+--]]------------------------------------
+function methods:PathTo( myTbl, request )
+    local pos = request.pos
+    local pathfinder = myTbl.m_Pathfinder
+    -- there already, nothing to build, a plan built just short of it would've walked it there and back
+    if arrived( self, pathfinder, self:GetPos(), pos, request.tolerance or pathfinder.cfg.tolerance ) then return "arrived" end
+    local parentTask = request.parentTask
+    if myTbl.PathWantsGoal( self, myTbl, parentTask, pos ) then myTbl.PathBuild( self, myTbl, request ) end
+    return myTbl.PathFollow( self, myTbl, parentTask, pos )
+
+end
+
+--[[------------------------------------
     Name: ENT:PathStop
-    Desc: Lets go of the plan, whoever owns it.
+    Desc: Lets go of the plan, whoever owns it, and of one still being built.
     Arg1: table | myTbl |
 --]]------------------------------------
 function methods:PathStop( myTbl )
     myTbl.m_PathPlan = nil
+    myTbl.m_PathBuilding = nil
 
 end
 
@@ -493,31 +594,34 @@ function methods:PathHold( myTbl, seconds )
 end
 
 --[[------------------------------------
-    Name: ENT:PathAim
+    Name: ENT:PathApproach
     Desc: Where to head this think, for a body that moves itself. Nil with no plan, or a failed one, don't change it.
-        A corner's where the wayfinder says the body goes, a big vehicle's routes put it up where its body would be, the goal's wherever it was asked for.
+        Nil too while building for a request that holds, see whileBuilding in PathBuild.
+        A corner's where the pathfinder says the body goes, a big vehicle's routes put it up where its body would be, the goal's wherever it was asked for.
     Arg1: table | myTbl |
     Ret1: Vector or nil |
     Ret2: bool | Whether it's the goal, heading straight there, nothing known yet, or the last stretch of a found plan.
 --]]------------------------------------
-function methods:PathAim( myTbl )
+function methods:PathApproach( myTbl )
+    local building = myTbl.m_PathBuilding
+    if building and building.request.whileBuilding ~= "keepOld" then return end
     local plan = myTbl.m_PathPlan
     if not plan or plan.failed then return end
-    local atGoal = not plan.recovering and ( plan.index < 1 or plan.found.status == "found" and plan.index >= #plan.found.points )
-    return plan.aim, atGoal
+    local atGoal = not plan.unstucking and ( plan.index < 1 or plan.found.status == "found" and plan.index >= #plan.found.points )
+    return plan.approach, atGoal
 
 end
 
 --[[------------------------------------
-    Name: ENT:PathLeftToGo
+    Name: ENT:PathDistanceToGoal
     Desc: How far it has left along its plan, straight to the goal with nothing known yet. Nil with no plan.
     Arg1: table | myTbl |
     Ret1: number or nil |
 --]]------------------------------------
-function methods:PathLeftToGo( myTbl )
+function methods:PathDistanceToGoal( myTbl )
     local plan = myTbl.m_PathPlan
     if not plan then return end
-    return leftToGo( plan, self:GetPos() )
+    return distanceToGoal( plan, self:GetPos() )
 
 end
 
@@ -545,7 +649,7 @@ for _, fn in pairs( methods ) do Paths.ours[fn] = true end
 
 --[[------------------------------------
     Name: Paths.Attach
-    Desc: Makes the follower a table's methods, PathGo, PathFollow and the rest. A method the table defines itself is left alone.
+    Desc: Makes the follower a table's methods, PathBuild, PathFollow and the rest. A method the table defines itself is left alone.
     Arg1: table | tbl | A class's ENT, or an entity's GetTable().
 --]]------------------------------------
 function Paths.Attach( tbl )
@@ -563,48 +667,51 @@ for tbl in pairs( Paths.attached ) do Paths.Attach( tbl ) end
     Name: Paths.Init
     Desc: Readies ent's follower, the only place its tables are made. Its class didn't Attach, it gets its own copy of the methods.
     Arg1: Entity | ent |
-    Arg2: table | wayfinder | How it searches, see Wayfinders. Kept, not copied.
+    Arg2: table | pathfinder | How it builds paths, see Pathfinders. Kept, not copied.
 --]]------------------------------------
-function Paths.Init( ent, wayfinder )
+function Paths.Init( ent, pathfinder )
     local myTbl = entMeta.GetTable( ent )
-    if not ent.PathGo then Paths.Attach( myTbl ) end
-    -- everything reads wayfinder.cfg from here on
-    wayfinder.cfg = wayfinder.cfg or {}
-    if getmetatable( wayfinder.cfg ) == nil then setmetatable( wayfinder.cfg, { __index = defaults } ) end
-    myTbl.m_PathWayfinder = wayfinder
+    if not ent.PathBuild then Paths.Attach( myTbl ) end
+    -- everything reads pathfinder.cfg from here on
+    pathfinder.cfg = pathfinder.cfg or {}
+    if getmetatable( pathfinder.cfg ) == nil then setmetatable( pathfinder.cfg, { __index = defaults } ) end
+    myTbl.m_Pathfinder = pathfinder
     myTbl.m_PathPlan = nil
+    myTbl.m_PathBuilding = nil -- the plan a build is for, while it's yielded, see build
     myTbl.m_PathFlags = {}
     myTbl.m_PathHeldUntil = 0
-    myTbl.m_PathRecoveries = {}
+    myTbl.m_PathUnstucks = {}
     Paths.following[ent] = true
 
 end
 
 --[[------------------------------------
     Name: Paths.Release
-    Desc: The task that owns ent's plan ended, it lets go of it. From the task runner's endTask.
+    Desc: The task that owns ent's plan ended, it lets go of it, and of one it's still building. From the task runner's endTask.
     Arg1: Entity | ent |
     Arg2: string | task |
 --]]------------------------------------
 function Paths.Release( ent, task )
     local myTbl = entMeta.GetTable( ent )
     local plan = myTbl.m_PathPlan
-    if plan and plan.request.owner == task then myTbl.m_PathPlan = nil end
+    if plan and taskOf( plan.request ) == task then myTbl.m_PathPlan = nil end
+    local building = myTbl.m_PathBuilding
+    if building and taskOf( building.request ) == task then myTbl.m_PathBuilding = nil end
 
 end
 
 --[[------------------------------------
     Debugging
     terminator_debug_paths, needs developer 1, every plan, yellow its corners, the cross the one it's heading for
-    orange where it's aiming, red while it's backing off, and over the aim how it's going, flagged crossings the wayfinder draws
+    orange where it's approaching, red while it's backing off, and over that how it's going, flagged crossings the pathfinder draws
 --------------------------------------]]
 
 -- everything Init readied, for the debug view
 Paths.following = Paths.following or setmetatable( {}, { __mode = "k" } )
 
 local planColor = Color( 255, 220, 60 )
-local aimColor = Color( 255, 150, 0 )
-local recoverColor = Color( 255, 60, 60 )
+local approachColor = Color( 255, 150, 0 )
+local unstuckColor = Color( 255, 60, 60 )
 
 --[[------------------------------------
     Name: Paths.Lines
@@ -619,14 +726,16 @@ function Paths.Lines( ent )
 
     -- the stuck clock, against what trips it, see Stuck
     local now = CurTime()
-    local cfg = myTbl.m_PathWayfinder.cfg
+    local cfg = myTbl.m_Pathfinder.cfg
     local _, why = statusOf( plan )
     local stuckFor = plan.progressSince and now - plan.progressSince or 0
     local held = now < myTbl.m_PathHeldUntil and ", held" or ""
+    if myTbl.m_PathBuilding then held = held .. ", building" end
+    if plan.outdated then held = held .. ", outdated " .. plan.outdated end
     return {
-        string.format( "%s %s, corner %d of %d%s", plan.request.owner, why, plan.index, #plan.found.points, held ),
-        string.format( "%d left, best %d, %d nearer to count", leftToGo( plan, ent:GetPos() ), plan.progressBest or 0, cfg.progressDistance ),
-        string.format( "no nearer %.1f of %ds, got free %d of %d", stuckFor, cfg.noProgressSeconds, #myTbl.m_PathRecoveries, cfg.mostRecoveries ),
+        string.format( "%s %s, corner %d of %d%s", taskOf( plan.request ), why, plan.index, #plan.found.points, held ),
+        string.format( "%d left, best %d, %d nearer to count", distanceToGoal( plan, ent:GetPos() ), plan.progressBest or 0, cfg.progressDistance ),
+        string.format( "no nearer %.1f of %ds, unstuck %d of %d", stuckFor, cfg.noProgressSeconds, #myTbl.m_PathUnstucks, cfg.mostUnstucks ),
     }
 
 end
@@ -639,11 +748,11 @@ end
 --]]------------------------------------
 function Paths.Draw( ent, duration )
     local myTbl = entMeta.GetTable( ent )
-    local wayfinder = myTbl.m_PathWayfinder
-    if wayfinder and wayfinder.DrawKey then
+    local pathfinder = myTbl.m_Pathfinder
+    if pathfinder and pathfinder.DrawKey then
         local now = CurTime()
         for key, on in pairs( flagsOf( myTbl ) ) do
-            if on.expires > now then wayfinder.DrawKey( ent, key, on, duration ) end
+            if on.expires > now then pathfinder.DrawKey( ent, key, on, duration ) end
         end
     end
 
@@ -654,12 +763,12 @@ function Paths.Draw( ent, duration )
     for i = 1, #points - 1 do debugoverlay.Line( points[i], points[i + 1], duration, planColor, true ) end
     if points[plan.index] then debugoverlay.Cross( points[plan.index], 12, duration, planColor, true ) end
 
-    local aim = plan.aim
-    local color = plan.recovering and recoverColor or aimColor
-    debugoverlay.Line( pos, aim, duration, color, true )
-    debugoverlay.Sphere( aim, 16, duration, color, true )
+    local approach = plan.approach
+    local color = plan.unstucking and unstuckColor or approachColor
+    debugoverlay.Line( pos, approach, duration, color, true )
+    debugoverlay.Sphere( approach, 16, duration, color, true )
 
-    local textPos = aim + Vector( 0, 0, 30 )
+    local textPos = approach + Vector( 0, 0, 30 )
     for i, line in ipairs( Paths.Lines( ent ) ) do debugoverlay.EntityTextAtPosition( textPos, i - 1, line, duration ) end
 
 end

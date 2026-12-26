@@ -12,6 +12,11 @@
 --     hook.Add( "ShouldDrawMyExtraModels", "myaddon", function( ent ) if ent.myaddon_Cloaked then return false end end )
 -- drawn extras ignore that hook, just don't call DrawMyExtraModels
 
+-- TODO: investigate attached extras getting left at the map's origin, when their ent is dormant or hasn't drawn yet
+-- seen on Hunter's Glee's presents, their ribbons bunched up there, so they use DrawMyExtraModels now
+-- an attached extra only fixes its parent and position in its RenderOverride, so one that's stuck has to be on screen first
+-- maybe hide them while the ent's dormant, and until they've been placed?
+
 terminator_Extras = terminator_Extras or {}
 
 local entMeta = FindMetaTable( "Entity" )
