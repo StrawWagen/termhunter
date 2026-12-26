@@ -1066,69 +1066,42 @@ local returnToMyChummyTask = {
     end,
 }
 
+--[[------------------------------------
+    Name: ENT:FeudStarting
+    Desc: Before a feud with enemy is set, see terminator_Extras.MakeFeud. Its infighting, not a pure check, it can change sides.
+        A teammate driven by a player is fought, it's told to come back to its side. Any other teammate only by a maniac, a maniac goes its own way.
+    Arg1: Entity | enemy |
+    Ret1: bool | false, no feud.
+--]]------------------------------------
+function ENT:FeudStarting( enemy )
+    if not pals( self, enemy ) then return end
+    if enemy.IsControlledByPlayer and enemy:IsControlledByPlayer() then
+        enemy:AddTaskLazy( "enemyoverrides_returntonormalchummy", returnToMyChummyTask )
+        return
+
+    end
+    if blockAllInfighting:GetBool() then return false end
+    local myTbl = entMeta.GetTable( self )
+    local imManiac = myTbl.IsManiacTerm and myTbl.IsManiacTerm( self )
+    local maniacFight = imManiac or ( enemy.IsManiacTerm and enemy:IsManiacTerm() )
+    if not maniacFight then return false end
+    if imManiac then
+        myTbl.isTerminatorHunterChummy = myTbl.isTerminatorHunterChummy .. "_manaic_" .. tostring( entMeta.GetCreationID( self ) )
+
+    end
+end
+
+-- hates enemy, and remembers an npc as armed, the feud itself is every big vehicle's too, see autorun/server/terminator_feuds.lua
 function ENT:MakeFeud( enemy )
-    if not IsValid( enemy ) then return end
-    if enemy == self then return end
-    if entMeta.Health( enemy ) <= 0 then return end -- they already dead, not gonna worry about it
-    local class = entMeta.GetClass( enemy )
-    if class == "rpg_missile" then return false end -- crazy fuckin bug
-    if class == "env_flare" then return false end -- just as crazy
+    local priority = terminator_Extras.MakeFeud( self, enemy )
+    if not priority or isPlayer( enemy ) then return end
 
     local myTbl = entMeta.GetTable( self )
-    if not myTbl then return end
-
-    if pals( self, enemy ) then -- infighting logic 
-        if enemy.IsControlledByPlayer and enemy:IsControlledByPlayer() then
-            -- don't return in this path, get to the disp setting below
-            enemy:AddTaskLazy( "enemyoverrides_returntonormalchummy", returnToMyChummyTask )
-
-        else
-            if blockAllInfighting:GetBool() then return end
-            local imManiac = myTbl.IsManiacTerm and myTbl.IsManiacTerm( self )
-            local maniacFight = imManiac or ( enemy.IsManiacTerm and enemy:IsManiacTerm() )
-            if not maniacFight then return end
-            if imManiac then
-                myTbl.isTerminatorHunterChummy = myTbl.isTerminatorHunterChummy .. "_manaic_" .. tostring( entMeta.GetCreationID( self ) )
-
-            end
-        end
-    end
-
-    local isPly = isPlayer( enemy )
-    local priority
-
-    if isPly then
-        priority = 1000
-        myTbl.Term_SetEntityRelationship( self, enemy, D_HT, priority ) -- hate players more than anything else
-
-    elseif isNpcEnt( enemy, class ) or isNextbotEnt( enemy, class ) then
-        priority = 100
-        myTbl.Term_SetEntityRelationship( self, enemy, D_HT, priority )
-
-    else
-        priority = 1
-        myTbl.Term_SetEntityRelationship( self, enemy, D_HT, priority )
-
-    end
-
-    if isPly then return end
     if enemy.GetActiveWeapon and IsValid( enemy:GetActiveWeapon() ) then
         myTbl.memorizeEntAs( self, enemy, MEMORY_WEAPONIZEDNPC )
 
     elseif enemy:GetPos():DistToSqr( self:GetPos() ) > 200^2 then
         myTbl.memorizeEntAs( self, enemy, MEMORY_WEAPONIZEDNPC )
-
-    end
-
-    if not enemy.Disposition then return end
-    local disp = enemy:Disposition( self )
-
-    if disp == D_HT then return end
-    if enemy.TerminatorNextBot then
-        enemy:Term_SetEntityRelationship( self, D_HT, priority )
-
-    elseif enemy.AddEntityRelationship then
-        enemy:AddEntityRelationship( self, D_HT, priority )
 
     end
 end

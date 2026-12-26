@@ -16,7 +16,7 @@ function terminator_Extras.TuningTable( holder, key, values )
     local tbl = holder[key] or {}
     table.Empty( tbl )
     for k, value in pairs( values ) do tbl[k] = value end
-    -- a file holding it may have given it defaults after, the strider's Damage gets wounds.Cfg's in sv_striderstanding.lua
+    -- a file holding it may have given it defaults after, eg a table made with wounds.Cfg
     -- clearing them, saving the cfg file broke every strider out
     local meta = getmetatable( values )
     if meta then setmetatable( tbl, meta ) end

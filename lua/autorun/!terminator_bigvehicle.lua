@@ -1,4 +1,5 @@
 -- the base for big vehicles, striders, gunships, helis, whatever drives
+-- each is a class on entities/terminator_bigvehicle_base.lua, the fliers on terminator_bigflier_base.lua, its body scripted or an engine npc's
 -- footholds, where a body could stand or hold on, start at terminator_bigvehicle/sv_footholds.lua
 -- routes over them, each body its own, start at terminator_Extras.bigVehicleRoutes.Register, in terminator_bigvehicle/sv_routes.lua
 -- walking one, the routes as a pathfinder for the path follower, start at terminator_Extras.bigVehicleRoutePathfinder.New, in terminator_bigvehicle/sv_routepathfinder.lua

@@ -1119,7 +1119,7 @@ function ENT:InitializeDrowning( myTbl )
         end
         local old = myTbl2.term_BreathCount
         if breathing then
-            myTbl2.term_BreathCount = math.max( old + 10, lungSize )
+            myTbl2.term_BreathCount = math.min( old + 10, lungSize )
 
         elseif old < 0 then
             local world = game.GetWorld()

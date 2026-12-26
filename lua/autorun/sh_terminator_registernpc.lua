@@ -2,15 +2,21 @@
 local hasInitialized = terminator_Extras.hasInitPostEntitied
 local registerQueue = terminator_Extras.registerNPCQueue or {}
 
+-- false counts, a variant's AdminOnly = false beats its base's true
 local function thatOrMember( toGet, class, that )
-    return that[toGet] or scripted_ents.GetMember( class, toGet )
+    local value = that[toGet]
+    if value ~= nil then return value end
+    return scripted_ents.GetMember( class, toGet )
 
 end
 
 local function actuallyRegister( class, rawENTTbl, overrides )
+    -- a big vehicle on an engine npc, sandbox spawns the engine npc, the base makes it this class, see Engine bodies in terminator_bigvehicle_base.lua
+    local engineClass = thatOrMember( "EngineClass", class, rawENTTbl )
     local listMember = {
         Name = thatOrMember( "PrintName", class, rawENTTbl ),
-        Class = class,
+        Class = engineClass or class,
+        TotalSpawnFlags = engineClass and thatOrMember( "EngineSpawnFlags", class, rawENTTbl ) or nil,
         Category = thatOrMember( "Category", class, rawENTTbl ),
         SubCategory = thatOrMember( "SubCategory", class, rawENTTbl ),
         AdminOnly = thatOrMember( "AdminOnly", class, rawENTTbl ),

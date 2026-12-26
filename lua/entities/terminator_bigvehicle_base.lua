@@ -4,7 +4,7 @@ AddCSLuaFile()
 -- two ways to make one, nothing in between
 --   a variant, ENT.Base its class, a PrintName, a MyClassTask, and overrides of the methods its brain asks, eg brutal_combine_units' terminator_bcstrider_calm.lua
 --   a new brain, its own ENT.DefaultTasks, or DoCustomTasks keeping some of them by name, see the terminator's in terminator_nextbot/taskoverride.lua
--- the class gives it a body in BigVehicleSetup
+-- the class gives it a body in BigVehicleSetup, its own scripted one, or an engine npc's, see Engine bodies at the bottom
 -- it thinks in the terminator's coroutines, resumed every tick by AiCore.ThinkThreads, see autorun/server/terminator_aicore.lua
 --   priorityCor runs its tasks' BehaveUpdatePriority and Think, motionCor their BehaveUpdateMotion, the terminator's two, made as its BehaveUpdate makes them
 --   a class adds its own in ENT.BigVehicleThreads, each one job, each slow only at its own, nothing steers for a coroutine that's behind
@@ -28,6 +28,9 @@ Tasks.Attach( ENT )
 ENT.CoroutineThresh = terminator_Extras.baseCoroutineThresh
 -- how far it is from who it's after, nearer gets more of the pathing budget every bot shares, see AiCore.ThinkThreads, a class sets it as it hunts
 ENT.DistToEnemy = math.huge
+-- its tasks think every this many seconds, nil every tick, a brain tuned for a rate keeps it
+-- a motion think always follows a priority think, so what moves it reads who it's fighting from the same think
+ENT.ThinkSeconds = nil
 -- [key] = a method, coroutines of the class's own in BehaviourThreads, beside priorityCor and motionCor, nil for none
 -- each loops forever, yielding DONE at the end of every loop, as BehaviourPriorityCoroutine does
 -- inside a loop it yields through terminator_Extras.bigVehicleTiming.Yield, see sh_timing.lua
@@ -49,14 +52,46 @@ function ENT:DoCustomTasks( _taskList )
 end
 
 -- a stub, the class sets up its body here, after its tasks are ready, before any starts
-function ENT:BigVehicleSetup()
+-- args, what Engine bodies' Become was handed, nil for a scripted body
+function ENT:BigVehicleSetup( _args )
+end
+
+--[[---
+    ENT:FeudStarting
+    @desc Before a feud with enemy is set, see terminator_Extras.MakeFeud in autorun/server/terminator_feuds.lua.
+        Only a player, an npc or a nextbot, never its own team, or anything it likes, an ally's stray rocket isn't a fight.
+    @param enemy Entity
+    @return bool, false, no feud
+---]]
+function ENT:FeudStarting( enemy )
+    if not enemy:IsPlayer() and not enemy:IsNPC() and not enemy:IsNextBot() then return false end
+    local team = enemy.isTerminatorHunterChummy
+    if team and team == self.isTerminatorHunterChummy then return false end
+    if self:Disposition( enemy ) == D_LI then return false end
+
+end
+
+-- a base's own, every think before its tasks, and every tick while ai_disabled holds it, the terminator's TermThink
+-- a class overriding it calls its BaseClass's, a variant's stub is AdditionalThink
+function ENT:BigVehicleThink( _myTbl )
 end
 
 -- its tasks' wants, the terminator's own, without what only a terminator does
 function ENT:BehaviourPriorityCoroutine( myTbl )
     while true do
+        local every = myTbl.ThinkSeconds
+        if every then
+            while CurTime() < myTbl.m_NextThinkAt do coroutine_yield( DONE ) end
+            -- on its schedule, a late think doesn't push every one after it later
+            local nextAt = myTbl.m_NextThinkAt + every
+            if nextAt <= CurTime() then nextAt = CurTime() + every end
+            myTbl.m_NextThinkAt = nextAt
+
+        end
+        myTbl.BigVehicleThink( self, myTbl )
         myTbl.RunTask( self, "BehaveUpdatePriority" )
         myTbl.RunTask( self, "Think" )
+        myTbl.m_ThinkCount = myTbl.m_ThinkCount + 1
 
         coroutine_yield( DONE )
 
@@ -66,6 +101,12 @@ end
 -- its tasks' moving, the terminator's own, without what only a terminator does
 function ENT:BehaviourMotionCoroutine( myTbl )
     while true do
+        -- once a think, after its priority think, see ThinkSeconds
+        if myTbl.ThinkSeconds then
+            while myTbl.m_MovedOnThink == myTbl.m_ThinkCount do coroutine_yield( DONE ) end
+            myTbl.m_MovedOnThink = myTbl.m_ThinkCount
+
+        end
         myTbl.RunTask( self, "BehaveUpdateMotion" )
 
         coroutine_yield( DONE )
@@ -117,13 +158,39 @@ local function bigVehicleThink( ent )
 
 end
 
-function ENT:Initialize()
+local function frozenThink( ent )
+    local myTbl = entMeta.GetTable( ent )
+    myTbl.BigVehicleThink( ent, myTbl )
+
+end
+
+--[[---
+    ENT:StartBrain
+    @desc Its tasks, its side, its body, then its thinking, once. A scripted body's Initialize, an engine body's Become.
+    @param args table or nil, handed to BigVehicleSetup
+---]]
+function ENT:StartBrain( args )
     self:SetupTasks()
     self:SetNPCClass( self.Term_NPCCLASS )
-    self:BigVehicleSetup()
+    self:BigVehicleSetup( args )
     Tasks.Startup( self )
+    self.m_NextThinkAt = 0
+    self.m_ThinkCount = 0
+    self.m_MovedOnThink = 0
     self.BehaviourThreads = {}
-    thinking.Start( self, 0, bigVehicleThink )
+    thinking.Start( self, 0, bigVehicleThink, frozenThink )
+
+end
+
+function ENT:Initialize()
+    -- the class itself made, not the engine npc it lives on
+    if self.EngineClass then
+        ErrorNoHaltWithStack( self:GetClass() .. " lives on an " .. self.EngineClass .. ", spawn it with terminator_Extras.bigVehicleBodies.Spawn\n" )
+        SafeRemoveEntityDelayed( self, 0 )
+        return
+
+    end
+    self:StartBrain()
 
 end
 
@@ -142,3 +209,115 @@ function ENT:Use( user )
     Tasks.PrintHistory( self )
 
 end
+
+--[[------------------------------------
+    Engine bodies
+    a class whose body is an engine npc, the gunship's npc_combinegunship, sets ENT.EngineClass, and ENT.EngineSpawnFlags if it needs any
+    the class is never spawned itself, the engine npc is, then made the class, its table copied in like any SENT's, see Become
+    the spawn menu's lists the engine npc under the class's name, see terminator_Extras.RegisterNPC, sandbox spawns it, undo and all
+    saving the class's file reaches every one out, as GMod's own refresh does for SENTs, see Refreshing
+
+    local npc = terminator_Extras.bigVehicleBodies.Spawn( "terminator_bcgunship", pos ) -- from code
+    something else making the engine npc, a spawnset, PreSpawn before its Spawn, Become after
+
+    an engine npc never calls an ENT's hooks, Think, OnTakeDamage, Use, only the brain's tasks and stubs run
+    its ENT's tables are copied onto each one, a tuning table shared with module code stays in the module
+--------------------------------------]]
+
+local bodies = terminator_Extras.bigVehicleBodies or {}
+terminator_Extras.bigVehicleBodies = bodies
+
+-- [npc] = its class, every engine body out, until it's removed
+bodies.live = bodies.live or {}
+
+--[[---
+    bodies.PreSpawn
+    @desc Before an engine npc's Spawn, the class's spawnflags, the engine only reads them then.
+    @param npc Entity
+    @param class string
+---]]
+function bodies.PreSpawn( npc, class )
+    local flags = scripted_ents.GetMember( class, "EngineSpawnFlags" )
+    if flags then npc:SetKeyValue( "spawnflags", flags ) end
+
+end
+
+--[[---
+    bodies.Become
+    @desc After an engine npc's Spawn, makes it class, its ENT table copied in, then its brain started.
+    @param npc Entity, the class's EngineClass, spawned
+    @param class string
+    @param args table or nil, handed to the class's BigVehicleSetup, eg towardDir, where it'd rather come in from
+    @return Entity, npc
+---]]
+function bodies.Become( npc, class, args )
+    local myTbl = entMeta.GetTable( npc )
+    table.Merge( myTbl, scripted_ents.Get( class ) )
+    bodies.live[npc] = class
+    npc:CallOnRemove( "terminator_bigvehicle_enginebody", function( ent ) bodies.live[ent] = nil end )
+    myTbl.StartBrain( npc, args )
+    return npc
+
+end
+
+--[[---
+    bodies.Spawn
+    @desc Spawns class's engine npc at pos, and makes it class.
+    @param class string
+    @param pos Vector
+    @param args table or nil, see Become
+    @return Entity or nil
+---]]
+function bodies.Spawn( class, pos, args )
+    local npc = ents.Create( scripted_ents.GetMember( class, "EngineClass" ) )
+    if not IsValid( npc ) then return end
+
+    npc:SetPos( pos )
+    bodies.PreSpawn( npc, class )
+    npc:Spawn()
+    npc:Activate()
+    return bodies.Become( npc, class, args )
+
+end
+
+-- the spawn menu's, and a dupe's, sandbox leaves the class's name as NPCName, see sandbox's InternalSpawnNPC
+-- it comes in from where the player's looking, toward them
+hook.Add( "PlayerSpawnedNPC", "terminator_bigvehicle_enginebodies", function( ply, npc )
+    local class = npc.NPCName
+    if not class or not scripted_ents.GetMember( class, "EngineClass" ) then return end
+    bodies.Become( npc, class, { towardDir = ply:GetAimVector() } )
+
+end )
+
+--[[------------------------------------
+    Refreshing
+    GMod refreshes every SENT of a class whose file was saved, by GetClass, an engine body's is its engine npc's, so it's skipped
+    this does the same for them, the class's table merged over, then OnReloaded, see scripted_ents.Register
+    PreRegisterSENT is before the class is stored, so the merge waits a tick
+--------------------------------------]]
+
+-- [class] = true, registered since the last refresh
+local saved = {}
+
+local function refreshSaved()
+    for npc, class in pairs( bodies.live ) do
+        for savedClass in pairs( saved ) do
+            if class == savedClass or scripted_ents.IsBasedOn( class, savedClass ) then
+                local myTbl = entMeta.GetTable( npc )
+                table.Merge( myTbl, scripted_ents.Get( class ) )
+                if myTbl.OnReloaded then myTbl.OnReloaded( npc ) end
+                break
+
+            end
+        end
+    end
+    table.Empty( saved )
+
+end
+
+hook.Add( "PreRegisterSENT", "terminator_bigvehicle_enginebodies", function( _, class )
+    if not next( bodies.live ) then return end
+    if not next( saved ) then timer.Simple( 0, refreshSaved ) end
+    saved[class] = true
+
+end )

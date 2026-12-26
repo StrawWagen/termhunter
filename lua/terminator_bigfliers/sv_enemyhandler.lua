@@ -3,7 +3,7 @@ terminator_Extras = terminator_Extras or {}
 -- the tasks every flier's brain can take by name, as a terminator's DoCustomTasks takes defaultTasks["enemy_handler"]
 -- the gunship's and the dropship's task lists name them, see brutal_combine_units' gunship/sv_gunshipbrain.lua
 --
--- ent:StartTask( "enemy_handler", { state = state, memory = 37 }, "..." ) once, after Tasks.Startup
+-- ent:StartTask( "enemy_handler", { state = state, memory = 37 }, "..." ) once its tasks are set up, eg in its BigVehicleSetup
 --   state, the brain's own, this fills it in, memory, seconds it chases someone it's lost
 local tasks = terminator_Extras.bigFliersTasks or {}
 terminator_Extras.bigFliersTasks = tasks

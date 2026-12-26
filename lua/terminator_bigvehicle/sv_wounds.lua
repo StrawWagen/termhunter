@@ -1,7 +1,7 @@
 terminator_Extras = terminator_Extras or {}
 
 -- how a big vehicle takes damage
--- a cap on each hit, a short cooldown after one lands, and a floor its health can't go under for a while
+-- a cap on each hit, or a fixed amount a blast, a short cooldown after one lands, and a floor its health can't go under for a while
 -- so a team with heavy explosives can't burst one down, it always lives a few minutes once the fight starts
 -- each vehicle passes its own damage config, built on wounds.Cfg
 --
@@ -45,6 +45,9 @@ end
 
 -- what every vehicle's damage config falls back to
 local damageDefaults = {
+    -- every blast that hurts it takes exactly this, whatever its damage, nil takes its damage under maxPerHit
+    -- a rocket's damage falls off with distance, so a fixed amount keeps how many it takes what you set
+    perBlast = nil,
     -- from its first hit, a floor its health can't go under, sliding from this fraction of max health to nothing over minLife
     -- so it always lives at least minLife seconds once the fight starts
     startFloor = 0.5,
@@ -56,7 +59,7 @@ local damageDefaults = {
 --[[---
     wounds.Cfg
     @desc A vehicle's damage config, it only sets what differs from the defaults above.
-    @param cfg table, maxPerHit and hitCooldown, required, and any default it overrides
+    @param cfg table, maxPerHit and hitCooldown, required, and any default it overrides, 0 turns off the floor and the cooldown
     @return table, cfg
 ---]]
 function wounds.Cfg( cfg )
@@ -94,16 +97,29 @@ end
 
 --[[---
     wounds.DamageToTake
-    @desc How much of a hit it really takes, 0 inside the cooldown after the last one, capped, and past the floor.
+    @desc How much of a hit it really takes, 0 inside the cooldown after the last one, capped, or perBlast's, and past the floor.
     @param ent Entity
     @param state table, reads nextHurtable and firstHurtTime, see wounds.NoteHurt
     @param rawDamage number
-    @param damageCfg table, maxPerHit, plus wounds.FloorTapered's
+    @param damageCfg table, maxPerHit and perBlast, plus wounds.FloorTapered's
+    @param blast bool or nil, a blast that hurts it, perBlast's if it has one
     @return number
 ---]]
-function wounds.DamageToTake( ent, state, rawDamage, damageCfg )
+function wounds.DamageToTake( ent, state, rawDamage, damageCfg, blast )
     if CurTime() < state.nextHurtable then return 0 end
-    return wounds.FloorTapered( ent, state, math.min( rawDamage, damageCfg.maxPerHit ), damageCfg )
+    local damage = blast and damageCfg.perBlast or math.min( rawDamage, damageCfg.maxPerHit )
+    return wounds.FloorTapered( ent, state, damage, damageCfg )
+
+end
+
+--[[---
+    wounds.HardestHit
+    @desc The most one hit can take, before the floor, perBlast or maxPerHit, whichever's more.
+    @param damageCfg table
+    @return number
+---]]
+function wounds.HardestHit( damageCfg )
+    return math.max( damageCfg.perBlast or 0, damageCfg.maxPerHit )
 
 end
 
