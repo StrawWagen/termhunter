@@ -667,7 +667,7 @@ local function finishBuilding()
 
 end
 
-hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", function()
+local buildTick = timing.Wrap( "footholds build", function()
     if not building and #queue == 0 and #coarseQueue == 0 and #refreshQueue == 0 then return end
 
     local giveUpAt = SysTime() + costCfg.buildSecondsPerTick
@@ -685,11 +685,13 @@ hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", function()
             finishBuilding()
 
         elseif coroutine.status( building.thread ) == "dead" then
+            if timing.On then timing.Work( "footholds build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
             finishBuilding()
 
         end
     end
 end )
+hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", buildTick )
 
 -- how much is waiting, and how much ground's on something, for the timing report, see sh_timing.lua
 timing.CountOut( "foothold chunks queued", function() return #queue + #coarseQueue + #refreshQueue end )
