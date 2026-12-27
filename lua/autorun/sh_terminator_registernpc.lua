@@ -17,6 +17,8 @@ local function actuallyRegister( class, rawENTTbl, overrides )
         Name = thatOrMember( "PrintName", class, rawENTTbl ),
         Class = engineClass or class,
         TotalSpawnFlags = engineClass and thatOrMember( "EngineSpawnFlags", class, rawENTTbl ) or nil,
+        KeyValues = engineClass and thatOrMember( "EngineKeyValues", class, rawENTTbl ) or nil,
+        ScriptedEntityType = thatOrMember( "ScriptedEntityType", class, rawENTTbl ), -- the icon's content type, nil for a plain npc's
         Category = thatOrMember( "Category", class, rawENTTbl ),
         SubCategory = thatOrMember( "SubCategory", class, rawENTTbl ),
         AdminOnly = thatOrMember( "AdminOnly", class, rawENTTbl ),

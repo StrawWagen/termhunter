@@ -3,7 +3,7 @@ terminator_Extras = terminator_Extras or {}
 -- a body's routes, as a pathfinder for the path follower, terminator-hunter's autorun/server/terminator_paths.lua
 -- the follower walks it, flags where it got stuck, and asks again, this only says how to build and how to check a line
 --
--- local pathfinder = routePathfinder.New( "crawler", { lookAhead = function( ent ) return 300 end } ) -- once, as the body's file loads
+-- local pathfinder = routePathfinder.New( "crawler", {} ) -- once, as the body's file loads
 -- terminator_Extras.Paths.Init( ent, pathfinder ) -- as each one spawns
 --
 -- a flag is on a chunk, it costs that chunk more in this body's own routes, every strider getting stuck rerouted all of them
@@ -37,7 +37,6 @@ local flagColors = {
     @desc The body's routes as a pathfinder for the path follower, see Pathfinders in terminator_paths.lua.
     @param name string, the body's routes, see routes.Register
     @param args table
-        lookAhead, function( ent ), number, how far along its plan it heads for.
         arrived, reached, functions, optional, a body that stands off what holds it measures closeness its own way, see Pathfinders.
         onStuck, function( ent ), optional, the body's getting nowhere, see OnStuck in Pathfinders.
         cfg, table, optional, the follower's numbers that differ, see Paths.Defaults.
@@ -63,7 +62,12 @@ function routePathfinder.New( name, args, pathfinder )
 
     end
 
-    pathfinder.LookAhead = args.lookAhead
+    -- across a street too wide for it, the line's in the air, nothing in the way, and nothing holding it
+    function pathfinder.HeldAlong( _, pos, to )
+        return routes.HeldAlong( name, pos, to )
+
+    end
+
     pathfinder.Arrived = args.arrived
     pathfinder.Reached = args.reached
 

@@ -212,7 +212,7 @@ end
 
 --[[------------------------------------
     Engine bodies
-    a class whose body is an engine npc, the gunship's npc_combinegunship, sets ENT.EngineClass, and ENT.EngineSpawnFlags if it needs any
+    a class whose body is an engine npc, the gunship's npc_combinegunship, sets ENT.EngineClass, and ENT.EngineSpawnFlags and ENT.EngineKeyValues if it needs any
     the class is never spawned itself, the engine npc is, then made the class, its table copied in like any SENT's, see Become
     the spawn menu's lists the engine npc under the class's name, see terminator_Extras.RegisterNPC, sandbox spawns it, undo and all
     saving the class's file reaches every one out, as GMod's own refresh does for SENTs, see Refreshing
@@ -232,13 +232,14 @@ bodies.live = bodies.live or {}
 
 --[[---
     bodies.PreSpawn
-    @desc Before an engine npc's Spawn, the class's spawnflags, the engine only reads them then.
+    @desc Before an engine npc's Spawn, the class's spawnflags and keyvalues, the engine only reads them then.
     @param npc Entity
     @param class string
 ---]]
 function bodies.PreSpawn( npc, class )
     local flags = scripted_ents.GetMember( class, "EngineSpawnFlags" )
     if flags then npc:SetKeyValue( "spawnflags", flags ) end
+    for key, value in pairs( scripted_ents.GetMember( class, "EngineKeyValues" ) or {} ) do npc:SetKeyValue( key, value ) end
 
 end
 

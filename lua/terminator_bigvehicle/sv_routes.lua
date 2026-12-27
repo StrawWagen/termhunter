@@ -1514,6 +1514,37 @@ function routes.MoveOk( name, a, b )
 
 end
 
+--[[---
+    routes.HeldAlong
+    @desc Whether the body could be held all along the straight line from a to b, the spot nearest every step along it in an island, see Spots.
+        Only what's baked, a chunk not built yet holds nothing. Strict on purpose, a line that grazes the edge of what holds it isn't held.
+        No traces, nothing scored, a few lookups a step, the path follower asks it of every corner it looks past.
+    @param name string, the body's, see Register
+    @param a Vector, where the body is, held already, it's left off
+    @param b Vector
+    @return bool
+---]]
+function routes.HeldAlong( name, a, b )
+    local body = bodyNamed( name )
+    local spacing, perSide, chunks = body.spacing, body.perSide, body.chunks
+    local ax, ay, az = a:Unpack()
+    local bx, by, bz = b:Unpack()
+    local dx, dy, dz = bx - ax, by - ay, bz - az
+    local steps = math.ceil( math.sqrt( dx * dx + dy * dy + dz * dz ) / spacing )
+    for step = 1, steps do
+        local t = step / steps
+        local sx = math_floor( ( ax + dx * t ) / spacing + 0.5 )
+        local sy = math_floor( ( ay + dy * t ) / spacing + 0.5 )
+        local sz = math_floor( ( az + dz * t ) / spacing + 0.5 )
+        local cx, cy, cz = math_floor( sx / perSide ), math_floor( sy / perSide ), math_floor( sz / perSide )
+        local chunk = chunks[chunkKey( cx, cy, cz )]
+        if not chunk or not chunk.island[localIndex( body, sx - cx * perSide, sy - cy * perSide, sz - cz * perSide )] then return false end
+
+    end
+    return true
+
+end
+
 --[[------------------------------------
     Debugging
 --------------------------------------]]

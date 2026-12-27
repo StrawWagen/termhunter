@@ -39,7 +39,7 @@ local CurTime = CurTime
         stillWanted, function(), bool, a build that yields asks it as it goes, false and it stops
         in a coroutine it can yield, the plan it's for only takes what it found once it's done, see build
     CanWalkLineTo( ent, pos ), bool, whether it can head straight from where it is to pos
-    LookAhead( ent ), number, how far along the plan it heads for, further at speed
+    HeldAlong( ent, pos, to ), bool, optional, whether something holds it all along the straight line, asked of every corner a look walks past, so cheap, nil always held
     Changed( ent, plan ), bool, optional, what plan.found was built from has changed since
     SameGoal( ent, a, b ), bool, optional, whether two goals are the same place, a new plan there keeps the stuck clock, see Stuck
     OnStuck( ent, pos, approach ), optional, it's getting nowhere, anything the pathfinder can look at again
@@ -57,11 +57,11 @@ local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     reachedWithin = 100, -- this close to a corner, it's on to the next, this close to where it's backing off to, it's there
     approachCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few CanWalkLineTos
     approachChecks = 4, -- CanWalkLineTos a look at most, spread over the corners in reach, furthest first
-    -- a corner further on is only headed straight for when the plan's way there is no longer than the grid walk of the straight line, over this
-    -- longer, the plan goes round something, down a wall, across a street and up the next, and a line through the air between has nothing in the way
-    -- the grid walk, |dx| + |dy| + |dz|, is what a plan stepping diagonally over the grid costs, on any number of axes, so those always cut
-    -- a rough guess on purpose, not a check it could be held all along the line
-    leastStraightShare = 0.7,
+    -- a corner further on is a real shortcut when the grid walk of the straight line there is under this share of the plan's way there
+    -- the plan went round something, down into a street and up the other side, see Following
+    -- the grid walk, |dx| + |dy| + |dz|, is what a plan stepping over the grid costs, so a diagonal of steps reads 1, as straight as it gets
+    -- over it, round a lamp post, it walks on past
+    goodShortcutShare = 0.7,
     replanCheckSeconds = 0.5, -- how often it asks whether the plan needs building again
     -- a goal that's moved this far, or this share of how far off it is, a far goal can drift further, wants a new plan
     repathLeast = 150,
@@ -305,8 +305,13 @@ end
 --[[------------------------------------
     Following
     the index moves on within reachedWithin of its corner, once it's past it and can head straight for the next, or once it heads straight for one further on
-    it heads for the furthest corner within LookAhead it can head straight for, so it doesn't zig zag corner to corner
-    one it can head straight for is clear, and the plan didn't go round something to get there, see leastStraightShare
+    it heads for a corner further on, so it doesn't zig zag corner to corner, a look walks the corners from the next, see lookForApproach
+    on past each whose straight line is as straight as the plan's way there, a diagonal of steps is, see goodShortcutShare
+    a real shortcut, the plan went round something, it takes the best one, the first worse one after it ends the look
+    across a valley that's the far side at its own height, further up it'd lean for the roof
+    a line nothing holds it along ends the look too, nothing in the way isn't a way, see HeldAlong in Pathfinders
+    then a few CanWalkLineTos, from that corner back toward the next, see approachChecks
+    a fixed distance along the plan was too short on open ground, and too long among buildings, it aimed across a street to the next roof through the air
     it builds again only when it has to, a partial plan running out, nothing known yet, the pathfinder changing under it
     every build from scratch, two near equal ways round a building swapped, and it dithered
     it builds the same request again itself, asking the task would have it pick a goal again, a wander would pick a new one
@@ -335,37 +340,97 @@ local function moveIndexOn( self, pathfinder, plan, pos, looking )
     end
 end
 
+-- where the share's lowest on the segment from points[k - 1] to points[k], alongFrom the plan's way from pos to points[k - 1]
+-- a line over a line between where the segment crosses pos on an axis, so its lowest is at an end or one of those
+-- a climb up a wall is one segment, corners only at its foot and its top, its lowest is level with pos
+-- returns the share and the point, nil when the segment's nothing
+local crossings = {}
+local function lowestOnSegment( points, k, pos, alongFrom, length )
+    if length < 1 then return end
+    local ax, ay, az = points[k - 1]:Unpack()
+    local bx, by, bz = points[k]:Unpack()
+    local px, py, pz = pos:Unpack()
+    local dx, dy, dz = bx - ax, by - ay, bz - az
+    crossings[1], crossings[2] = 0, 1
+    local count = 2
+    if dx ~= 0 then count = count + 1 crossings[count] = ( px - ax ) / dx end
+    if dy ~= 0 then count = count + 1 crossings[count] = ( py - ay ) / dy end
+    if dz ~= 0 then count = count + 1 crossings[count] = ( pz - az ) / dz end
+
+    local bestT, bestShare
+    for c = 1, count do
+        local t = crossings[c]
+        if t < 0 or t > 1 then continue end
+        local gridWalk = math.abs( ax + dx * t - px ) + math.abs( ay + dy * t - py ) + math.abs( az + dz * t - pz )
+        local share = gridWalk / math.max( alongFrom + length * t, 1 )
+        if not bestShare or share < bestShare then bestT, bestShare = t, share end
+
+    end
+    return bestShare, Vector( ax + dx * bestT, ay + dy * bestT, az + dz * bestT )
+
+end
+
+-- the corner it'll head for, and where along the way there it heads, see Following
+-- the look's why goes on the plan for the readout, approachWhy "held", "worse" or "end", approachStop the corner that ended it, approachShare the best shortcut's
 local function lookForApproach( self, pathfinder, plan, pos )
     local points = plan.found.points
     local index = plan.index
-    local ahead = pathfinder.LookAhead( self )
-    local furthest = index
-    local along = pos:Distance( points[index] )
-    while furthest < #points do
-        along = along + points[furthest]:Distance( points[furthest + 1] )
-        if along > ahead then break end
-        furthest = furthest + 1
-
-    end
-
-    -- the checks spread from the furthest to the next corner, with more corners in reach than checks the near ones still get a look
-    local span = furthest - index
-    if span <= 0 then return index end
     local cfg = pathfinder.cfg
-    local checks = math.min( cfg.approachChecks, span )
-    local toNext = pos:Distance( points[index] )
+    local heldAlong = pathfinder.HeldAlong
     local leftFrom = plan.leftFrom
     local px, py, pz = pos:Unpack()
-    for check = 0, checks - 1 do
-        local j = checks == 1 and furthest or furthest - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
-        -- much longer than the straight line's grid walk, the plan goes round something, nothing in the way isn't a way, see leastStraightShare
-        local alongTo = toNext + leftFrom[index] - leftFrom[j]
+    local nx, ny, nz = points[index]:Unpack()
+    -- grid walked too, both sides of the share have to be, or the first leg alone read as a shortcut
+    local toNext = math.abs( nx - px ) + math.abs( ny - py ) + math.abs( nz - pz )
+    local shortcut = cfg.goodShortcutShare
+
+    local furthest, best, bestShare = index, nil, nil
+    local why, stop = "end", nil
+    for j = index + 1, #points do
+        if heldAlong and not heldAlong( self, pos, points[j] ) then
+            why, stop = "held", j
+            break
+
+        end
         local cx, cy, cz = points[j]:Unpack()
         local gridWalk = math.abs( cx - px ) + math.abs( cy - py ) + math.abs( cz - pz )
-        if gridWalk >= alongTo * cfg.leastStraightShare and pathfinder.CanWalkLineTo( self, points[j] ) then return j end
+        local share = gridWalk / math.max( toNext + leftFrom[index] - leftFrom[j], 1 )
+        if bestShare and share > bestShare then
+            why, stop = "worse", j
+            break
+
+        end
+        if share < shortcut then best, bestShare = j, share end
+        furthest = j
 
     end
-    return index
+    -- the best shortcut can be partway along a segment either side of its corner
+    if best then
+        local bestK, bestPoint
+        for k = best, math.min( best + 1, #points ) do
+            local share, point = lowestOnSegment( points, k, pos, toNext + leftFrom[index] - leftFrom[k - 1], leftFrom[k - 1] - leftFrom[k] )
+            if share and share <= bestShare and ( not heldAlong or heldAlong( self, pos, point ) ) then bestK, bestShare, bestPoint = k, share, point end
+
+        end
+        if bestPoint and pathfinder.CanWalkLineTo( self, bestPoint ) then
+            plan.approachWhy, plan.approachStop, plan.approachShare = why, stop, bestShare
+            return bestK, bestPoint
+
+        end
+    end
+    plan.approachWhy, plan.approachStop, plan.approachShare = why, stop, bestShare
+
+    -- the checks spread from there back to the next corner, with more corners than checks the near ones still get a look
+    local aim = best or furthest
+    local span = aim - index
+    if span <= 0 then return index, Vector( points[index] ) end
+    local checks = math.min( cfg.approachChecks, span )
+    for check = 0, checks - 1 do
+        local j = checks == 1 and aim or aim - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
+        if pathfinder.CanWalkLineTo( self, points[j] ) then return j, Vector( points[j] ) end
+
+    end
+    return index, Vector( points[index] )
 
 end
 
@@ -410,8 +475,7 @@ local function followPlan( self, myTbl, plan, pos, now )
         plan.nextApproach = now + cfg.approachCheckSeconds
         -- heading straight for a corner further on, the ones before it are done, how far it has left is from there
         -- left on the nearer one, cutting toward the further one takes it away from the nearer, and reads as getting nowhere
-        plan.index = lookForApproach( self, pathfinder, plan, pos )
-        plan.approach = Vector( plan.found.points[plan.index] )
+        plan.index, plan.approach = lookForApproach( self, pathfinder, plan, pos )
 
     end
 
@@ -713,6 +777,17 @@ local planColor = Color( 255, 220, 60 )
 local approachColor = Color( 255, 150, 0 )
 local unstuckColor = Color( 255, 60, 60 )
 
+-- why the last look aims where it does, see lookForApproach
+local function approachLine( plan )
+    local shortcut = plan.approachShare and string.format( "best shortcut %.2f", plan.approachShare ) or "no shortcut"
+    local why = plan.approachWhy
+    if not why then return "not looked ahead yet" end
+    if why == "held" then return string.format( "%s, nothing holds the line to corner %d", shortcut, plan.approachStop ) end
+    if why == "worse" then return string.format( "%s, worse from corner %d", shortcut, plan.approachStop ) end
+    return shortcut .. ", to the end"
+
+end
+
 --[[------------------------------------
     Name: Paths.Lines
     Desc: How ent's plan is going, as lines of text, for Paths.Draw, or a body's own readout. Nil with no plan.
@@ -736,6 +811,7 @@ function Paths.Lines( ent )
         string.format( "%s %s, corner %d of %d%s", taskOf( plan.request ), why, plan.index, #plan.found.points, held ),
         string.format( "%d left, best %d, %d nearer to count", distanceToGoal( plan, ent:GetPos() ), plan.progressBest or 0, cfg.progressDistance ),
         string.format( "no nearer %.1f of %ds, unstuck %d of %d", stuckFor, cfg.noProgressSeconds, #myTbl.m_PathUnstucks, cfg.mostUnstucks ),
+        approachLine( plan ),
     }
 
 end

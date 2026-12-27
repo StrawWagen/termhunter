@@ -1651,7 +1651,7 @@ function ENT:beatupVehicleIfWeCan( currTask )
     if not seeVehicle then return end
 
     self:TaskComplete( currTask )
-    self:StartTask( "movement_bashobject", { ToBash = vehicleIHate, Insane = self:IsReallyAngry() }, "i found your car, i will now destroy it!" )
+    self:StartTask( "movement_bashobject", { ToBash = vehicleIHate, insane = self:IsReallyAngry() }, "i found your car, i will now destroy it!" )
     return true
 
 end
@@ -1695,7 +1695,7 @@ function ENT:BashLockedDoor( currentTask )
     self.encounteredABlockedAreaWhenPathing = nil
 
     self:TaskComplete( currentTask )
-    self:StartTask( "movement_bashobject", { ToBash = theDoor, Insane = true, doorBash = true }, "there's a locked door and one of them blocked my path earlier" )
+    self:StartTask( "movement_bashobject", { ToBash = theDoor, insane = true, doorBash = true }, "there's a locked door and one of them blocked my path earlier" )
 
     local oldCount = terminator_Extras.lockedDoorAttempts[theDoor:GetCreationID()] or 0
     terminator_Extras.lockedDoorAttempts[theDoor:GetCreationID()] = oldCount + 1
@@ -4181,7 +4181,7 @@ function ENT:DoDefaultTasks()
                 end
 
                 data.readHealth = data.ToBash:Health()
-                if data.Insane then
+                if data.insane then
                     data.timeout = CurTime() + 50
 
                 else
@@ -4203,7 +4203,7 @@ function ENT:DoDefaultTasks()
                 -- thinking
                 if not data.fail and not data.success then
                     local tooMuchHealthLost = 10
-                    if data.Insane then
+                    if data.insane then
                         tooMuchHealthLost = 100
 
                     end
@@ -4217,11 +4217,11 @@ function ENT:DoDefaultTasks()
                         self:ignoreEnt( data.ToBash, 15 )
                         return
 
-                    elseif self.IsSeeEnemy and self:GetEnemy() and not data.frenzy and not data.Insane then
+                    elseif self.IsSeeEnemy and self:GetEnemy() and not data.frenzy and not data.insane then
                         self:EnemyAcquired( "movement_bashobject" )
                         return
 
-                    elseif not data.frenzy and not data.Insane and self:interceptIfWeCan( "movement_bashobject", data ) then
+                    elseif not data.frenzy and not data.insane and self:interceptIfWeCan( "movement_bashobject", data ) then
                         return
 
                     -- get broken nerd
@@ -4231,7 +4231,7 @@ function ENT:DoDefaultTasks()
                     elseif data.readHealth > 0 and data.ToBash:Health() <= 0 then
                         data.success = true
 
-                    elseif self:validSoundHint() and data.gotAHitIn and not data.frenzy and not data.Insane then
+                    elseif self:validSoundHint() and data.gotAHitIn and not data.frenzy and not data.insane then
                         self:TaskComplete( "movement_bashobject" )
                         self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
                         return
@@ -4248,8 +4248,8 @@ function ENT:DoDefaultTasks()
                         local valid, attacked, nearAndCanHit, closeAndCanHit, isNear, isClose, visible = myTbl.beatUpEnt( self, myTbl, data.ToBash )
                         data.gotAHitIn = data.gotAHitIn or attacked
 
-                        if data.Insane and not isClose and visible and self:GetWeaponRange() > 500 then
-                            self:shootAt( toBeat )
+                        if data.insane and not isClose and visible and self:GetWeaponRange() > 500 then
+                            self:shootAt( self:getBestPos( data.ToBash ) )
                             myTbl.lastShootingType = "bashObject_insane"
 
                         end
@@ -4299,7 +4299,7 @@ function ENT:DoDefaultTasks()
                         return
 
                     else
-                        if data.Insane then
+                        if data.insane then
                             self:TaskComplete( "movement_bashobject" )
                             self:StartTask( "movement_searchlastdir", { Want = 8 }, "destroyed thing, time to search behind it!" )
                             return
@@ -6862,7 +6862,7 @@ function ENT:DoDefaultTasks()
 
                 end
 
-                local _ = self:ControlPath2( not self.IsSeeEnemy )
+                local pathResult = self:ControlPath2( not self.IsSeeEnemy )
 
                 local enemy = self:GetEnemy()
                 local enemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPosOffsetted
@@ -7015,7 +7015,7 @@ function ENT:DoDefaultTasks()
                         end
                     end
 
-                    local finishedOrInvalid = ( Result == true or not self:primaryPathIsValid() or not terminator_Extras.PosCanSeeComplex( self:EyePos(), enemy:EyePos(), self ) )
+                    local finishedOrInvalid = ( pathResult == true or not self:primaryPathIsValid() or not terminator_Extras.PosCanSeeComplex( self:EyePos(), enemy:EyePos(), self ) )
                     local needsToPathNow = enemyBearingToMe < 20 and not self:primaryPathIsValid() and self:IsReallyAngry()
 
                     canDoNewPath = canDoNewPath and ( finishedOrInvalid or reallyCloseToEnemy )

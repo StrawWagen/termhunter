@@ -2717,7 +2717,7 @@ function ENT:DoCustomTasks( defaultTasks )
                 if not myTbl.HasBrains then return end
 
                 local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                if self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- TODO; confirm this works
+                if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
 
             end,
         },
@@ -3073,7 +3073,7 @@ function ENT:DoCustomTasks( defaultTasks )
                 if not myTbl.HasBrains then return end
 
                 local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                if self:GetPathDistanceToGoal() < duelDist / 4 then return true end
+                if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
 
             end,
         },
