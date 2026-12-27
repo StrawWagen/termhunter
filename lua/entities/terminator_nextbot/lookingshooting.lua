@@ -1,4 +1,6 @@
+local entMeta = FindMetaTable( "Entity" )
 
+local vec_zero = Vector( 0, 0, 0 )
 
 function ENT:getBestPos( ent )
     if not IsValid( ent ) then return nil end
@@ -50,6 +52,8 @@ function ENT:CreateShootingTimer( myTbl )
         end
     end )
 end
+
+local rangeLeeway = 1.25 -- attack things this many times further than our weapon's range
 
 -- shared by shootAt and shootAtEnemy
 -- faces the spot, true as the second return when we're aimed close enough to attack it
@@ -113,7 +117,8 @@ end
     Name: NEXTBOT:shootAt
     Desc: Turns to face a spot, and attacks once we're aimed close enough to it.
         Call it every think you want to keep shooting, the trigger's let go 0.25s after the last call.
-        For props, traps, anything that isn't our enemy. Shooting at them? Use shootAtEnemy.
+        Holds fire when the spot's well out of our weapon's range.
+        For props, barrels, traps, anything that isn't our enemy. Shooting at them? Use shootAtEnemy.
     Arg1: Vector | endPos | Where to aim. Does nothing if nil.
     Arg2: bool | blockShoot | Just look, don't attack.
     Arg3: number | angTolerance | How many degrees off we can be and still attack, default 11.25. Melee always uses 60, burst weapons 4.
@@ -125,18 +130,20 @@ function ENT:shootAt( endPos, blockShoot, angTolerance )
     local myTbl = self:GetTable()
 
     local onTarget, canAttack = aimAt( self, myTbl, endPos, blockShoot, angTolerance )
-    if canAttack then
-        pullTrigger( self, myTbl )
+    if not canAttack then return onTarget end
 
-    end
-    return onTarget, canAttack
+    local maxDist = myTbl.GetWeaponRange( self, myTbl ) * rangeLeeway
+    if myTbl.GetShootPos( self ):DistToSqr( endPos ) >= maxDist^2 then return onTarget end
+
+    pullTrigger( self, myTbl )
+    return onTarget, true
 
 end
 
 --[[------------------------------------
     Name: NEXTBOT:shootAtEnemy
-    Desc: shootAt, for our current enemy, or anything we're shooting to hurt them, like a barrel next to them.
-        Leads the shot, holds fire when they're well out of range, and judges how well our weapon's doing.
+    Desc: shootAt, for our current enemy.
+        Leads the shot, goes by how far they are, not the spot, and judges how well our weapon's doing.
     Arg1: Vector | endPos | Where to aim, before leading. Does nothing if nil.
     Arg2: bool | blockShoot | Just look, don't attack.
     Arg3: number | angTolerance | Same as shootAt's.
@@ -162,7 +169,7 @@ function ENT:shootAtEnemy( endPos, blockShoot, angTolerance )
     local onTarget, canAttack = aimAt( self, myTbl, endPos, blockShoot, angTolerance )
     if not canAttack then return onTarget end
 
-    local inRange = myTbl.DistToEnemy < myTbl.GetWeaponRange( self, myTbl ) * 1.25
+    local inRange = myTbl.DistToEnemy < myTbl.GetWeaponRange( self, myTbl ) * rangeLeeway
 
     -- witness me hack for glee
     if validEnemy and enemy.AttackConfirmed then
@@ -189,6 +196,14 @@ function ENT:shootAtEnemy( endPos, blockShoot, angTolerance )
 
 end
 
+--[[------------------------------------
+    Name: NEXTBOT:isLookingAt
+    Desc: Are we aimed at this spot? Only checks our aim, not if we can see it.
+        Guns count their spread, so it can flicker near the edge.
+    Arg1: Vector | endpos | Spot to check.
+    Arg2: number | angTolerance | How many degrees off still counts, default 11.25.
+    Ret1: bool | True if we are, otherwise nil.
+--]]------------------------------------
 function ENT:isLookingAt( endpos, angTolerance )
     angTolerance = angTolerance or 11.25
     local myTbl = entMeta.GetTable( self )
@@ -206,7 +221,14 @@ function ENT:isLookingAt( endpos, angTolerance )
     end
 end
 
--- easy alias for shootAt, just looks at the endpos
+--[[------------------------------------
+    Name: NEXTBOT:justLookAt
+    Desc: Turns to face a spot, and lets go of the trigger.
+        Call it every think, for as long as you want to look.
+        If we have an enemy, shooting_handler turns us back to them.
+        Set self.blockAimingAtEnemy = CurTime() + 0.15 alongside it to keep looking.
+    Arg1: Vector | endpos | Where to look. Does nothing if nil.
+--]]------------------------------------
 function ENT:justLookAt( endpos )
     self:shootAt( endpos, true )
 

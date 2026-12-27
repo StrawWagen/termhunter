@@ -1427,21 +1427,17 @@ function ENT:canHitEnt( myTbl, ent )
     local _, hitTrace = terminator_Extras.PosCanSeeComplex( myShootPos, behindObj, self, mask )
     --debugoverlay.Cross( hitTrace.HitPos, 10, 10 )
 
-    local closenessSqr
-    if hitTrace.Entity == ent then
-        closenessSqr = myShootPos:DistToSqr( hitTrace.HitPos )
+    -- big things can have a center that's out of reach, when their surface isn't
+    local reachPos = hitTrace.Entity == ent and hitTrace.HitPos or objPos
+    local closenessSqr = myShootPos:DistToSqr( reachPos )
 
-    else
-        closenessSqr = myShootPos:DistToSqr( objPos )
-
-    end
     local weapDist = myTbl.GetWeaponRange( self, myTbl ) + -20
     local hitReallyClose = SqrDistLessThan( hitTrace.HitPos:DistToSqr( behindObj ), 30 ) or SqrDistLessThan( hitTrace.HitPos:DistToSqr( objPos ), 30 )
     local visible = ( hitTrace.Entity == ent ) or hitReallyClose
 
     local canHit = visible and ( weapDist == math.huge or SqrDistLessThan( closenessSqr, weapDist ) )
 
-    return canHit, closenessSqr, objPos, hitTrace.HitPos, visible
+    return canHit, closenessSqr, objPos, reachPos, visible
 
 end
 
@@ -1485,7 +1481,7 @@ function ENT:beatUpEnt( myTbl, ent, unstucking )
     local valid = true
     local forcePath = nil
     local alwaysValid = nil
-    local canHit, closenessSqr, entsRealPos, _, visible = myTbl.canHitEnt( self, myTbl, ent )
+    local canHit, closenessSqr, entsRealPos, reachPos, visible = myTbl.canHitEnt( self, myTbl, ent )
 
     local isNear = SqrDistLessThan( closenessSqr, 500 )
     local quiteNear = SqrDistLessThan( closenessSqr, 150 )
@@ -1499,15 +1495,20 @@ function ENT:beatUpEnt( myTbl, ent, unstucking )
     end
     --debugoverlay.Cross( entsRealPos, 50, 1, Color( 255, 255, 0 ), true )
 
-    local attacked = nil
+    local _, attacked
 
     if canHit then
         if closeAndCanHit and ( myTbl.TERM_FISTS and not myTbl.IsFists( self ) ) then
             myTbl.DoFists( self )
 
         end
-        local shoot = ent == myTbl.GetEnemy( self ) and myTbl.shootAtEnemy or myTbl.shootAt
-        _, attacked = shoot( self, entsRealPos )
+        if ent == myTbl.GetEnemy( self ) then
+            _, attacked = myTbl.shootAtEnemy( self, entsRealPos )
+
+        else
+            _, attacked = myTbl.shootAt( self, reachPos )
+
+        end
         myTbl.lastShootingType = "beatUpEnt_canHit"
         myTbl.blockAimingAtEnemy = CurTime() + 0.2
 
