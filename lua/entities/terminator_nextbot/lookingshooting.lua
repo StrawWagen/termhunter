@@ -51,35 +51,18 @@ function ENT:CreateShootingTimer( myTbl )
     end )
 end
 
--- DONT touch terminator_FiringIsAllowed and terminator_LastFiringIsAllowed
--- use shootAt to set them, anything else is a super hack
--- (player control's automatic fire is the one other place that sets them)
--- use blockShoot to make bot just look at the endPos
-function ENT:shootAt( endPos, blockShoot, angTolerance )
-    if not endPos then return end
-    local myTbl = self:GetTable()
+-- shared by shootAt and shootAtEnemy
+-- faces the spot, true as the second return when we're aimed close enough to attack it
+local function aimAt( self, myTbl, spot, blockShoot, angTolerance )
+    -- DONT touch terminator_FiringIsAllowed and terminator_LastFiringIsAllowed
+    -- use shootAt or shootAtEnemy to set them, anything else is a super hack
+    -- (player control's automatic fire is the one other place that sets them)
     myTbl.terminator_FiringIsAllowed = nil
 
-    local endPosOffsetted = endPos
-    local enemy = myTbl.GetEnemy( self )
     local wep = self:GetActiveWeapon()
-    local validEnemy
-
     local dmgTracker = myTbl.Term_GetDamageTrackerOf( self, myTbl, wep )
 
-    if IsValid( enemy ) then
-        validEnemy = true
-        if dmgTracker and not dmgTracker.noLeading then
-            endPosOffsetted = endPosOffsetted + ( enemy:GetVelocity() * 0.08 )
-            endPosOffsetted = endPosOffsetted - ( self:GetVelocity() * 0.08 )
-
-        end
-    end
-    local attacked = nil
-    local out = nil
-    local myShoot = myTbl.GetShootPos( self )
-    local dir = endPosOffsetted - myShoot
-
+    local dir = spot - myTbl.GetShootPos( self )
     dir:Normalize()
 
     myTbl.SetDesiredEyeAngles( self, dir:Angle() )
@@ -95,69 +78,114 @@ function ENT:shootAt( endPos, blockShoot, angTolerance )
 
     local dot = math.Clamp( myTbl.GetAimVector( self, myTbl ):Dot( dir ), 0, 1 )
     local ang = math.deg( math.acos( dot ) )
+    local onTarget = ang < 1 or nil
+
+    if blockShoot then return onTarget end
 
     local lastFiringAllowed = myTbl.terminator_LastFiringIsAllowed or 0
-
-    if not blockShoot and lastFiringAllowed < CurTime() then
+    if lastFiringAllowed < CurTime() then
         myTbl.RunTask( self, "OnMightStartAttacking" )
 
     end
 
-    if ang <= angTolerance and not blockShoot then
+    if ang > angTolerance then return onTarget end
 
-        if dmgTracker then
-            myTbl.TryAndUseWeaponRight( self, myTbl, wep, dmgTracker )
+    if dmgTracker then
+        myTbl.TryAndUseWeaponRight( self, myTbl, wep, dmgTracker )
 
-        end
+    end
+    return onTarget, true
 
-        local wepRange = myTbl.GetWeaponRange( self, myTbl )
+end
 
-        local blockAttack = nil
-        -- witness me hack for glee
-        if validEnemy and enemy.AttackConfirmed then
-            if not blockShoot and enemy:Health() > 0 and myTbl.DistToEnemy < wepRange * 1.25 then
-                enemy.AttackConfirmed( enemy, self )
+local function pullTrigger( self, myTbl )
+    if myTbl.IsFodder then -- no shooting timer for fodder npcs
+        myTbl.WeaponPrimaryAttack( self )
 
-            end
-            if not enemy.attackConfirmedBlock then
-                attacked = true
+    else
+        myTbl.terminator_LastFiringIsAllowed = CurTime()
+        myTbl.terminator_FiringIsAllowed = true -- tell the ShootingTimer that it's shooting time
 
-            else
-                blockAttack = true
+    end
+end
 
-            end
-        end
-        -- wep judging, drops weapons that don't do enough damage/aren't compatible with this npc
-        if not attacked and not blockAttack and myTbl.DistToEnemy < wepRange * 1.25 then
-            -- think is spammed a bit in singleplayer, don't over-judge
-            local nextJudge = myTbl.term_NextJudge or 0
-            if validEnemy and nextJudge < CurTime() then
-                myTbl.term_NextJudge = CurTime() + 0.08
-                myTbl.JudgeWeapon( self, myTbl, wep )
-                myTbl.JudgeEnemy( self, enemy )
+--[[------------------------------------
+    Name: NEXTBOT:shootAt
+    Desc: Turns to face a spot, and attacks once we're aimed close enough to it.
+        Call it every think you want to keep shooting, the trigger's let go 0.25s after the last call.
+        For props, traps, anything that isn't our enemy. Shooting at them? Use shootAtEnemy.
+    Arg1: Vector | endPos | Where to aim. Does nothing if nil.
+    Arg2: bool | blockShoot | Just look, don't attack.
+    Arg3: number | angTolerance | How many degrees off we can be and still attack, default 11.25. Melee always uses 60, burst weapons 4.
+    Ret1: bool | True when we're aimed within 1 degree of it, otherwise nil.
+    Ret2: bool | True when we're attacking, otherwise nil. The weapon can still be reloading, or on cooldown.
+--]]------------------------------------
+function ENT:shootAt( endPos, blockShoot, angTolerance )
+    if not endPos then return end
+    local myTbl = self:GetTable()
 
-            end
-            attacked = true
+    local onTarget, canAttack = aimAt( self, myTbl, endPos, blockShoot, angTolerance )
+    if canAttack then
+        pullTrigger( self, myTbl )
+
+    end
+    return onTarget, canAttack
+
+end
+
+--[[------------------------------------
+    Name: NEXTBOT:shootAtEnemy
+    Desc: shootAt, for our current enemy, or anything we're shooting to hurt them, like a barrel next to them.
+        Leads the shot, holds fire when they're well out of range, and judges how well our weapon's doing.
+    Arg1: Vector | endPos | Where to aim, before leading. Does nothing if nil.
+    Arg2: bool | blockShoot | Just look, don't attack.
+    Arg3: number | angTolerance | Same as shootAt's.
+    Ret1: bool | Same as shootAt's, but for the led spot.
+    Ret2: bool | Same as shootAt's.
+--]]------------------------------------
+function ENT:shootAtEnemy( endPos, blockShoot, angTolerance )
+    if not endPos then return end
+    local myTbl = self:GetTable()
+
+    local enemy = myTbl.GetEnemy( self )
+    local validEnemy = IsValid( enemy )
+    local wep = self:GetActiveWeapon()
+
+    if validEnemy then
+        local dmgTracker = myTbl.Term_GetDamageTrackerOf( self, myTbl, wep )
+        if dmgTracker and not dmgTracker.noLeading then
+            endPos = endPos + ( enemy:GetVelocity() - self:GetVelocity() ) * 0.08
 
         end
     end
 
-    if attacked then
-        if myTbl.IsFodder then -- no shooting timer for fodder npcs
-            myTbl.WeaponPrimaryAttack( self )
+    local onTarget, canAttack = aimAt( self, myTbl, endPos, blockShoot, angTolerance )
+    if not canAttack then return onTarget end
 
-        else
-            myTbl.terminator_LastFiringIsAllowed = CurTime()
-            myTbl.terminator_FiringIsAllowed = true -- tell the ShootingTimer that it's shooting time
+    local inRange = myTbl.DistToEnemy < myTbl.GetWeaponRange( self, myTbl ) * 1.25
+
+    -- witness me hack for glee
+    if validEnemy and enemy.AttackConfirmed then
+        if enemy:Health() > 0 and inRange then
+            enemy.AttackConfirmed( enemy, self )
 
         end
+        if enemy.attackConfirmedBlock then return onTarget end
+
+    elseif not inRange then
+        return onTarget
+
+    -- wep judging, drops weapons that don't do enough damage/aren't compatible with this npc
+    -- think is spammed a bit in singleplayer, don't over-judge
+    elseif validEnemy and ( myTbl.term_NextJudge or 0 ) < CurTime() then
+        myTbl.term_NextJudge = CurTime() + 0.08
+        myTbl.JudgeWeapon( self, myTbl, wep )
+        myTbl.JudgeEnemy( self, enemy )
+
     end
 
-    if ang < 1 then
-        out = true
-
-    end
-    return out, attacked
+    pullTrigger( self, myTbl )
+    return onTarget, true
 
 end
 
@@ -181,5 +209,31 @@ end
 -- easy alias for shootAt, just looks at the endpos
 function ENT:justLookAt( endpos )
     self:shootAt( endpos, true )
+
+end
+
+-- called by the shooting_handler while a trap's holding us in place, terminatorStucker
+-- true when it's going for the trap, so nothing else should aim
+function ENT:BreakOutOfTrap( myTbl, wep )
+    local trap = myTbl.terminatorStucker
+    if not IsValid( trap ) then return end
+
+    -- fight them instead, if we can hit them from here
+    if not myTbl.PreventShooting and myTbl.canHitEnt( self, myTbl, myTbl.GetEnemy( self ) ) then return end
+
+    if wep:Clip1() <= 0 and wep:GetMaxClip1() > 0 then return end -- the shooting_handler reloads it
+
+    if not myTbl.IsMeleeWeapon( self, wep ) then
+        -- bullets only, a trap's usually right on us, no rockets
+        local ammoData = game.GetAmmoData( wep:GetPrimaryAmmoType() )
+        if not ammoData or bit.band( ammoData.dmgtype, DMG_BULLET ) == 0 then
+            if not myTbl.TERM_FISTS then return end
+            myTbl.DoFists( self )
+
+        end
+    end
+
+    local _, _, nearAndCanHit = myTbl.beatUpEnt( self, myTbl, trap, true )
+    return nearAndCanHit
 
 end

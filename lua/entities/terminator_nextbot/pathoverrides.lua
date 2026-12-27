@@ -386,14 +386,23 @@ hook.Add( "PostCleanupMap", "terminator_clear_connectionflags", clearConnectionF
 
 hook.Add( "terminator_nextbot_noterms_exist", "clear_connectionflags_on_term_removal", clearConnectionFlags )
 
+-- areas can be a list, or [area] = times to count it, like hazardousAreas
 function ENT:AddAreasToAvoid( areas, mul )
     local myTbl = entMeta.GetTable( self )
     myTbl.pathAreasAdditionalCost = myTbl.pathAreasAdditionalCost or {}
-    for _, avoid in ipairs( areas ) do
+    for key, value in pairs( areas ) do
+        local avoid = value
+        local times = 1
+        if not isnumber( key ) then -- not a list, the area is the key
+            avoid = key
+            times = value
+
+        end
         -- lagspike if we try to flank around area that contains the destination
-        if avoid and IsValid( avoid ) and ( avoid ~= myTbl.flankingDest ) then
-            local oldMul = myTbl.pathAreasAdditionalCost[ avoid:GetID() ] or 0
-            myTbl.pathAreasAdditionalCost[ avoid:GetID() ] = oldMul + mul
+        if IsValid( avoid ) and avoid ~= myTbl.flankingDest then
+            local areasId = avoid:GetID()
+            local oldMul = myTbl.pathAreasAdditionalCost[areasId] or 0
+            myTbl.pathAreasAdditionalCost[areasId] = oldMul + mul * times
             --debugoverlay.Cross( avoid:GetCenter(), 10, 10, color_white, true )
 
         end
@@ -1363,11 +1372,6 @@ local function buildAdjacentDatas( area, canUseLadders )
 
     local ladders = navMeta.GetLadders( area )
     if #ladders > 0 then
-        local already = { [GetID( area )] = true }
-        for _, areaData in ipairs( areaDatas ) do
-            already[GetID( areaData.area )] = true
-
-        end
         for _, ladder in ipairs( ladders ) do
             local ladderAlreadyDone = { [GetID( area )] = true }
             local ladderAdjacents = AreaOrLadderGetAdjacentAreas( ladder )
@@ -1375,28 +1379,13 @@ local function buildAdjacentDatas( area, canUseLadders )
                 local ladderAdjID = GetID( ladderAdj )
                 if ladderAlreadyDone[ladderAdjID] then continue end
 
-                local adjacentsData
-                if already[ladderAdjID] then
-                    for _, areaData in ipairs( areaDatas ) do
-                        if areaData.area ~= ladderAdj then continue end
-                        adjacentsData = areaData
-                        break
-                    end
-                end
-                if adjacentsData then
-                    adjacentsData.dist = ladder:GetLength()
-                    adjacentsData.ladder = ladder
-
-                else
-                    adjacentsData = {
-                        area = ladderAdj,
-                        dist = ladder:GetLength(),
-                        ladder = ladder,
-                        --dir shouldnt need this
-                    }
-                end
-
-                areaDatas[#areaDatas + 1] = adjacentsData
+                -- an area we can walk to as well gets two entries, walking there and the ladder are priced apart
+                areaDatas[#areaDatas + 1] = {
+                    area = ladderAdj,
+                    dist = ladder:GetLength(),
+                    ladder = ladder,
+                    --dir shouldnt need this
+                }
                 ladderAlreadyDone[ladderAdjID] = true
 
             end
@@ -1437,6 +1426,7 @@ local function sharedAdjacentDatas( area, canUseLadders )
 
 end
 -- { area, dist, dir } per neighbour, see CNavArea:GetAdjacentAreaDistances. read only
+-- ladders are { area, dist, ladder }, an area can be in here twice, on foot and by ladder
 terminator_Extras.SharedAdjacentDatas = sharedAdjacentDatas
 
 hook.Add( "terminator_nextbot_noterms_exist", "clear_adjacentcaches", function()
@@ -1450,8 +1440,10 @@ local function adjacentAreasSkippingLadders( area, canUseLadders )
 end
 
 -- return "path" of navareas that get us where we're going
-local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStartedAt )
+-- and the ladders it takes, ladders[i] is the one into path[i], nil on foot
+local function reconstruct_path( cameFromId, cameFromArea, cameFromLadder, goalArea, searchStartedAt )
     local total_path_reverse = { goalArea }
+    local ladders_reverse = {}
     local noCircles = {}
 
     --local last = goalArea:GetCenter()
@@ -1465,6 +1457,7 @@ local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStart
 
         end
         local fromArea = cameFromArea[currId]
+        ladders_reverse[#total_path_reverse] = cameFromLadder[currId]
         currId = cameFromId[currId]
 
         if noCircles[currId] then -- rare, happened when navmesh was being actively edited, also when the astar was giving invalid camefroms
@@ -1488,6 +1481,7 @@ local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStart
     end
 
     local total_path
+    local ladders = {}
     if #total_path_reverse > 0 then
         total_path = {}
         for i = #total_path_reverse, 1, -1 do
@@ -1495,7 +1489,9 @@ local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStart
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
 
             end
-            total_path[#total_path + 1] = total_path_reverse[i]
+            local pathInd = #total_path + 1
+            total_path[pathInd] = total_path_reverse[i]
+            ladders[pathInd] = ladders_reverse[i]
 
         end
     else
@@ -1503,7 +1499,7 @@ local function reconstruct_path( cameFromId, cameFromArea, goalArea, searchStart
 
     end
 
-    return total_path
+    return total_path, ladders
 
 end
 
@@ -1597,12 +1593,12 @@ terminator_Extras.BuildPathLocoData = buildLocoData
 -- actually finds the paths, on coroutine
 -- to use this without a term, supply a NavMeshPathCostGenerator ( see ENT:NavMeshPathCostGenerator ) and a locoData for it to read
 
--- returns... | area, final goal | table, area corridor | bool, if we got there | string, debug status
+-- returns... | area, final goal | table, area corridor | bool, if we got there | string, debug status | table, the ladders the corridor takes, see reconstruct_path
 
 function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshPathCostGenerator, locoData )
     local searchStartedAt = SysTime() -- before the start/goal check, see fastAreaIsValid
     if not IsValid( startArea ) or not IsValid( goalArea ) then return nil, nil, false, "fail1" end -- FAIL
-    if startArea == goalArea then return goalArea, { startArea, goalArea }, true, "succeed3" end -- already there
+    if startArea == goalArea then return goalArea, { startArea, goalArea }, true, "succeed3", {} end -- already there
 
     myTbl = myTbl or {} -- handle non-object astar calls in the future?
 
@@ -1620,6 +1616,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
     local closedPositions = {}
     local cameFromId = {}
     local cameFromArea = {}
+    local cameFromLadder = {}
     local costsSoFar = { [startAreasId] = 0 }
     local costsToEnd = { [startAreasId] = areaDistToPos( startArea, goal ) }
     local areasById = { [startAreasId] = startArea } -- every area we touch arrives as an object, no need to look it up again
@@ -1670,12 +1667,12 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
             local bestCompromiseId = getClosestToGoal( closedSequential, costsToEnd, areasById, searchStartedAt )
             local bestCompromiseArea = areasById[bestCompromiseId]
             if fastAreaIsValid( bestCompromiseArea, searchStartedAt ) then -- getClosestToGoal yields, so it can go NULL after being picked
-                local areaCorridor = reconstruct_path( cameFromId, cameFromArea, bestCompromiseArea, searchStartedAt )
+                local areaCorridor, ladders = reconstruct_path( cameFromId, cameFromArea, cameFromLadder, bestCompromiseArea, searchStartedAt )
                 if not areaCorridor then
                     return bestCompromiseArea, nil, false, "fail4"
 
                 end
-                return bestCompromiseArea, areaCorridor, false, "succeed2"
+                return bestCompromiseArea, areaCorridor, false, "succeed2", ladders
 
             else
                 return nil, nil, false, "fail5"
@@ -1684,7 +1681,8 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         elseif bestArea == goalArea then -- got there!
             coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING_DONTWAIT )
 
-            return goalArea, reconstruct_path( cameFromId, cameFromArea, goalArea, searchStartedAt ), true, "succeed1"
+            local areaCorridor, ladders = reconstruct_path( cameFromId, cameFromArea, cameFromLadder, goalArea, searchStartedAt )
+            return goalArea, areaCorridor, true, "succeed1", ladders
 
         end
 
@@ -1721,13 +1719,13 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
 
             elseif cannotTraverse then -- cant go this way
                 addTo( neighborsId, closedSequential, closed, closedPositions ) -- mark as closed
-                costsSoFar[neighborsId] = costSoFar * 1000 -- blow up the cost, so any valid retraces are very confident going back over this
+                costsSoFar[neighborsId] = inf -- any valid way in beats this
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
                 continue
 
             end
 
-            local goodRetrace = wasTackled and ourCameFromId and ourCameFromId ~= neighborsId and neighborsCostSoFar <= costsSoFar[neighborsId]
+            local goodRetrace = wasTackled and ourCameFromId ~= neighborsId and neighborsCostSoFar <= costsSoFar[neighborsId]
 
             if wasTackled and not goodRetrace then
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
@@ -1747,6 +1745,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
                 addToSorted( neighborsId, openedSequential, opened, openedPositions, costsSoFar, costsToEnd )
                 cameFromId[neighborsId] = bestId
                 cameFromArea[neighborsId] = bestArea
+                cameFromLadder[neighborsId] = neighborDat.ladder -- nil clears it, when walking turned out cheaper
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
 
             end
@@ -2156,8 +2155,6 @@ local function HunterIsStuck( self, myTbl )
     local nextUnstuck = myTbl.nextUnstuckCheck or 0
     if nextUnstuck > CurTime() then return end
 
-    if IsValid( myTbl.terminatorStucker ) then return true end
-
     if myTbl.overrideMiniStuck then myTbl.overrideMiniStuck = nil return true end
 
     if not myTbl.nextUnstuckCheck then
@@ -2265,6 +2262,15 @@ function ENT:ControlPath2( AimMode )
     local result = nil
 
     if myTbl.blockControlPath and myTbl.blockControlPath > CurTime() then return end
+
+    -- held by a trap, keep the path and wait
+    -- forget where we've been too, or we're "stuck" the moment it lets go
+    if IsValid( myTbl.terminatorStucker ) then
+        myTbl.overrideMiniStuck = nil
+        myTbl.ResetUnstuckInfo( self )
+        return
+
+    end
 
     local validPath = myTbl.PathIsValid( self )
     local badPathAndStuck = myTbl.isUnstucking and not validPath
@@ -2528,12 +2534,6 @@ function ENT:ControlPath( lookatgoal, myTbl )
     if range < myTbl.GetPath( self ):GetGoalTolerance() then
         myTbl.InvalidatePath( self, "i reached the end of my path!" )
         return true
-
-    end
-
-    -- beartrap
-    if IsValid( myTbl.terminatorStucker ) then
-        return false
 
     end
 

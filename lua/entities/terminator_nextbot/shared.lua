@@ -393,6 +393,7 @@ local function DistToSqr2D( pos1, pos2 )
 end
 
 local coroutine_yield = coroutine.yield
+local coroutine_running = coroutine.running
 local coroutine_isyieldable = coroutine.isyieldable
 -- util funcs end
 
@@ -1505,7 +1506,8 @@ function ENT:beatUpEnt( myTbl, ent, unstucking )
             myTbl.DoFists( self )
 
         end
-        _, attacked = myTbl.shootAt( self, entsRealPos, nil )
+        local shoot = ent == myTbl.GetEnemy( self ) and myTbl.shootAtEnemy or myTbl.shootAt
+        _, attacked = shoot( self, entsRealPos )
         myTbl.lastShootingType = "beatUpEnt_canHit"
         myTbl.blockAimingAtEnemy = CurTime() + 0.2
 
@@ -2092,7 +2094,7 @@ function ENT:Initialize()
 
     myTbl.walkedAreas = {} -- useful table of areas we have been / have seen, for searching/wandering
     myTbl.walkedAreaTimes = {} -- times we walked/saw them
-    myTbl.hazardousAreas = {} -- areas we took damage in, used in pathoverrides
+    myTbl.hazardousAreas = {} -- [area] = times we got hurt there, see MarkHazardousAreas
     myTbl.unreachableAreas = {} -- set this here early, special case for fodder enemies below
     myTbl.nextUnreachableWipe = 0
     myTbl.failedPlacingAreas = {} -- areas we couldnt place stuff at
@@ -2545,6 +2547,37 @@ local function pickBackupGoal( self, myTbl, args )
 
 end
 
+local notReallyStuckLimit = 60 * 5 -- how long a bot can want to be in one spot, before we stop believing it
+
+-- did a task tell the reallystuck_handler it wants to be here?
+local function isQuelled( self, myTbl, data, myPos, currentNav )
+    local cur = CurTime()
+    local sinceLastCheck = math.min( cur - ( data.lastQuellCheck or cur ), 2 )
+    data.lastQuellCheck = cur
+
+    -- only leaving starts the clock over, a bot swapping between two tasks in one corner is still in that corner
+    if data.quelledPos and currentNav ~= data.quelledNav and SqrDistGreaterThan( myPos:DistToSqr( data.quelledPos ), 300 ) then
+        data.quelledPos = nil
+        data.quelledTime = 0
+
+    end
+
+    if data.quelledUntil < cur then return false end
+    if myTbl.PathIsValid( self ) then return false end -- a bot with somewhere to go isn't standing still on purpose
+    if data.quelledForever then return true end
+
+    if not data.quelledPos then
+        data.quelledPos = myPos
+        data.quelledNav = currentNav
+
+    end
+    if data.quelledTime >= notReallyStuckLimit then return false end
+
+    data.quelledTime = data.quelledTime + sinceLastCheck
+    return true
+
+end
+
 function ENT:DoDefaultTasks()
     self.TaskList = {
         -- find, lose, manage enemies. 
@@ -2950,7 +2983,7 @@ function ENT:DoDefaultTasks()
                         return
 
                     elseif IsValid( enemy ) and not ( myTbl.blockAimingAtEnemy and myTbl.blockAimingAtEnemy > CurTime() ) then
-                        myTbl.shootAt( self, myTbl.LastEnemyShootPos, myTbl.PreventShooting )
+                        myTbl.justLookAt( self, myTbl.LastEnemyShootPos )
                         myTbl.lastShootingType = "noWeapon"
 
                         return
@@ -2965,6 +2998,9 @@ function ENT:DoDefaultTasks()
                     coroutine_yield()
 
                 end
+
+                -- held by a trap, break out
+                if myTbl.terminatorStucker and myTbl.BreakOutOfTrap( self, myTbl, wep ) then return end
 
                 -- handle looking around while pathing, with and without an enemy
                 local forcedToLook = myTbl.Term_LookAround( self, myTbl )
@@ -2982,7 +3018,7 @@ function ENT:DoDefaultTasks()
 
                 -- allow us to not stop shooting at the witness player, glee
                 elseif IsValid( myTbl.OverrideShootAtThing ) and entMeta.Health( myTbl.OverrideShootAtThing ) > 0 then
-                    myTbl.shootAt( self, self:EntShootPos( myTbl.OverrideShootAtThing ) )
+                    myTbl.shootAtEnemy( self, self:EntShootPos( myTbl.OverrideShootAtThing ) )
                     myTbl.lastShootingType = "witnessPlayer"
 
                 elseif IsValid( enemy ) and not ( myTbl.blockAimingAtEnemy and myTbl.blockAimingAtEnemy > CurTime() ) then
@@ -3018,7 +3054,7 @@ function ENT:DoDefaultTasks()
                             myTbl.lastShootingType = "aimingFuncRanged"
 
                         elseif shootableVolatile and IsValid( shootableVolatile ) then
-                            myTbl.shootAt( self, myTbl.getBestPos( self, shootableVolatile ), nil )
+                            myTbl.shootAt( self, myTbl.getBestPos( self, shootableVolatile ) )
                             myTbl.lastShootingType = "shootVolatile"
 
                         else
@@ -3040,7 +3076,7 @@ function ENT:DoDefaultTasks()
                                 shootAtPos = myTbl.EntShootPos( self, enemy )
 
                             end
-                            myTbl.shootAt( self, shootAtPos, doShootingPrevent )
+                            myTbl.shootAtEnemy( self, shootAtPos, doShootingPrevent )
                             myTbl.lastShootingType = "normalRanged - " .. tostring( doShootingPrevent )
 
                         end
@@ -3064,7 +3100,7 @@ function ENT:DoDefaultTasks()
 
                         end
 
-                        myTbl.shootAt( self, meleeAtPos, blockShoot )
+                        myTbl.shootAtEnemy( self, meleeAtPos, blockShoot )
                         myTbl.lastShootingType = "melee"
 
                     end
@@ -3100,6 +3136,7 @@ function ENT:DoDefaultTasks()
         -- background stuck check
         -- tracks bot's position, if it's under a displacement
         -- resets all motion tasks if necessary!
+        -- a task that stands still on purpose says so with RunTask( self, "NotReallyStuck" ), see NotReallyStuck below
         ["reallystuck_handler"] = {
             StartsOnInitialize = true,
             OnStart = function( self, data )
@@ -3111,16 +3148,26 @@ function ENT:DoDefaultTasks()
                 data.nextUnstuckGotoEscape = 0
                 data.freedomGotoPosSimple = nil
                 data.nextUnderDisplacementCheck = 0
-                local myTbl  = entMeta.GetTable( self )
+                data.quelledUntil = 0
+                data.quelledTime = 0
 
-                if myTbl.ReallyStuckDisable then -- so you can DISABLE this for bots
-                    self:TaskComplete( "reallystuck_handler", ".ReallyStuckDisable is true!" )
+            end,
+            -- "all is well, i want to be here"
+            -- say it every loop, on the line where you stand still
+            -- true if you might stand there forever, otherwise it stops working after notReallyStuckLimit in one spot
+            NotReallyStuck = function( self, data, forever )
+                -- a task that errors always comes back on a new coroutine
+                -- so hearing it twice from the same one means the task is really looping, not breaking right after
+                local thread = coroutine_running()
+                if not thread then return end
+                if thread ~= data.quellThread then
+                    data.quellThread = thread
+                    return
 
                 end
-                if myTbl.MoveSpeed <= 0 then -- disable this for bots that can't move
-                    self:TaskComplete( "reallystuck_handler", ".MoveSpeed is 0!" )
+                data.quelledUntil = CurTime() + 3 -- has to outlast a slow bot's loop
+                data.quelledForever = forever
 
-                end
             end,
             BehaveUpdatePriority = function( self, data )
                 local myTbl  = entMeta.GetTable( self )
@@ -3153,6 +3200,19 @@ function ENT:DoDefaultTasks()
 
                 end
 
+                -- bots that can't move are never stuck, and don't pay for the checks
+                if myTbl.ReallyStuckDisable or myTbl.MoveSpeed <= 0 or myTbl.AccelerationSpeed <= 0 then return end
+
+                -- a trap caught us, that hurts even if it did no damage
+                local trap = myTbl.terminatorStucker
+                if trap ~= data.caughtByTrap then
+                    data.caughtByTrap = trap
+                    if IsValid( trap ) then
+                        myTbl.MarkHazardousAreas( self, 100 )
+
+                    end
+                end
+
                 coroutine_yield()
 
                 local nextCache = data.nextCache or 0
@@ -3169,8 +3229,7 @@ function ENT:DoDefaultTasks()
                     local doAddCount = 1
 
                     if noNav then -- more likely to be stuck!
-                        size = size / 8
-                        doAddCount = doAddCount * 4
+                        doAddCount = doAddCount * 4 -- 20s to fill up, not 80
                         if not terminator_Extras.IsLivePatching then
                             self:TryGeneratingAreas()
 
@@ -3181,13 +3240,15 @@ function ENT:DoDefaultTasks()
 
                     end
 
-                    if myPos then
+                    local quelled = isQuelled( self, myTbl, data, myPos, currentNav )
+
+                    if myPos and not quelled then
                         for _ = 1, doAddCount do
                             table.insert( data.historicPositions, 1, myPos )
 
                         end
                     end
-                    if currentNav then
+                    if currentNav and not quelled then
                         for _ = 1, doAddCount do
                             table.insert( data.historicNavs, 1, currentNav )
 
@@ -3222,23 +3283,22 @@ function ENT:DoDefaultTasks()
 
                     local underDisplacement = data.maybeUnderCount >= underDisplacementThresh
 
-                    if #data.historicPositions > size then -- we built up a stack of historic positions, use them to determine if we're stuck!
+                    if not quelled and #data.historicPositions > size then -- we built up a stack of historic positions, use them to determine if we're stuck!
                         coroutine_yield()
 
-                        if data.historicPositions[size + 1] then
-                            table.remove( data.historicPositions, size + 1 )
-                            table.remove( data.historicPositions, size + 1 )
+                        -- newest is first, drop the oldest
+                        while #data.historicPositions > size do
+                            table.remove( data.historicPositions )
 
                         end
-                        if data.historicNavs[size + 1] then
-                            table.remove( data.historicNavs, size + 1 )
-                            table.remove( data.historicNavs, size + 1 )
+                        while #data.historicNavs > size do
+                            table.remove( data.historicNavs )
 
                         end
 
                         -- start with assuming its true
                         stuck = true
-                        sortaStuck = true
+                        sortaStuck = #data.historicNavs >= size or nil -- off the navmesh there's nothing to compare
 
                         for _, historicPos in ipairs( data.historicPositions ) do
                             local distSqr = myPos:DistToSqr( historicPos )
@@ -3257,11 +3317,13 @@ function ENT:DoDefaultTasks()
 
                             end
                         end
-                        -- instant unstuck check if we're REALLY off the navmesh
-                        if noNav and not self:PathIsValid() and not stuck and not navmesh.GetNearestNavArea( myPos, false, 200, false, false, -2 ) then
-                            stuck = true
+                    end
 
-                        end
+                    -- instant unstuck check if we're REALLY off the navmesh, wanting to be here is no excuse
+                    -- 10 samples, so walking to freedom gets a few seconds before this fires again
+                    if noNav and not stuck and ( quelled or #data.historicPositions > 10 ) and not self:PathIsValid() and not navmesh.GetNearestNavArea( myPos, false, 200, false, false, -2 ) then
+                        stuck = true
+
                     end
 
                     coroutine_yield()
@@ -3670,7 +3732,11 @@ function ENT:DoDefaultTasks()
 
             end,
             BehaveUpdateMotion = function( self, data, interval )
-                if not self.IsSeeEnemy then return end
+                if not self.IsSeeEnemy then
+                    self:RunTask( "NotReallyStuck", true ) -- ambushes wait as long as it takes
+                    return
+
+                end
 
                 self.term_WaitingForEnemy = nil
                 self:StartTask( data.AfterwardsTask, data.AfterwardsTaskData, "spotted enemy!" )
@@ -7774,7 +7840,7 @@ function ENT:DoDefaultTasks()
 
                 end
 
-                self.blockReallyStuckAccumulate = CurTime() + 5
+                self:RunTask( "NotReallyStuck" )
 
                 if self.IsSeeEnemy then
                     data.neverSeenEnemy = nil
@@ -8064,7 +8130,7 @@ function ENT:DoDefaultTasks()
                         if not IsValid( toPlaceArea ) then continue end
 
                         local areasId = toPlaceArea:GetID()
-                        if data.hazardousAreas[areasId] then continue end
+                        if data.hazardousAreas[toPlaceArea] then continue end
                         if data.nearestVolatileIds[areasId] then continue end
                         if self.failedPlacingAreas[areasId] then continue end
                         if self.unreachableAreas[areasId] then continue end

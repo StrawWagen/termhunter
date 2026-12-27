@@ -14,6 +14,21 @@ local maxDirMaxZ = 1
 -- what stops an engine flier, playerclip doesn't, npc clip does
 local flierMask = MASK_NPCSOLID_BRUSHONLY
 
+-- some maps have npc clip all along under the sky, the near side of it's as far out as a flier can enter
+-- whether a trace that stopped at hitPos, short of the sky, would reach it through npc clip, the same hull
+-- any smaller and it slips past the building that stopped the trace, and a flier enters mid city
+local function clipUnderSky( hitPos, endPos, mins, maxs )
+    return util.TraceHull( {
+        start = hitPos,
+        endpos = endPos,
+        mask = MASK_SOLID_BRUSHONLY,
+        mins = mins,
+        maxs = maxs,
+
+    } ).HitSky
+
+end
+
 -- if EVERY direction is trigger pushed, just go ahead and ignore them
 local triggerPushHitsBeforeIgnoring = 25
 
@@ -158,28 +173,14 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
     local hitPos = corridorResult.HitPos
     local hitSky = corridorResult.HitSky
 
-    -- some maps have npc clip all along under the sky, the near side of it's as far out as a flier can enter
-    -- the same hull as the corridor, any smaller and it slips past the building that stopped the corridor, and it enters mid city
-    local clipUnderSky = false
-    if not hitSky and not corridorResult.StartSolid then
-        local pastClipResult = util.TraceHull( {
-            start = hitPos,
-            endpos = corridorData.endpos,
-            mask = MASK_SOLID_BRUSHONLY,
-            mins = spawnPosMins,
-            maxs = spawnPosMaxs,
-
-        } )
-        clipUnderSky = pastClipResult.HitSky
-
-    end
+    local underClip = not hitSky and not corridorResult.StartSolid and clipUnderSky( hitPos, corridorData.endpos, spawnPosMins, spawnPosMaxs )
 
     if debugging then
         local boxColor = Color( 255, 0, 0, 255 )
         if hitSky then
             boxColor = Color( 0, 255, 0, 255 )
 
-        elseif clipUnderSky then
+        elseif underClip then
             boxColor = Color( 255, 255, 0, 255 )
 
         end
@@ -187,7 +188,7 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
 
     end
 
-    if ( hitSky or clipUnderSky ) and util.IsInWorld( hitPos ) then
+    if ( hitSky or underClip ) and util.IsInWorld( hitPos ) then
         local oldHitPos = self.fallbackPos
         -- no hit sky fallback yet?
         if not oldHitPos then
@@ -321,15 +322,17 @@ function navigator.SkyEntry( groundPos, cfg, towardDir )
 
     -- boxed in by tall buildings, straight down from the sky then
     local hull = cfg.minHull
-    local overheadResult = util.TraceHull( {
+    local overheadData = {
         start = liftedPos,
         endpos = liftedPos + Vector( 0, 0, 40000 ),
         mask = flierMask,
         mins = Vector( -hull, -hull, -hull / 2 ),
         maxs = Vector( hull, hull, hull / 2 ),
 
-    } )
+    }
+    local overheadResult = util.TraceHull( overheadData )
     if overheadResult.HitSky then return overheadResult.HitPos end
+    if not overheadResult.StartSolid and clipUnderSky( overheadResult.HitPos, overheadData.endpos, overheadData.mins, overheadData.maxs ) then return overheadResult.HitPos end
 
     return liftedPos
 

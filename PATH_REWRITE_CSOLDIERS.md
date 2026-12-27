@@ -38,7 +38,7 @@ local function coverCosts( self, myTbl, data )
     if not myTbl.HasBrains then return end
     local costs = {
         flanks = { { area = data.enemysNav, radius = data.hardMinRadius } },
-        avoid = { { areas = myTbl.hazardousAreas, mul = 50 } },
+        hazardMul = 50,
     }
     threatFlanks( costs.flanks, data.ThreatEnts, data.hardMinRadius )
     return costs
@@ -52,7 +52,7 @@ local function rushCosts( self, myTbl, data )
     local _, threatEnts = myTbl.GetNearbyThreats( self, myTbl, myTbl.GetEnemy( self ), duelDist, 3 )
     local costs = {
         flanks = { { area = data.enemysNav } },
-        avoid = { { areas = myTbl.hazardousAreas, mul = 50 } },
+        hazardMul = 50,
     }
     threatFlanks( costs.flanks, threatEnts, duelDist * 0.25 )
     return costs

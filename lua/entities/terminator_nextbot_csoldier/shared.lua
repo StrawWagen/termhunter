@@ -2389,7 +2389,14 @@ function ENT:DoCustomTasks( defaultTasks )
                         return
 
                     end
-                elseif data.NextReachableCheck < CurTime() then
+                end
+
+                if not data.CurrentTaskGoalPos then
+                    myTbl.RunTask( self, "NotReallyStuck" )
+
+                end
+
+                if data.NextReachableCheck < CurTime() then
                     data.NextReachableCheck = CurTime() + math.Rand( 2, 4 )
                     local enemysPos = entMeta.GetPos( enemy )
                     if math.abs( enemysPos.z - entMeta.GetPos( self ).z ) > myTbl.JumpHeight then return end
@@ -2441,7 +2448,7 @@ function ENT:DoCustomTasks( defaultTasks )
 
                     end
                     local prevent = not canSeeSpot
-                    self:shootAt( aimPos, prevent )
+                    self:shootAtEnemy( aimPos, prevent )
                     myTbl.lastShootingType = "soldiersuppress_aimwheretheywere"
 
                 end

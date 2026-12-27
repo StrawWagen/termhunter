@@ -541,11 +541,16 @@ function ENT:OnStuck()
     local myTbl = entMeta.GetTable( self )
 
     myTbl.m_Stuck = true
-    myTbl.InvalidatePath( self, "onstuck" )
+
+    local trapped = IsValid( myTbl.terminatorStucker )
+    if not trapped then -- trapped bots carry on along their path once they're let go
+        myTbl.InvalidatePath( self, "onstuck" )
+
+    end
 
     myTbl.RunTask( self, "OnStuck" )
 
-    if IsValid( myTbl.terminatorStucker ) then
+    if trapped then
         if debugStuck then permaPrint( "debugonstuck: " .. tostring( self ) .. " not searching, has terminatorStucker " .. tostring( myTbl.terminatorStucker ) ) end
         return
 
@@ -1902,6 +1907,8 @@ function ENT:ChooseBasedOnVisible( check, potentiallyVisible )
 end
 
 function ENT:MoveOffGroundTowardsVisible( myTbl, toChoose, destinationArea )
+    if IsValid( myTbl.terminatorStucker ) then return false end
+
     local myPos = self:GetPos()
     local nextPos, indexThatWasVisible, hitBreakable = self:ChooseBasedOnVisible( myPos, toChoose )
 
@@ -3448,6 +3455,7 @@ local jumpRoofOvershoot = 1.5 -- a jump can go this much higher than the space u
 
 function ENT:Jump( height, fakeJump )
     if not fakeJump and not self.loco:IsOnGround() then return end
+    if IsValid( self.terminatorStucker ) then return end
 
     local heightInternal = 0
 
@@ -3607,6 +3615,8 @@ end
 --]]------------------------------------
 function ENT:JumpToPos( pos, height )
     local myTbl = entMeta.GetTable( self )
+    if IsValid( myTbl.terminatorStucker ) then return end -- not false, we can make the jump once we're let go
+
     local nextPathJump = myTbl.nextPathJump or 0
     if nextPathJump > CurTime() then
         return
@@ -4335,6 +4345,13 @@ function ENT:SetupSpeed( myTbl )
     end
 
     speed = myTbl.RunTask( self, "ModifyMovementSpeed", speed ) or speed
+
+    -- held by a trap, every way of walking goes through this speed
+    -- jumps and air steering set velocity themselves, so they check terminatorStucker too
+    if IsValid( myTbl.terminatorStucker ) then
+        speed = 0
+
+    end
 
     local loco = myTbl.loco
     loco:SetDesiredSpeed( speed )

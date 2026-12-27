@@ -65,10 +65,10 @@ Each piece was the right call with what the engine gave us.
 | Old path killed before the build | So a half built path never gets followed. | The bot stands still while thinking, `IsBusyBuildingPath` and the "overthinking" hack cope with it. Allies see no path for the whole build. |
 | Tasks own repathing | Picking a goal is expensive, and each task's "worth a new path" is its own. Intercept only repaths if the new spot is further from the enemy. | The setup dance, in 35 `SetupPathShell` and 16 `SetupFlankingPath` calls across our bots, drifting. |
 | Paths outlive their task | Nothing owns the engine path. The next task's `primaryPathInvalidOrOutdated` only asks whether the goal moved, [pathoverrides.lua:218](lua/entities/terminator_nextbot/pathoverrides.lua#L218). | Nothing, it's why a bot switching tasks toward the same place doesn't stop to think. Keep it, see Adopting. Most tasks `InvalidatePath` in `OnStart` anyway, so today it only happens for search, perch, followtarget, `beatUpEnt` and duel. |
-| Build throttle | After a build, `nextNewPath` holds the next one off for 4× what it cost, 0.1 to 1s. One over 0.75s sets `term_ExpensivePath`, which triples the repath bands. [pathoverrides.lua:875-882](lua/entities/terminator_nextbot/pathoverrides.lua#L875-L882) | Lag protection, with a chase moving its goal every think. Keep it, in the follower. |
-| Remembered unreachable, first | `areaIsReachable` before anything else, [pathoverrides.lua:846](lua/entities/terminator_nextbot/pathoverrides.lua#L846). A goal already flooded as unreachable fails straight away, `"blocked4"`. | Nothing, it's what makes the flood pay off. |
-| The orphan check, before A* | A* to a little island of areas with no way in floods the whole navmesh before it gives up, a lag spike on a big map. `AreaIsOrphan`, [shared.lua:411](lua/entities/terminator_nextbot/shared.lua#L411), floods 700 units round the goal first, looking for a way back to us. An island skips A* and goes straight to failing. Every bot shares a 5s cache of areas proven not to be islands, by jump height. | It over-flags, so only "not an island" is cached. It's also where blocked areas get noticed on the way, see below. |
-| Stuck on an island ourselves | 5 failed builds in a row, on the ground, and it checks whether we're the island, the bottom of an elevator shaft. Over 15, or we are, sets `overrideVeryStuck`, [pathoverrides.lua:1995-2009](lua/entities/terminator_nextbot/pathoverrides.lua#L1995-L2009). A good build resets the count. | A second way into `reallystuck_handler`, counted inside `SetupPath`. |
+| Build throttle | After a build, `nextNewPath` holds the next one off for 4× what it cost, 0.1 to 1s. One over 0.75s sets `term_ExpensivePath`, which triples the repath bands. [pathoverrides.lua:884-891](lua/entities/terminator_nextbot/pathoverrides.lua#L884-L891) | Lag protection, with a chase moving its goal every think. Keep it, in the follower. |
+| Remembered unreachable, first | `areaIsReachable` before anything else, [pathoverrides.lua:855](lua/entities/terminator_nextbot/pathoverrides.lua#L855). A goal already flooded as unreachable fails straight away, `"blocked4"`. | Nothing, it's what makes the flood pay off. |
+| The orphan check, before A* | A* to a little island of areas with no way in floods the whole navmesh before it gives up, a lag spike on a big map. `AreaIsOrphan`, [shared.lua:412](lua/entities/terminator_nextbot/shared.lua#L412), floods 700 units round the goal first, looking for a way back to us. An island skips A* and goes straight to failing. Every bot shares a 5s cache of areas proven not to be islands, by jump height. | It over-flags, so only "not an island" is cached. It's also where blocked areas get noticed on the way, see below. |
+| Stuck on an island ourselves | 5 failed builds in a row, on the ground, and it checks whether we're the island, the bottom of an elevator shaft. Over 15, or we are, sets `overrideVeryStuck`, [pathoverrides.lua:1994-2008](lua/entities/terminator_nextbot/pathoverrides.lua#L1994-L2008). A good build resets the count. | A second way into `reallystuck_handler`, counted inside `SetupPath`. |
 | Failure side effects | Failed paths on maps with tens of thousands of areas were lag spikes, over and over. So failures flood unreachable areas, share them between fodder, and count toward `overrideVeryStuck`. When a path fails and the orphan check met a blocked area, that sets `encounteredABlockedAreaWhenPathing`, which is how bots find locked doors to bash. | Effects tasks never see, but rely on. |
 
 ### Building a path, step by step
@@ -76,36 +76,36 @@ Each piece was the right call with what the engine gave us.
 Every step `SetupPathShell( pos )` takes today, in order. The navmesh pathfinder's `Build` keeps every one, or says why not.
 All of it runs on the motion coroutine, every build site is under a `BehaveUpdateMotion` or a helper one calls.
 
-**Before anything** [pathoverrides.lua:837-857](lua/entities/terminator_nextbot/pathoverrides.lua#L837-L857)
+**Before anything** [pathoverrides.lua:846-866](lua/entities/terminator_nextbot/pathoverrides.lua#L846-L866)
 
 1. No `pos`, error. Not a vector, `"blocked2"`.
-2. Unstucking, and this isn't the unstuck's own build, `"blocked3"`. `beatUpEnt` passes its `forcePath` in that slot, so it gets past, [shared.lua:1586](lua/entities/terminator_nextbot/shared.lua#L1586).
+2. Unstucking, and this isn't the unstuck's own build, `"blocked3"`. `beatUpEnt` passes its `forcePath` in that slot, so it gets past, [shared.lua:1588](lua/entities/terminator_nextbot/shared.lua#L1588).
 3. The goal snaps to the nearest area within 2000 units, `getNearestPosOnNav`. Not the nearest point on the floor, a goal far off the navmesh still gets an area.
 4. That area remembered unreachable, `"blocked4"`. No area at all lands here too, `areaIsReachable` on nothing is nil.
    During an unstuck's own build, that's `overrideVeryStuck`.
-   Fodder share one memory per class. A fodder bot walking into an area it remembered as unreachable wipes the class's memory, every 15s at most, [shared.lua:1885-1906](lua/entities/terminator_nextbot/shared.lua#L1885-L1906).
+   Fodder share one memory per class. A fodder bot walking into an area it remembered as unreachable wipes the class's memory, every 15s at most, [shared.lua:1887-1908](lua/entities/terminator_nextbot/shared.lua#L1887-L1908).
 5. Nothing here has touched the old path. A build that stops in these steps leaves the bot following whatever it had, even to somewhere else.
 
-**The orphan check** [pathoverrides.lua:859-863](lua/entities/terminator_nextbot/pathoverrides.lua#L859-L863)
+**The orphan check** [pathoverrides.lua:868-872](lua/entities/terminator_nextbot/pathoverrides.lua#L868-L872)
 
 6. `AreaIsOrphan`, see the table above. It hands back whether it met a blocked area, kept for if the build fails.
    An island skips straight to build step 20.
 
-**Setting up** `SetupPath`, [pathoverrides.lua:1912-1980](lua/entities/terminator_nextbot/pathoverrides.lua#L1912-L1980)
+**Setting up** `SetupPath`, [pathoverrides.lua:1911-1979](lua/entities/terminator_nextbot/pathoverrides.lua#L1911-L1979)
 
 7. `m_LastPathStartTime`, `m_LastPathStartPos` and `m_PathPos` are written. `HunterIsStuck`, `CanDoNewPath`, `IsBusyBuildingPath` and `GetPathPos` read them.
 8. The old path is killed, `InvalidatePath`. That also clears the obstacle avoid fields and `term_ExpensivePath`, and sets `term_cancelPathGen`, which is cleared again on the next line.
 9. Costs on top of whatever the task already put in `pathAreasAdditionalCost`:
-   - areas we took damage in, `hazardousAreas`, ×2.5, not for fodder
+   - areas we took damage in, `hazardousAreas`, ×2.5 per time we got hurt there, not for fodder
    - areas near things that hurt us, `awarenessDamaging`, ×50, ×25 angry, ×2 really angry
    - `AdditionalAvoidAreas`, a stub other people's bots can override
    - each adds onto the area's multiplier, they stack by adding, not multiplying
    - `AddAreasToAvoid` never adds the flank destination's area, that was a lag spike
-   Tasks add their own before calling too, `AddAreasToAvoid( hazardousAreas, 50 )`, [shared.lua:6603](lua/entities/terminator_nextbot/shared.lua#L6603), and the csoldiers'.
+   Tasks add their own before calling too, `AddAreasToAvoid( hazardousAreas, 50 )`, [shared.lua:6669](lua/entities/terminator_nextbot/shared.lua#L6669), and the csoldiers'.
 10. `term_PathShouldBeValid` is set, it's how `IsBusyBuildingPath` knows we're thinking.
 11. A fresh `Path( "Follow" )` with `PathMinLookAheadDistance` and `PathGoalToleranceFinal`.
 
-**A*** `AstarCompute` and `terminator_Extras.Astar`, [pathoverrides.lua:1602-1757](lua/entities/terminator_nextbot/pathoverrides.lua#L1602-L1757)
+**A*** `AstarCompute` and `terminator_Extras.Astar`, [pathoverrides.lua:1598-1756](lua/entities/terminator_nextbot/pathoverrides.lua#L1598-L1756)
 
 12. It starts from `GetCurrentNavArea`, the engine's last known area, it lags behind us.
 13. The cost generator reads `locoData`, built at the start from fields on self: ladders, heat with its sensitivity, flanking, min area width, step, jump and death drop heights, swimming, fodder.
@@ -120,7 +120,7 @@ All of it runs on the motion coroutine, every build site is under a `BehaveUpdat
     - an area it went through was removed meanwhile, `"fail4"`
 16. The goal is moved to the nearest point on whatever area it reached.
 
-**`:Compute`** [pathoverrides.lua:1845-1890](lua/entities/terminator_nextbot/pathoverrides.lua#L1845-L1890)
+**`:Compute`** [pathoverrides.lua:1844-1889](lua/entities/terminator_nextbot/pathoverrides.lua#L1844-L1889)
 
 17. The corridor's areas become `generatorHack`'s rails, and `:Compute` builds the engine path down them.
     Inside `:Compute` the engine does three things of its own. GMod's source isn't available, these are from the SDK 2013 source, the closest we have:
@@ -130,16 +130,16 @@ All of it runs on the motion coroutine, every build site is under a `BehaveUpdat
       A corridor over 255 areas gets a path that doesn't start at us. Its first point is the middle of an area far up the corridor, unless we're stood in it, [NextBotPath.cpp:59-66](C:/Users/Owner/Documents/source-sdk-2013/src/game/server/NextBot/Path/NextBotPath.cpp#L59-L66). So a bot on a long path heads straight for somewhere hundreds of areas off. Inferred, not seen in game.
       A drop's landing is its own segment, only added while there's room, [NextBotPath.cpp:166-176](C:/Users/Owner/Documents/source-sdk-2013/src/game/server/NextBot/Path/NextBotPath.cpp#L166-L176). Long paths lose them.
     A build that took over 1s or crossed over 250 areas shares its corridor, `addToCorridor`. For 15 to 25s every bot's cost generator makes those areas cheaper, ×0.25, ×0.1 for fodder, ×0.5 flanking. It's what keeps a horde chasing one player from all doing a full search.
-    Two tables, `inCorridorAreas` and `corridorExpireTimes`, a 5s sweep timer and hooks to start and stop it, [pathoverrides.lua:506-550](lua/entities/terminator_nextbot/pathoverrides.lua#L506-L550).
+    Two tables, `inCorridorAreas` and `corridorExpireTimes`, a 5s sweep timer and hooks to start and stop it, [pathoverrides.lua:515-559](lua/entities/terminator_nextbot/pathoverrides.lua#L515-L559).
 
-**Done** [pathoverrides.lua:1985-2028](lua/entities/terminator_nextbot/pathoverrides.lua#L1985-L2028), [pathoverrides.lua:870-886](lua/entities/terminator_nextbot/pathoverrides.lua#L870-L886)
+**Done** [pathoverrides.lua:1984-2027](lua/entities/terminator_nextbot/pathoverrides.lua#L1984-L2027), [pathoverrides.lua:879-895](lua/entities/terminator_nextbot/pathoverrides.lua#L879-L895)
 
 18. Good: the failure counter resets, the segment caches are dropped, `OnFinishBuildingPath` runs, `setupPath2NoNavs` resets.
     Over 0.75s sets `term_ExpensivePath`. `nextNewPath` holds the next build off for 4× what it cost, 0.1 to 1s.
 19. Bad, from `SetupPath`: cancelled says so and stops. Otherwise `term_ConsecutivePathFailures` counts up, on the ground only. Over 15, `overrideVeryStuck`. From 5, it checks whether we're on an island ourselves, and if so, `overrideVeryStuck`.
     Back in `setupPathShell`, off the navmesh and on the ground counts `setupPath2NoNavs`, over 4 is `overrideVeryStuck` too.
 
-**Failing** [pathoverrides.lua:910-945](lua/entities/terminator_nextbot/pathoverrides.lua#L910-L945)
+**Failing** [pathoverrides.lua:919-954](lua/entities/terminator_nextbot/pathoverrides.lua#L919-L954)
 
 20. The orphan check met a blocked area, `encounteredABlockedAreaWhenPathing`. That's how `CanBashLockedDoor` knows to look for a locked door.
 21. These fail without remembering anything:
@@ -168,7 +168,7 @@ All of it runs on the motion coroutine, every build site is under a `BehaveUpdat
 | Ladders driven by hand, gravity off | The engine marks ladder segments, nothing climbs them for us. So we snap on, turn gravity off, set velocity along it. | With gravity off, a bot whose coroutine is busy elsewhere hangs in the air. So `TermHandleLadder` is called from `whenBusy`, `nextNewPathIsGood`, `CanDoNewPath` and `EnemyAcquired`, and `HandlePathRemovedWhileOnladder` runs every tick. Mid build the path is invalid, `TermHandleLadder` finds no segment and does nothing, and we get dropped. Every exit kills the path, gravity comes back on a `timer.Simple( 0 )`. |
 | Leaping, `TryLeapAlongPath`, `JumpToPos` | `Term_Leaps` bots jump to a point further along the path. | Skips segments, the follower has to catch up on landing. While `m_JumpingToPos` is set, `MoveAlongPath` and `GotoPosSimple` both do nothing. |
 | Catch up and fell off checks | After a jump we can land past our goal, or below the path. | Two more invalidations. Falling off also sets `terminator_FellOffPath`, which anger reads. |
-| Repathing by killing the path | The follower can't build a path, only a task can. So when it needs a new one it invalidates, and the task's next `primaryPathInvalidOrOutdated` builds one. `MoveAlongPath` does this in 9 places: navmesh changed, transient area, fake drop gap, caught up, fell off, three obstacle avoid outcomes, and the hole detour giving up. `ExitLadder` does it too, and sets `needsPathRecalculate` as a second way of asking. | The bot stands still for the build. A task can't tell "the follower wants a new path" from "the path failed". Some read a dead path as failure, like the "my path doesn't exist" check at [shared.lua:6555](lua/entities/terminator_nextbot/shared.lua#L6555). |
+| Repathing by killing the path | The follower can't build a path, only a task can. So when it needs a new one it invalidates, and the task's next `primaryPathInvalidOrOutdated` builds one. `MoveAlongPath` does this in 9 places: navmesh changed, transient area, fake drop gap, caught up, fell off, three obstacle avoid outcomes, and the hole detour giving up. `ExitLadder` does it too, and sets `needsPathRecalculate` as a second way of asking. | The bot stands still for the build. A task can't tell "the follower wants a new path" from "the path failed". Some read a dead path as failure, like the "my path doesn't exist" check at [shared.lua:6621](lua/entities/terminator_nextbot/shared.lua#L6621). |
 | Two movers at once | Some things have to move the bot while a task is also following. | Each has its own lock. `beatUpEnt` steers with `GotoPosSimple` and sets `blockControlPath` for 0.15s so the task's `ControlPath2` doesn't fight it. `reallystuck_handler` walks from the priority coroutine and holds repaths off with `nextNewPath`. `StopMoving` and the zambie call use `RejectPathUpdates` to stop `Update`. |
 
 ### Getting unstuck
@@ -179,13 +179,32 @@ There are layers, and only one is about the path.
 |---|---|---|
 | `StuckCheck`, `OnStuck` | Inside geometry, finds a clear spot nearby and teleports there. | Stays, it's not about the path. |
 | `HunterIsStuck` and the backwards unstuck, in `ControlPath2` | See below. | Rewritten, see Stuck, flags and unstucking. |
-| `reallystuck_handler` | Watches `overrideVeryStuck`. Walks to a freedom spot, then teleports or removes. | Stays, the follower giving up sets `overrideVeryStuck`. |
+| `reallystuck_handler` | The net under everything, path or not. Its own stuck checks, its own way out, see below. | Stays, and hears the follower giving up through `overrideVeryStuck`. |
 | `overrideMiniStuck` | Doors that hit us, stale doors, the fists. Forces `HunterIsStuck` to fire. | Stays, as `PathStuck`. |
-| `terminatorStucker` | Beartraps. Stops following entirely. | Stays. |
+| `terminatorStucker` | The trap holding us. Keeps the bot still, and its path. | Stays, see Trapped. |
+
+What `reallystuck_handler` does, [shared.lua:3140](lua/entities/terminator_nextbot/shared.lua#L3140). It runs on the priority coroutine, a sample a second, whatever the bot's doing:
+
+- **Notices by itself**, any one of these:
+  - hasn't left a 15 unit circle in about 80s, 20s off the navmesh. Twice as fast while `isUnstucking`.
+  - same navarea for about 80s, pacing about in one spot
+  - off the navmesh, no path, and no navarea within 200 units, straight away
+  - under a displacement, checked every 5s, 15s for fodder, a few in a row
+  - `overrideVeryStuck`, from the path code, from `OnStuck` finding nowhere clear, from both backthehellups not knowing where they are, from biginertia going in circles
+- **Takes a task's word for it.** `RunTask( self, "NotReallyStuck" )`, said every loop while standing still on purpose, turns off the first two above. `true` for forever, otherwise 5 minutes in one spot. Ignored with a valid path, and from a task that errors right after, [shared.lua:3158](lua/entities/terminator_nextbot/shared.lua#L3158).
+- **Skips bots that can't move**, checked every pass, `ReallyStuckDisable`, no `MoveSpeed`, or no `AccelerationSpeed`.
+- **Builds navmesh** where we stand, `TryGeneratingAreas`, every second we're off it.
+- **Picks a freedom spot**, the nearest area we can see within 3000 units, never closer to the enemy than we are. `ReallyAnger( 60 )`.
+- **Walks there first**, up to 10s, `GotoPosSimple`. It kills every movement task to do it, and holds new paths off.
+- **Teleports**, if it walked in the last 80s and it's stuck again, or it's under a displacement. Never while it sees an enemy, and `termhunter_doextremeunstucking 0` turns it off. It never removes the bot.
+- **Starts the bot over** after either, `movement_handler`, and a fresh motion coroutine after the walk.
+
+So it catches what no path can, a task driving itself into a corner, a task stuck in a loop, a bot under the map.
+`ReallyStuckDisable` and a `MoveSpeed` of 0 turn it off. The homeless has its own copy, it only teleports.
 
 How `ControlPath2` gets us unstuck today:
 
-1. **Notice.** Five position samples, taken every 0.25 to 0.55s while there's a path. Stuck when the last few are within 20 units of each other, 2D, or 3D on a ladder, and we're away from the path's start and end. About 1 to 2 seconds of not moving. `overrideMiniStuck` and a beartrap skip straight to stuck.
+1. **Notice.** Five position samples, taken every 0.25 to 0.55s while there's a path. Stuck when the last few are within 20 units of each other, 2D, or 3D on a ladder, and we're away from the path's start and end. About 1 to 2 seconds of not moving. `overrideMiniStuck` skips straight to stuck. Held by a trap, it never runs.
    An expensive path checks every 2s, not 0.2s, so it's far more patient. Nothing's checked while we aren't trying to move, `loco:GetAcceleration() <= 0`.
 2. **Generate.** `TryGeneratingAreas`, the area patcher builds navmesh where we're stuck, unless it's live patching already. `OnHardBlocked` does it too.
 3. **Flag.** Every connection from our area on the side the path heads, plus the engine's current goal area to the next path area. Broad on purpose, the "current area" here is a guess.
@@ -298,6 +317,7 @@ local function buildCosts( self, myTbl, data )
         avoid = {
             { areas = areas, mul = 50 },
         },
+        hazardMul = 50, -- on top of the usual, for hazardousAreas, where we got hurt
     }
 end
 ```
@@ -311,14 +331,14 @@ The cost generator doesn't change.
 Flank costs take a nearest area lookup and a walk over allies. Done every think, that's a cost today only pays per repath.
 It says what to flank. `Build` turns that into areas, the `navmesh.Find`s, never the goal's own area.
 Lists, because the csoldiers' cover and rush flank round the enemy and round every threat near them, `avoidThreatAreas`.
-Whenever there's a flank and an enemy, `Build` adds the bubble across the enemy's easy way in round the first one, as `SetupFlankingPath` does, [pathoverrides.lua:429-432](lua/entities/terminator_nextbot/pathoverrides.lua#L429-L432).
-Today `avoidThreatAreas` went on before the goal's area was set aside, so its bubbles could cover it, the lag spike [pathoverrides.lua:393-394](lua/entities/terminator_nextbot/pathoverrides.lua#L393-L394) warns of. Leaving it out of every flank fixes that.
+Whenever there's a flank and an enemy, `Build` adds the bubble across the enemy's easy way in round the first one, as `SetupFlankingPath` does, [pathoverrides.lua:438-441](lua/entities/terminator_nextbot/pathoverrides.lua#L438-L441).
+Today `avoidThreatAreas` went on before the goal's area was set aside, so its bubbles could cover it, the lag spike [pathoverrides.lua:401-402](lua/entities/terminator_nextbot/pathoverrides.lua#L401-L402) warns of. Leaving it out of every flank fixes that.
 It's a function at file scope, or a method, `myTbl.FlankRoundOtherHunters`. Never `function() end` written in the think, that's a closure every think.
 A save reaches it when the task next makes its request, tasks restart constantly.
 
 `FlankRoundOtherHunters( self, myTbl, data )` is the flank four tasks write the same way: round the other hunters' probable entrance, at 0.7 of the distance to it. Nil with no allies.
 
-There's no `flankFallback`. Flank costs only ever multiply prices, they never refuse an area, [pathoverrides.lua:578-582](lua/entities/terminator_nextbot/pathoverrides.lua#L578-L582).
+There's no `flankFallback`. Flank costs only ever multiply prices, they never refuse an area, [pathoverrides.lua:587-591](lua/entities/terminator_nextbot/pathoverrides.lua#L587-L591).
 Meeting in the middle knows reachability whatever the prices, so a flanked build fails only where a plain one would too.
 Today's fallback paid for a second build that failed the same way.
 What it really caught, no area to flank around, is `buildCosts` handing back nil, or finding no areas, and both build plain.
@@ -344,7 +364,7 @@ The old API's stand in parent task is never running, so a legacy plan is always 
 
 **One mover at a time.**
 Anything else that moves the body takes it from the plan, and gives it back.
-`beatUpEnt` closing in, `reallystuck_handler` walking to freedom, a leap till it lands, a beartrap, no acceleration, `StopMoving`.
+`beatUpEnt` closing in, `reallystuck_handler` walking to freedom, a leap till it lands, a trap, no acceleration, `StopMoving`.
 And a task's own `GotoPosSimple`, every call holds for 0.15s, `beatUpEnt`'s lock today.
 `PathHold` excuses the stuck clock, the plan keeps its place.
 The terminator's `PathWalk` doesn't walk while held, something else has the body.
@@ -397,8 +417,8 @@ Three things a build can end with never reach the task, none says anything about
 
 A plan that only got close says so, `plan.path.status` is `"found"` or `"partial"`.
 
-**Arriving ends the plan.** Today `ControlPath` throws the path away on arrival, [pathoverrides.lua:2528-2531](lua/entities/terminator_nextbot/pathoverrides.lua#L2528-L2531).
-A plan left after arriving reads as still going somewhere. Anger counts a long path with no enemy, [motionoverrides.lua:828](lua/entities/terminator_nextbot/motionoverrides.lua#L828), allies flank round its halfway point, `interceptIfWeCan` reads its end.
+**Arriving ends the plan.** Today `ControlPath` throws the path away on arrival, [pathoverrides.lua:2534-2537](lua/entities/terminator_nextbot/pathoverrides.lua#L2534-L2537).
+A plan left after arriving reads as still going somewhere. Anger counts a long path with no enemy, [motionoverrides.lua:833](lua/entities/terminator_nextbot/motionoverrides.lua#L833), allies flank round its halfway point, `interceptIfWeCan` reads its end.
 
 While unstucking, `Follow` says `"moving"`, and `plan.unstucking` is set.
 A `PathBuild` from the parent task then replaces the request we go back to, it doesn't build over the top.
@@ -458,18 +478,18 @@ if myTbl.PathSegDataAhead( self, myTbl, "crouch", 1 ) then return true end
 - Generic, in `terminator_paths.lua`. The strider gets it without wiring.
 - Name keys after what wrote them, `avoid`, `gap`, same as fields on self today.
 
-It's today's `segData`, [motionoverrides.lua:2459-2464](lua/entities/terminator_nextbot/motionoverrides.lua#L2459-L2464), one table for the current segment, remade when its position changes. Now there's one per crossing, and nothing has to notice the change.
+It's today's `segData`, [motionoverrides.lua:2466-2471](lua/entities/terminator_nextbot/motionoverrides.lua#L2466-L2471), one table for the current segment, remade when its position changes. Now there's one per crossing, and nothing has to notice the change.
 
 What moves into it, from fields on self:
 - the gap checks, `reallyJustAGap`, `realGapJump`, their takeoffs and landings. "This crossing against the next" reads the next one's ahead of time.
-- `dropIsReallyJustAGap`, which runs every tick today, [motionoverrides.lua:2180](lua/entities/terminator_nextbot/motionoverrides.lua#L2180). Once per crossing like the others. Inferred, check it doesn't depend on where we stand.
-- `beenCloseToTheBottomOfTheJump`. `oldWasClosePathSegment`, only there to notice the segment changed, goes, [motionoverrides.lua:2905-2909](lua/entities/terminator_nextbot/motionoverrides.lua#L2905-L2909).
-- the obstacle avoid, `m_PathObstacleGoal`, `AvoidPos`, `AvoidTarget`, `AvoidTimeout`, `Rebuild`, cleared in four places, [motionoverrides.lua:2044](lua/entities/terminator_nextbot/motionoverrides.lua#L2044), [2100](lua/entities/terminator_nextbot/motionoverrides.lua#L2100), [2532](lua/entities/terminator_nextbot/motionoverrides.lua#L2532), [pathoverrides.lua:49-53](lua/entities/terminator_nextbot/pathoverrides.lua#L49-L53). `m_PathObstacleGoal` only noticed we got past the segment. What's left is `avoid = { pos, target, giveUpAt }`, the detour waypoint. `Rebuild` is `PathStuck` now.
+- `dropIsReallyJustAGap`, which runs every tick today, [motionoverrides.lua:2187](lua/entities/terminator_nextbot/motionoverrides.lua#L2187). Once per crossing like the others. Inferred, check it doesn't depend on where we stand.
+- `beenCloseToTheBottomOfTheJump`. `oldWasClosePathSegment`, only there to notice the segment changed, goes, [motionoverrides.lua:2912-2916](lua/entities/terminator_nextbot/motionoverrides.lua#L2912-L2916).
+- the obstacle avoid, `m_PathObstacleGoal`, `AvoidPos`, `AvoidTarget`, `AvoidTimeout`, `Rebuild`, cleared in four places, [motionoverrides.lua:2051](lua/entities/terminator_nextbot/motionoverrides.lua#L2051), [2107](lua/entities/terminator_nextbot/motionoverrides.lua#L2107), [2539](lua/entities/terminator_nextbot/motionoverrides.lua#L2539), [pathoverrides.lua:49-53](lua/entities/terminator_nextbot/pathoverrides.lua#L49-L53). `m_PathObstacleGoal` only noticed we got past the segment. What's left is `avoid = { pos, target, giveUpAt }`, the detour waypoint. `Rebuild` is `PathStuck` now.
 - the hole detour's `cameFrom`, already in `segData`. `term_LastPathGoal` goes, the previous point is `points[passed]`.
 - `wasADropTypeInterpretedAsAGap`, on the drop's crossing, the fake dropdown check reads it there.
-- `term_GapJumpLanding`, the crossing's landing. `OnLandOnGround` stops clearing it, [motionoverrides.lua:3916](lua/entities/terminator_nextbot/motionoverrides.lua#L3916).
+- `term_GapJumpLanding`, the crossing's landing. `OnLandOnGround` stops clearing it, [motionoverrides.lua:3926](lua/entities/terminator_nextbot/motionoverrides.lua#L3926).
 - `m_PathJump`.
-- `overrideCrouch = CurTime() + 0.25` toward a crouch area, [motionoverrides.lua:2702](lua/entities/terminator_nextbot/motionoverrides.lua#L2702), [2772](lua/entities/terminator_nextbot/motionoverrides.lua#L2772). `crouch` on this crossing and the next, no timer guessing how long a vent is.
+- `overrideCrouch = CurTime() + 0.25` toward a crouch area, [motionoverrides.lua:2709](lua/entities/terminator_nextbot/motionoverrides.lua#L2709), [2779](lua/entities/terminator_nextbot/motionoverrides.lua#L2779). `crouch` on this crossing and the next, no timer guessing how long a vent is.
 - the `type` phases' state, and what was tried on a crossing, feeling round, a bash. `PathStuck` reads it off the crossing it flags.
 
 What stays on self:
@@ -488,8 +508,10 @@ So `keys` and `types` line up with them, and following them traces the string.
 A crossing that isn't ground splits the string, so the 2D funnel never pulls across a height change.
 
 A* records how it got to each area, the ladder and the `type` included, so nothing has to find them again.
+That's also what gets bots onto a ladder between two areas you can walk between too. Today they never take it, see Found while planning.
+`PathWalk` goes the way A* picked, it never works out again whether a crossing's the walk or the ladder.
 
-`type` comes from the cost generator. It already sorts every crossing to price it: a ladder, [pathoverrides.lua:563](lua/entities/terminator_nextbot/pathoverrides.lua#L563), a climb from step height, refused at jump height, [699-726](lua/entities/terminator_nextbot/pathoverrides.lua#L699-L726), a drop from step height down, [727-748](lua/entities/terminator_nextbot/pathoverrides.lua#L727-L748), water deep enough to swim.
+`type` comes from the cost generator. It already sorts every crossing to price it: a ladder, [pathoverrides.lua:572](lua/entities/terminator_nextbot/pathoverrides.lua#L572), a climb from step height, refused at jump height, [708-735](lua/entities/terminator_nextbot/pathoverrides.lua#L708-L735), a drop from step height down, [736-757](lua/entities/terminator_nextbot/pathoverrides.lua#L736-L757), water deep enough to swim.
 So it returns `cost, type`, and A* keeps the type beside the ladder. One set of thresholds, the price and the type can't disagree whether something's a step or a climb.
 One more return value a call, one more field per opened area. Inferred nothing, step 3 checks.
 What's left for the build is a gap, the two areas don't touch.
@@ -508,7 +530,7 @@ Which point an area is at is a lookup too, the way simplepaths' route keeps `ind
 Nothing caps a plan, it has a point for every portal its path crosses. A 2000 area path is 2000 points, built once a build.
 Today's engine path stops at 256 segments, see build step 17, so these readers only ever saw the last part of a long path. Whole, they change:
 - **The bot itself** walks a long path from where it is. On big maps that's the change players see most, they used to head straight for somewhere far up the corridor.
-- **Anger**, no enemy and a path over 1000, [motionoverrides.lua:828](lua/entities/terminator_nextbot/motionoverrides.lua#L828). True lengths, more paths count, bots get angry more.
+- **Anger**, no enemy and a path over 1000, [motionoverrides.lua:833](lua/entities/terminator_nextbot/motionoverrides.lua#L833). True lengths, more paths count, bots get angry more.
 - **Csoldier killzones**, [shared.lua:555-574](lua/entities/terminator_nextbot_csoldier/shared.lua#L555-L574). Today the start of a long path is never checked. Whole, they see more killzones and hold back more. It reads the plan's area list, not a fresh one per call.
 - **Halfway**, `GetPathHalfwayPoint`, squad flanking. The real middle, further from the goal, so flanks bend round a different spot.
 - **Glee's wrong nav group check**, over 500 long. True lengths, only keeps hunters more often.
@@ -552,7 +574,7 @@ One for every terminator. What differs between classes, their hull, how far they
 - **`Changed`**: `NavAreasChangedSince` the build, then the areas within its range still there.
 - **`SameGoal`**: the same nearest area.
 - **`Reached`**: 2D distance, and on the same floor. A short ladder or drop isn't reached from the other end of it.
-- **`Arrived`**: 3D distance within the bot's tolerance, as today. The one check, in place of `PathTo`'s, the follower's, `ControlPath`'s and `MoveAlongPath`'s, [motionoverrides.lua:2919](lua/entities/terminator_nextbot/motionoverrides.lua#L2919).
+- **`Arrived`**: 3D distance within the bot's tolerance, as today. The one check, in place of `PathTo`'s, the follower's, `ControlPath`'s and `MoveAlongPath`'s, [motionoverrides.lua:2926](lua/entities/terminator_nextbot/motionoverrides.lua#L2926).
 - **`Tolerance`**: see Tolerance below.
 - **`OnStuck`**: the bash, `ReallyAnger( 10 )`. Giving up, `overrideVeryStuck`.
 - **`flags`**: the one store every bot shares, see Stuck.
@@ -578,7 +600,7 @@ Today that's `:Compute` building a path up to the door, the bot getting stuck, a
 The goal snaps to an area up to 2000 units away, a player up on a prop gets the floor under them.
 A plan there gets to its end and still isn't there, and building again gets the same end.
 So at the end of a found plan short of the goal, `Follow` says `"failed", "offnav"`, the task drives itself the rest of the way, an angry bot jumps up at them.
-Today's tasks patch it themselves, "path short and end near" checks at [shared.lua:6553](lua/entities/terminator_nextbot/shared.lua#L6553), [6640](lua/entities/terminator_nextbot/shared.lua#L6640) and [6779](lua/entities/terminator_nextbot/shared.lua#L6779).
+Today's tasks patch it themselves, "path short and end near" checks at [shared.lua:6619](lua/entities/terminator_nextbot/shared.lua#L6619), [6706](lua/entities/terminator_nextbot/shared.lua#L6706) and [6845](lua/entities/terminator_nextbot/shared.lua#L6845).
 
 
 ### Meeting in the middle
@@ -590,7 +612,7 @@ Each turn the side with the smaller open list goes.
 Both price a crossing the way we'd walk it, the cost generator takes `( toArea, fromArea )`, so a step back from X to the area before it, Y, is priced as walking Y into X. Flanks, heat and flags all count.
 When an area's been reached by both, the path is the forward chain to it and the backward chain on from it.
 
-**Reached, not closed.** Today's A* closes the areas it refuses too, so it never tries them again, [pathoverrides.lua:1722-1726](lua/entities/terminator_nextbot/pathoverrides.lua#L1722-L1726).
+**Reached, not closed.** Today's A* closes the areas it refuses too, so it never tries them again, [pathoverrides.lua:1720-1724](lua/entities/terminator_nextbot/pathoverrides.lua#L1720-L1724).
 A refused area was never got to. So meetings, and everything below that's remembered, only count areas a side reached and expanded, never ones it closed by refusing.
 
 Why: A* explores everything that looks cheaper than the way there.
@@ -617,10 +639,10 @@ Cached and shared, wiped with `sharedAdjacentDatas`, every 60s or when connectio
 - The backward side runs out, the goal's on an island. Everything it reached can get to the goal, and none of it can be got to from here, or it'd have reached our own area. That's what's remembered, exactly, no flood guessing.
 - The forward side runs out, nothing outside what it reached is reachable. Everything the backward side reached is remembered, none of it was met.
   When the forward side's small, we're the island, `"stuck"`, `overrideVeryStuck` straight away, the goal isn't remembered.
-  Small is the orphan check's size today, less floor than 0.15 × 700², [shared.lua:503](lua/entities/terminator_nextbot/shared.lua#L503).
+  Small is the orphan check's size today, less floor than 0.15 × 700², [shared.lua:504](lua/entities/terminator_nextbot/shared.lua#L504).
 - A side that touched a blocked area, a bot without fists, remembers nothing, and we're never the island. Doors open again.
 - Same for a transient area its floor traces said wasn't there. They come back.
-  Touched, not refused. The cost generator refuses a crossing for the area it's going into, [pathoverrides.lua:603](lua/entities/terminator_nextbot/pathoverrides.lua#L603), [650](lua/entities/terminator_nextbot/pathoverrides.lua#L650). Going backward that's the area being expanded, so the backward side reaches a blocked area, then refuses everything into it.
+  Touched, not refused. The cost generator refuses a crossing for the area it's going into, [pathoverrides.lua:612](lua/entities/terminator_nextbot/pathoverrides.lua#L612), [659](lua/entities/terminator_nextbot/pathoverrides.lua#L659). Going backward that's the area being expanded, so the backward side reaches a blocked area, then refuses everything into it.
   The other refusals are for good, for this bot: too narrow, a climb over its jump height, a ladder it can't use. Fodder share memory by class, they're the same bot.
 - In the air, nothing's remembered and we're never the island, see `Build` above.
 - Thinking too long, see below, nothing's remembered.
@@ -644,7 +666,7 @@ Still per bot, and per class for fodder. Unreachable is from where we stand, a b
 
 `AreaIsOrphan` and `FloodMarkAsUnreachable` go to `deprecatedhelpers.lua` as they are, names kept.
 Nothing we own calls either once step 6 is done. `AreaIsOrphan`'s two callers both ask whether we're the island:
-the failure counters, [pathoverrides.lua:2002](lua/entities/terminator_nextbot/pathoverrides.lua#L2002), which go, and `movement_biginertia` after a failed path, [shared.lua:7577](lua/entities/terminator_nextbot/shared.lua#L7577), which reads `"failed", "stuck"` on `PathTo`, the build already set `overrideVeryStuck`.
+the failure counters, [pathoverrides.lua:2001](lua/entities/terminator_nextbot/pathoverrides.lua#L2001), which go, and `movement_biginertia` after a failed path, [shared.lua:7643](lua/entities/terminator_nextbot/shared.lua#L7643), which reads `"failed", "stuck"` on `PathTo`, the build already set `overrideVeryStuck`.
 No other addon calls it. No backward-only search mode to write.
 
 What it costs:
@@ -657,29 +679,29 @@ What it costs:
 
 **Two ways a terminator moves, and they stay two.**
 
-`GotoPosSimple` is a point the bot lazily walks toward, [motionoverrides.lua:3099-3324](lua/entities/terminator_nextbot/motionoverrides.lua#L3099-L3324).
+`GotoPosSimple` is a point the bot lazily walks toward, [motionoverrides.lua:3106-3331](lua/entities/terminator_nextbot/motionoverrides.lua#L3106-L3331).
 It's for when there's no path, and for props, where there's no navmesh. A player stood on a prop is reached with it.
 Its guesses are about the point: jump straight up at it while angry, leap at it when it can't go straight there, look at what's in front when moving slow.
 It doesn't change. Same signature, same behaviour, every caller untouched. It gains one line, `PathHold( 0.15 )`, see PathWalk.
 
 `MoveAlongPath` is a path, with things further along it the bot has to think about now.
 The gap checks weigh this crossing against the next, a drop that's really a gap against the one after it.
-Feeling round a blocker aims past it, at the point after, [motionoverrides.lua:2705](lua/entities/terminator_nextbot/motionoverrides.lua#L2705).
+Feeling round a blocker aims past it, at the point after, [motionoverrides.lua:2712](lua/entities/terminator_nextbot/motionoverrides.lua#L2712).
 Crouching reads the next area. No jumping on stairs depends on whether the next area's flat. Run or walk reads the curvature 400 units ahead.
 `GotoPosSimple` sees one point, it can't do any of that.
 
 Both move the bot toward a point in the end, so the last step is shared.
 The helpers, `GetJumpBlockState`, `PosThatWillBringUsTowards`, `JumpToPos`, `MoveOffGroundTowardsVisible`.
-And three small pieces both do the same way today, local to `motionoverrides.lua`:
-- approach a point, `loco:Approach` and `term_LastApproachPos`. `ShouldCrouch` reads it too, a large bot crouches when it can't stand toward it, [motionoverrides.lua:1027-1043](lua/entities/terminator_nextbot/motionoverrides.lua#L1027-L1043). That's how path walking gets the large bot crouch, so `PathWalk` always sets it.
+And three small pieces both do the same way today. They stay in `motionoverrides.lua`, as methods, `pathfollowing.lua` calls them too:
+- approach a point, `loco:Approach` and `term_LastApproachPos`. `ShouldCrouch` reads it too, a large bot crouches when it can't stand toward it, [motionoverrides.lua:1032-1048](lua/entities/terminator_nextbot/motionoverrides.lua#L1032-L1048). That's how path walking gets the large bot crouch, so `PathWalk` always sets it.
 - jump, at a height the caller picked, remembering what it was clearing and how high, `jumpBlockClearPos`, `moveAlongPathJumpingHeight`
 - steer in the air or swimming, at candidates the caller lists, through `MoveOffGroundTowardsVisible`
-  The setpos crouch jump for vents lives in there, [motionoverrides.lua:1960-1970](lua/entities/terminator_nextbot/motionoverrides.lua#L1960-L1970). It fires when the caller hands it a crouch area as where it's going, and it can see one of the near candidates.
-  `GotoPosSimple` never hands it an area, so only path walking gets vents. `PathWalk` hands it the next area, like `MoveAlongPath` does, and clears `WasSetposCrouchJump` back on the ground, like [motionoverrides.lua:2844](lua/entities/terminator_nextbot/motionoverrides.lua#L2844).
+  The setpos crouch jump for vents lives in there, [motionoverrides.lua:1967-1977](lua/entities/terminator_nextbot/motionoverrides.lua#L1967-L1977). It fires when the caller hands it a crouch area as where it's going, and it can see one of the near candidates.
+  `GotoPosSimple` never hands it an area, so only path walking gets vents. `PathWalk` hands it the next area, like `MoveAlongPath` does, and clears `WasSetposCrouchJump` back on the ground, like [motionoverrides.lua:2851](lua/entities/terminator_nextbot/motionoverrides.lua#L2851).
 
-Crouching isn't a crossing to run a phase for. `ShouldCrouch` crouches for whatever moves the bot, a crouch area under us, not fitting at `term_LastApproachPos`, a large bot that can't stand toward it, [motionoverrides.lua:987-1056](lua/entities/terminator_nextbot/motionoverrides.lua#L987-L1056).
+Crouching isn't a crossing to run a phase for. `ShouldCrouch` crouches for whatever moves the bot, a crouch area under us, not fitting at `term_LastApproachPos`, a large bot that can't stand toward it, [motionoverrides.lua:992-1061](lua/entities/terminator_nextbot/motionoverrides.lua#L992-L1061).
 
-A jump's memory is shared on purpose. A bot that drops its path mid air steers by the jump it made, today it already does, `GotoPosSimple`'s air list reads `moveAlongPathJumpingHeight`, [motionoverrides.lua:3261](lua/entities/terminator_nextbot/motionoverrides.lua#L3261).
+A jump's memory is shared on purpose. A bot that drops its path mid air steers by the jump it made, today it already does, `GotoPosSimple`'s air list reads `moveAlongPathJumpingHeight`, [motionoverrides.lua:3268](lua/entities/terminator_nextbot/motionoverrides.lua#L3268).
 What stays apart is the deciding, what to approach, how high to jump, which candidates come first. Don't merge the decisions to share a fix.
 How often each traces ahead stays its own too, `GotoPosSimple`'s random quarter for fodder doesn't change.
 
@@ -689,10 +711,10 @@ How often each traces ahead stays its own too, `GotoPosSimple`'s random quarter 
 It runs in the motion loop, right after `RunTask( "BehaveUpdateMotion" )`, [aicore.lua:327](lua/entities/terminator_nextbot/aicore.lua#L327), when the plan was followed this loop.
 This loop, not this think, the motion loop yields part way and can span ticks. A counter the loop bumps, not `CurTime()`.
 It reads the plan from `plan.index` through the crossings within a range ahead, not one point. `PathApproach` is the strider's, a body that only wants where to head.
-It doesn't walk while held, see One mover at a time. A leap holds till it lands, `m_JumpingToPos`, [motionoverrides.lua:2433](lua/entities/terminator_nextbot/motionoverrides.lua#L2433), and `GotoPosSimple` holds for 0.15s.
+It doesn't walk while held, see One mover at a time. A leap holds till it lands, `m_JumpingToPos`, [motionoverrides.lua:2440](lua/entities/terminator_nextbot/motionoverrides.lua#L2440), and `GotoPosSimple` holds for 0.15s.
 Today a task's own `GotoPosSimple` came after `ControlPath2` in the same think and won. `PathWalk` runs after the task, so without the hold it would win instead. `beatUpEnt`'s `blockControlPath` is that, 0.15s.
 Tasks don't call it, that's the point, `ControlPath2` moved the body inside the task's call, now the base does it after.
-So `PathWalk` never calls `GotoPosSimple` itself, or it'd hold itself and skip its own next loops. `MoveAlongPath` does today, the obstacle avoid, [motionoverrides.lua:2115](lua/entities/terminator_nextbot/motionoverrides.lua#L2115), the hole detour, [2168](lua/entities/terminator_nextbot/motionoverrides.lua#L2168), the ladder approach, [3065](lua/entities/terminator_nextbot/motionoverrides.lua#L3065). Ported, those use the shared approach piece.
+So `PathWalk` never calls `GotoPosSimple` itself, or it'd hold itself and skip its own next loops. `MoveAlongPath` does today, the obstacle avoid, [motionoverrides.lua:2122](lua/entities/terminator_nextbot/motionoverrides.lua#L2122), the hole detour, [2175](lua/entities/terminator_nextbot/motionoverrides.lua#L2175), the ladder approach, [3072](lua/entities/terminator_nextbot/motionoverrides.lua#L3072). Ported, those use the shared approach piece.
 While unstucking it walks back toward `plan.unstucking.to`, over the points behind us, ground crossings only.
 
 What goes, the parts that fought the engine path:
@@ -701,16 +723,16 @@ What goes, the parts that fought the engine path:
 
 What stays, the map knowledge, every check in it was some map:
 - the gap and drop checks, once per crossing, kept on the plan
-- no jumping on stairs, `NAV_MESH_NO_JUMP` blocks a jump, `NAV_MESH_JUMP` makes one, [motionoverrides.lua:2614-2619](lua/entities/terminator_nextbot/motionoverrides.lua#L2614-L2619)
+- no jumping on stairs, `NAV_MESH_NO_JUMP` blocks a jump, `NAV_MESH_JUMP` makes one, [motionoverrides.lua:2621-2626](lua/entities/terminator_nextbot/motionoverrides.lua#L2621-L2626)
 - crouching into a crouch area ahead, `crouch` in segment data
 - feeling around toward the point past a blocker, and the detour that follows it, with its timeout
-- falling with nowhere to steer, sideways speed damped ×0.9 a loop, [motionoverrides.lua:2854-2869](lua/entities/terminator_nextbot/motionoverrides.lua#L2854-L2869)
+- falling with nowhere to steer, sideways speed damped ×0.9 a loop, [motionoverrides.lua:2861-2876](lua/entities/terminator_nextbot/motionoverrides.lua#L2861-L2876)
 - `GetJumpBlockState` every 0.2s while clear, 0.75s for fodder, as `MoveAlongPath` throttles it. It's hull traces.
-- the anger. `Anger( 10 )` where the navmesh changed or a transient area wasn't there, [motionoverrides.lua:2479](lua/entities/terminator_nextbot/motionoverrides.lua#L2479), [2505](lua/entities/terminator_nextbot/motionoverrides.lua#L2505). Those run the request again now, they still anger.
+- the anger. `Anger( 10 )` where the navmesh changed or a transient area wasn't there, [motionoverrides.lua:2486](lua/entities/terminator_nextbot/motionoverrides.lua#L2486), [2512](lua/entities/terminator_nextbot/motionoverrides.lua#L2512). Those run the request again now, they still anger.
 
 What it writes that others read:
-- `isInTheMiddleOfJump`, `canRunOnPath` and the zambies read it, [motionoverrides.lua:863](lua/entities/terminator_nextbot/motionoverrides.lua#L863), [zambie shared.lua:140](../nextbot_zambies/lua/entities/terminator_nextbot_zambie/shared.lua#L140)
-- `term_LookAtPathGoal`, it's what `lookAlong` sets, `Term_LookAround` reads it, [enemyoverrides.lua:1697](lua/entities/terminator_nextbot/enemyoverrides.lua#L1697). A weapon that `worksWithoutSightline` turns it off, [pathoverrides.lua:2507-2510](lua/entities/terminator_nextbot/pathoverrides.lua#L2507-L2510).
+- `isInTheMiddleOfJump`, `canRunOnPath` and the zambies read it, [motionoverrides.lua:868](lua/entities/terminator_nextbot/motionoverrides.lua#L868), [zambie shared.lua:140](../nextbot_zambies/lua/entities/terminator_nextbot_zambie/shared.lua#L140)
+- `term_LookAtPathGoal`, it's what `lookAlong` sets, `Term_LookAround` reads it, [enemyoverrides.lua:1697](lua/entities/terminator_nextbot/enemyoverrides.lua#L1697). A weapon that `worksWithoutSightline` turns it off, [pathoverrides.lua:2513-2516](lua/entities/terminator_nextbot/pathoverrides.lua#L2513-L2516).
 - `term_LastApproachPos`, what `PathSteer` approaches, and what `ShouldCrouch` checks a large bot can stand toward
 - `terminator_FellOffPath`, anger
 
@@ -732,7 +754,7 @@ With the old follower that's harmless, its path is invalid while building, `when
 Each `type` beyond ground is a small state machine with named phases, three of them:
 
 - **jump crossing**, types 1 to 3, falling down, climbing up, a gap. Approach the takeoff, find a way down first if it's a drop that isn't straight, jump with the height it needs, or don't for a drop, steer at the landing, landed.
-  `MoveAlongPath` already does all three in one branch, [motionoverrides.lua:2682-2691](lua/entities/terminator_nextbot/motionoverrides.lua#L2682-L2691). They only differ in the jump's height, and a drop looking for a way down.
+  `MoveAlongPath` already does all three in one branch, [motionoverrides.lua:2689-2698](lua/entities/terminator_nextbot/motionoverrides.lua#L2689-L2698). They only differ in the jump's height, and a drop looking for a way down.
 - **ladder**, see Ladders
 - **swim**, see Swimming
 
@@ -782,11 +804,11 @@ What flags, each the moment it knows, through `PathStuck`:
 And on its own:
 
 - **Stuck, two clocks.** They catch different things, both start unstucking.
-  - **Wedged.** Hasn't moved 20 units, 2D, 3D on a ladder, over the last few position samples. About 1 to 2 seconds, today's `HunterIsStuck`, [pathoverrides.lua:2155-2245](lua/entities/terminator_nextbot/pathoverrides.lua#L2155-L2245). Fast, and blind to rocking back and forth.
+  - **Wedged.** Hasn't moved 20 units, 2D, 3D on a ladder, over the last few position samples. About 1 to 2 seconds, today's `HunterIsStuck`, [pathoverrides.lua:2154-2242](lua/entities/terminator_nextbot/pathoverrides.lua#L2154-L2242). Fast, and blind to rocking back and forth.
   - **Getting nowhere.** Distance left along the plan hasn't dropped for a while, how long scaled by the crossing's length and its `type`. Slow, catches circling, which today never does.
   - Both generic, both tuned per pathfinder, the strider's slow body gets its own numbers.
   - A plan that was expensive to build makes both patient. Today an expensive path checks every 2s, not 0.2s, about 5 to 10 times longer before it gives up on it.
-  - Neither ticks while we aren't trying to move, today's `loco:GetAcceleration() <= 0`, [pathoverrides.lua:2176](lua/entities/terminator_nextbot/pathoverrides.lua#L2176). People make static bots with `AccelerationSpeed = 0`, it doesn't regress.
+  - Neither ticks while we aren't trying to move, today's `loco:GetAcceleration() <= 0`, [pathoverrides.lua:2173](lua/entities/terminator_nextbot/pathoverrides.lua#L2173). People make static bots with `AccelerationSpeed = 0`, it doesn't regress.
     The follower only pauses its clocks for a hold, [terminator_paths.lua:231-232](lua/autorun/server/terminator_paths.lua#L231-L232), an excuse for a busy body once left it stuck in a loop of being busy. So the terminator side holds the plan every loop it has no acceleration, `PathHold`, the follower doesn't learn about acceleration. See One mover at a time.
   A new plan to the same place keeps the clocks, the pathfinder's `SameGoal` says what's the same place. A goal that keeps moving somewhere new, a chase, starts them over each time.
 
@@ -804,19 +826,46 @@ That's a behaviour change, and a horde repathing at once is a lag spike, so it's
 
 **Unstucking.** A small state machine on the plan, `plan.unstucking`.
 
-1. **flag**, as above. And `TryGeneratingAreas`, the area patcher builds navmesh where we're stuck, not while it's live patching, [pathoverrides.lua:2289-2291](lua/entities/terminator_nextbot/pathoverrides.lua#L2289-L2291). Hard blocked does it too.
+1. **flag**, as above. And `TryGeneratingAreas`, the area patcher builds navmesh where we're stuck, not while it's live patching, [pathoverrides.lua:2295-2297](lua/entities/terminator_nextbot/pathoverrides.lua#L2295-L2297). Hard blocked does it too.
 2. **bash**, if something bashable is in the way, `beatUpEnt` as now, for up to 3s. Fists only, like today. The pathfinder's `OnStuck`, holding the plan meanwhile.
-   Today's rules stay, [pathoverrides.lua:2407-2474](lua/entities/terminator_nextbot/pathoverrides.lua#L2407-L2474). Glee's nailed props, `huntersglee_breakablenails`, get our best weapon, or get shot from range. Down 20 health, we stop bashing anything that isn't nailed.
+   Today's rules stay, [pathoverrides.lua:2413-2480](lua/entities/terminator_nextbot/pathoverrides.lua#L2413-L2480). Glee's nailed props, `huntersglee_breakablenails`, get our best weapon, or get shot from range. Down 20 health, we stop bashing anything that isn't nailed.
 3. **back off**, walk back over the points we just passed. We know they're walkable, we just walked them. Stop at the first crossing that isn't ground, those only go one way. About 200 units, or into a different area, like today. With nothing to walk back over, flood for a spot behind us like today, and walk straight at it, not a full path.
 4. **build again**, the same request, costs, flank and tolerance included, from where we are now. The flags push it round.
 5. **give up**, the build fails, or we've had to get free too often too quickly. `Follow` says `"failed", "stuck"`, `OnStuck` hears it's giving up and sets `overrideVeryStuck`, `reallystuck_handler` takes it from there.
 
 No `SetupPathShell` for the escape, so no `OnFinishBuildingPath` or `OnPathFail` for it, and nothing to block.
 `ReallyAnger( 10 )` stays, on starting to get free.
-A beartrap holds the plan, it isn't stuck.
+A trap holds the plan, the bot isn't stuck, see Trapped.
 Allies can still read the plan while we're unstucking, it's still where we're going.
 
-`isUnstucking` goes, it was the old escape path's flag. Our readers, anger, [motionoverrides.lua:758](lua/entities/terminator_nextbot/motionoverrides.lua#L758) and [816](lua/entities/terminator_nextbot/motionoverrides.lua#L816), [273](lua/entities/terminator_nextbot/motionoverrides.lua#L273), the zambies, homeless and supercop, read `PathUnstucking`.
+`isUnstucking` goes, it was the old escape path's flag. Our readers, anger, [motionoverrides.lua:763](lua/entities/terminator_nextbot/motionoverrides.lua#L763) and [821](lua/entities/terminator_nextbot/motionoverrides.lua#L821), [273](lua/entities/terminator_nextbot/motionoverrides.lua#L273), the zambies, homeless and supercop, read `PathUnstucking`.
+
+
+**Under it, `reallystuck_handler`.** It keeps its own checks, the follower's clocks don't replace them. They only run with a plan, and only know about the plan.
+What changes in it:
+- `PathIsValid` becomes `HasPath`, [shared.lua:3320](lua/entities/terminator_nextbot/shared.lua#L3320). A bot off the navmesh still building its first plan counts as having one. Today a build reads as no path.
+- `isQuelled`'s `PathIsValid` too, [shared.lua:2566](lua/entities/terminator_nextbot/shared.lua#L2566). A task still building isn't standing still on purpose either.
+- `isUnstucking` becomes `PathUnstucking`, [shared.lua:3238](lua/entities/terminator_nextbot/shared.lua#L3238).
+- `nextNewPath` as a lock while it walks to freedom becomes `PathHold`, [shared.lua:3192](lua/entities/terminator_nextbot/shared.lua#L3192).
+- Taking over is a `PathStop`, walking or teleporting. Today only the teleport drops the path. Killing the movement task only releases the plan, and the task after would adopt it and walk right back into where we got stuck.
+- It kills tasks and motion coroutines mid build, so `m_PathBuilding` has to be cleared, see Found while planning.
+We hear we're the island on the first failed build now, not after five. So a bot in an elevator shaft walks, then teleports, sooner than today.
+
+
+### Trapped
+
+`terminatorStucker` is an entity holding the bot in place, any trap made for terminators can set it. Glee's beartrap does, [init.lua:194](../hunters_glee_strider/lua/entities/termhunt_bear_trap/init.lua#L194), it lets go after 4s.
+
+Done, ahead of the rest. Not tested in game yet.
+- **Nothing moves the body.** `SetupSpeed` sets the speed to 0, [motionoverrides.lua:4349](lua/entities/terminator_nextbot/motionoverrides.lua#L4349), so every way of walking stops without knowing about traps. `Jump`, `JumpToPos` and `MoveOffGroundTowardsVisible` set velocity themselves, they check for it.
+- **The path's kept.** `ControlPath2` waits, [pathoverrides.lua:2268](lua/entities/terminator_nextbot/pathoverrides.lua#L2268), no unstucking, and it forgets where it's been so it isn't stuck the moment it's let go. `OnStuck` doesn't drop the path either.
+- **The bot it caught avoids the spot**, through `hazardousAreas`, where we took damage. `reallystuck_handler` marks the areas within 100 once per catch, whatever damage the trap did. A hit over 75 marks them too, and they stack. Other bots only get the `term_hurt` heat from its damage.
+  Never `flagConnectionAsShit`, that's for crossings we couldn't make.
+- **It breaks out**, `BreakOutOfTrap`, [lookingshooting.lua:190](lua/entities/terminator_nextbot/lookingshooting.lua#L190), `beatUpEnt` on the trap, without the walking. If it can hit its enemy from there it fights them instead. Bullets or fists, never a rocket at its own feet.
+
+What the rewrite has to keep:
+- `PathWalk` holds the plan while trapped, same as `ControlPath2` does now, and its clocks don't run.
+- `PathSteer` sets velocity, so it checks `terminatorStucker` too.
 
 
 ### Ladders
@@ -842,8 +891,8 @@ A new plan mid climb doesn't drop us.
 Same ladder first, the climb carries on. Otherwise dismount at the nearer end first.
 That replaces `HandlePathRemovedWhileOnladder` letting go wherever we are.
 
-What today's climb does that stays, [motionoverrides.lua:3048-3085](lua/entities/terminator_nextbot/motionoverrides.lua#L3048-L3085):
-- `jumpingPeak` set while on it, fall damage is measured from there, [motionoverrides.lua:3707](lua/entities/terminator_nextbot/motionoverrides.lua#L3707). Without it getting off a ladder is a fall.
+What today's climb does that stays, [motionoverrides.lua:3055-3092](lua/entities/terminator_nextbot/motionoverrides.lua#L3055-L3092):
+- `jumpingPeak` set while on it, fall damage is measured from there, [motionoverrides.lua:3717](lua/entities/terminator_nextbot/motionoverrides.lua#L3717). Without it getting off a ladder is a fall.
 - climbing at `WalkSpeed` ×1.5, crouched
 - the sounds and screen shake, getting on, every 0.5s on it, getting off
 
@@ -857,14 +906,14 @@ A hack today, and a proper one touches everything, pathing, the body, gravity, f
 
 **What's there now.**
 - `CanSwim` is true for the csoldiers, the example bot, fakeply, the zambies but the mecha, the homeless. False for the base terminator, the mecha, Glee's infernal skeleton.
-- `IsSwimming`, [motionoverrides.lua:3862-3868](lua/entities/terminator_nextbot/motionoverrides.lua#L3862-L3868), is `CanSwim`, fully under, water level 3, and off the ground. At the surface, level 2, it isn't, gravity comes back, we sink to 3, gravity goes, we bob. Inferred from the code.
-- `StartSwimming`, [motionoverrides.lua:3850](lua/entities/terminator_nextbot/motionoverrides.lua#L3850), a full jump and a 25 unit setpos up. From `GotoPosSimple` underwater on the ground, from drowning, which never checks `CanSwim`, and from a fight with an enemy in the water, [shared.lua:6932](lua/entities/terminator_nextbot/shared.lua#L6932).
-- `HandleSwimming` turns gravity off. `MoveOffGroundTowardsVisible` sets up and down speed, the height to the target × water level, clamped to `MoveSpeed`, [motionoverrides.lua:1916-1922](lua/entities/terminator_nextbot/motionoverrides.lua#L1916-L1922).
-- Leaving the water, `HandleInAir` turns gravity back on and jumps if there's a ledge toward `term_LastApproachPos`, `OnJumpOutOfWater`, [motionoverrides.lua:3737-3750](lua/entities/terminator_nextbot/motionoverrides.lua#L3737-L3750).
-- The navmesh is the bottom. The cost generator charges an underwater area ×2, ×8 for a bot that can't swim, [pathoverrides.lua:667-674](lua/entities/terminator_nextbot/pathoverrides.lua#L667-L674). Climbs over jump height are refused for swimmers too, from the bottom, so a swimmer can't path out of a pool deeper than its jump. Drops into deep water are priced as deadly.
-- `FallHeight` measures from `jumpingPeak`, and nothing lowers it in water, [motionoverrides.lua:3706-3716](lua/entities/terminator_nextbot/motionoverrides.lua#L3706-L3716). A swimmer that falls into a deep pool and touches the bottom takes the whole fall.
-- Five searches in tasks, and the unstuck's, only let underwater areas in if we're stood in one now, `isUnderWater`, they never read `CanSwim`, [shared.lua:4766](lua/entities/terminator_nextbot/shared.lua#L4766), [5150](lua/entities/terminator_nextbot/shared.lua#L5150), [5807](lua/entities/terminator_nextbot/shared.lua#L5807), [7321](lua/entities/terminator_nextbot/shared.lua#L7321), [7470](lua/entities/terminator_nextbot/shared.lua#L7470).
-- Readers that stay: the swim animation, the task that won't shoot while swimming, [shared.lua:5530](lua/entities/terminator_nextbot/shared.lua#L5530), the following patcher skipping players in water, Glee's skeleton on `NewWaterLevelWhileFalling`.
+- `IsSwimming`, [motionoverrides.lua:3872-3878](lua/entities/terminator_nextbot/motionoverrides.lua#L3872-L3878), is `CanSwim`, fully under, water level 3, and off the ground. At the surface, level 2, it isn't, gravity comes back, we sink to 3, gravity goes, we bob. Inferred from the code.
+- `StartSwimming`, [motionoverrides.lua:3860](lua/entities/terminator_nextbot/motionoverrides.lua#L3860), a full jump and a 25 unit setpos up. From `GotoPosSimple` underwater on the ground, from drowning, which never checks `CanSwim`, and from a fight with an enemy in the water, [shared.lua:6998](lua/entities/terminator_nextbot/shared.lua#L6998).
+- `HandleSwimming` turns gravity off. `MoveOffGroundTowardsVisible` sets up and down speed, the height to the target × water level, clamped to `MoveSpeed`, [motionoverrides.lua:1923-1929](lua/entities/terminator_nextbot/motionoverrides.lua#L1923-L1929).
+- Leaving the water, `HandleInAir` turns gravity back on and jumps if there's a ledge toward `term_LastApproachPos`, `OnJumpOutOfWater`, [motionoverrides.lua:3747-3760](lua/entities/terminator_nextbot/motionoverrides.lua#L3747-L3760).
+- The navmesh is the bottom. The cost generator charges an underwater area ×2, ×8 for a bot that can't swim, [pathoverrides.lua:676-683](lua/entities/terminator_nextbot/pathoverrides.lua#L676-L683). Climbs over jump height are refused for swimmers too, from the bottom, so a swimmer can't path out of a pool deeper than its jump. Drops into deep water are priced as deadly.
+- `FallHeight` measures from `jumpingPeak`, and nothing lowers it in water, [motionoverrides.lua:3716-3726](lua/entities/terminator_nextbot/motionoverrides.lua#L3716-L3726). A swimmer that falls into a deep pool and touches the bottom takes the whole fall.
+- Five searches in tasks, and the unstuck's, only let underwater areas in if we're stood in one now, `isUnderWater`, they never read `CanSwim`, [shared.lua:4832](lua/entities/terminator_nextbot/shared.lua#L4832), [5216](lua/entities/terminator_nextbot/shared.lua#L5216), [5873](lua/entities/terminator_nextbot/shared.lua#L5873), [7387](lua/entities/terminator_nextbot/shared.lua#L7387), [7536](lua/entities/terminator_nextbot/shared.lua#L7536).
+- Readers that stay: the swim animation, the task that won't shoot while swimming, [shared.lua:5596](lua/entities/terminator_nextbot/shared.lua#L5596), the following patcher skipping players in water, Glee's skeleton on `NewWaterLevelWhileFalling`.
 
 **Bots that can't swim** walk the bottom, ×8, and sink like a stone. Their fall counts all the way down, same as now. That's on purpose, terminators wade.
 
@@ -903,6 +952,33 @@ For a bot that can't swim, the same crossing is ground, it walks the bottom.
 **Tasks.** The five searches and the unstuck's read `CanSwim`, not whether we're in water this moment. Step 6.
 
 
+## Where it all lives
+
+Making a path and following it stay in different files. That's what makes pathing easy to read, don't let one leak into the other.
+Today it leaks a bit, `pathoverrides.lua` has `ControlPath2` and the unstucking, `MoveAlongPath` and the ladders sit in the middle of `motionoverrides.lua`.
+
+In `lua/entities/terminator_nextbot/`, in the order they load:
+
+| File | What's in it |
+|---|---|
+| `motionoverrides.lua` | The body. `GotoPosSimple`, jumping, getting round props, crouching, speed, gravity. |
+| `navsearch.lua` | Searching the navmesh. Neighbours, the cost generator, flagged connections, the corridor, the A* that meets in the middle, `FindValidNavResult`. |
+| `pathcreation.lua` | The navmesh pathfinder. `Build` start to end, remembered unreachable, areas into points, sorting crossings by `type`. |
+| `pathfollowing.lua` | `PathWalk` and `PathSteer`, the gap checks, detours, the jump, ladder and swim phases. |
+| `simplepaths.lua` | `CanGoStraightTo`, `CanWalkLineTo`, `IsAboutToRunOffCliff`. Its route, portals and string pulling move to `pathcreation.lua`. |
+| `deprecatedhelpers.lua` | The old API, last. |
+
+`pathoverrides.lua` is gone after step 7.
+
+`autorun/server/terminator_paths.lua` stays the follower everything shares, requests, the plan, when to rebuild, stuck and unstucking. The strider runs on it, so nothing about the navmesh goes in there.
+
+So following is two files. `terminator_paths.lua` decides where to head and when we're stuck, `pathfollowing.lua` moves the body there. The top of each points at the other.
+Read `terminator_paths.lua`, `pathcreation.lua`, `navsearch.lua` for how a path's made, then `pathfollowing.lua` for how it's walked.
+
+**While both exist**, new code goes in the new files, old code stays where it is, so step 7 is mostly deleting `pathoverrides.lua`.
+What both need moves over early and once, the cost generator, the flags, the neighbours. Never a copy in each.
+
+
 ## The old API, in `deprecatedhelpers.lua`
 
 It exists already, last in `shared.lua`'s includes. `CanStepAside` is the first thing in it.
@@ -913,6 +989,8 @@ Nothing we own calls them once step 6 is done.
 - `SetupPathShell( pos )` is `PathBuild`, its parent task a stand in, `{ myTaskName = "legacy" }`. No task ends with that name, so a legacy plan is only ever replaced, or adopted.
 - `SetupFlankingPath( pos, area, radius )` is `PathBuild` with a `buildCosts` that hands back that flank. `AddAreasToAvoid` before it lands there too.
 - `ControlPath2( aimMode )` is `Follow`, returning what it returns today.
+- `SetupPath( pos, endArea )` is `PathBuild` too, and `ControlPath( aimMode )` is `Follow`. They were the layers under the two above, nothing of ours calls them from outside.
+- `MoveAlongPath` called from outside does nothing, `PathWalk` already walked the plan this loop. A second walk would fight it.
 - `primaryPathIsValid` is whether there's a plan. Unstucking's a phase of the plan, so it stays true without lying.
 - `primaryPathInvalidOrOutdated`, `MyPathLength`, `GetPathDistanceToGoal`, `GetNextPathArea`, `getCachedPathSegments`, `GetPathHalfwayPoint` read the plan.
 - `GetPath()` returns a shim over the plan.
@@ -924,17 +1002,28 @@ Nothing we own calls them once step 6 is done.
 - `RejectPathUpdates` and `blockControlPath` become a short `PathHold`.
 - `TermHandleLadder` called from outside does nothing, `PathSteer` has the climb.
 
+**Finding who still calls it.** `term_debug_deprecated 0/1`, off by default. On, every function in `deprecatedhelpers.lua` throws a non halting error with its stack, then does its job as usual.
+The `GetPath()` shim's own functions too, and what was there already, `CanStepAside`, `AreaIsOrphan`, `FloodMarkAsUnreachable`.
+On every call, no skipping repeats.
+Shims call the new API, never each other, so one old call is one error.
+It can't see fields, `isUnstucking`, `blockControlPath`, `data.Unreachable`. Those still get searched for.
+It's how step 6 knows it's done, and how other people find what to change in their bots.
+
 
 ## Getting there
 
 Each step ships alone, and each can be turned back off.
 
-1. **Fix `buildAdjacentDatas`, A* keeps its ladders.** See Found while planning.
-2. **The navmesh pathfinder, beside `:Compute`.** Debug drawing only, `terminator_debug_paths`.
+1. **Done. Fix `buildAdjacentDatas`, A* keeps its ladders.**
+   An area that's both a plain neighbour and up a ladder gets an entry for each, priced apart. `Astar` hands back the ladders its corridor takes, 5th, `ladders[i]` is the one into `corridor[i]`.
+   Nothing reads them till step 2, `:Compute` still finds its own.
+   A crossing refused from the start area used to close the area it led to for good, at a cost of 0, no other way in could beat it. Refused costs `inf` now.
+2. **The navmesh pathfinder, beside `:Compute`.** Debug drawing only, `terminator_debug_paths`. In `navsearch.lua` and `pathcreation.lua`, see Where it all lives.
    Meeting in the middle, the connections into each area, which side's the island. `type` from the cost generator, the corridor as one table.
    Draw it over the engine's path, flag where `type` and the engine's type disagree.
    Run it on the maps the gap checks came from. A player in a drop-in pit, a player on a roof with no way up, a bot dropped down an elevator shaft.
    A locked door with a way round and one without, a terminator and a csoldier each.
+   Two areas joined by a walk and a ladder, taller than death height, and taller than the bot can jump. The ladder both ways, `type` 4 up, 5 down.
    The water's surface per area, and a swimmer's climbs and drops measured from it. A pool deeper than a zambie's jump, with a bank. A puddle, no swim crossing.
    A torso chasing across a big map, still short sighted.
    `buildCosts` and `plan.flanked`, a flank round an area with nothing near it builds plain and says so.
@@ -954,12 +1043,15 @@ Each step ships alone, and each can be turned back off.
    The two stuck clocks, wedged and getting nowhere, patient on an expensive plan.
    The strider should behave the same, check it.
 5. **`PathWalk`, `PathSteer` and the shims, behind a convar.** `term_pathfollower 0/1`, flip it live, same map, same bots.
-   `PathWalk` is `MoveAlongPath` rebuilt on the plan, its checks ported. The `type` phases, ladders, unstucking. We stop calling `Update`, the yaw rate hack goes with it.
+   `term_debug_deprecated` comes with the shims, and goes in the README's convars.
+   `PathWalk` is `MoveAlongPath` rebuilt on the plan, in `pathfollowing.lua`, its checks ported. The `type` phases, ladders, unstucking. We stop calling `Update`, the yaw rate hack goes with it.
    Its per segment fields on self move into segment data, `ShouldCrouch` reads `crouch` from it. The jump crossing phase, one for types 1 to 3.
-   Everything that takes the body holds, `GotoPosSimple` 0.15s, leaps, beartraps, no acceleration. Check a static bot, and a task that calls `GotoPosSimple` while it has a plan isn't called stuck.
+   Everything that takes the body holds, `GotoPosSimple` 0.15s, leaps, traps, no acceleration. Check a static bot, and a task that calls `GotoPosSimple` while it has a plan isn't called stuck.
    The obstacle avoid, hole detour and ladder approach use the shared approach piece, not `GotoPosSimple`. `PathSteer` moves on to the next point on ground crossings.
    `Arrived` and `Tolerance` on the navmesh pathfinder, the four arrive checks it replaces go.
    The runner calls `whenBusy` after `PATHING` yields.
+   Trapped, see there. Caught with a path, without one, mid jump, and with an enemy in sight. No rubber banding, and bots it hurt go around it after.
+   `reallystuck_handler`'s reads and its lock move over.
    Swimming, the swim phase, and `IsSwimming` counting the surface once it's been under, with gravity turned down, the cushioned fall. Jump in waist deep water, it shouldn't float. The body half isn't pathing, it can ship ahead of the rest.
    The readers read the plan through the `GetPath()` shim, flagging the right edge is the change players will feel, check it with the debug drawing.
 6. **Every bot we own moves over.** This addon's tasks, the csoldiers, the zambies, the homeless, supercop, Glee.
@@ -972,7 +1064,9 @@ Each step ships alone, and each can be turned back off.
    `OnStart` invalidations, `PathStop` where the task stands or drives itself, gone where it paths. `FlankRoundOtherHunters`.
    `data.Unreachable` and `givenItAChance` go, tasks read this think's status. The zambies, the homeless beast and supercop use `data.Unreachable` too.
    `isUnstucking` readers move to `PathUnstucking`, ours, the zambies, homeless, supercop. `PathGoalToleranceFinal` comes off every class but supercop, and the big headcrabs if step 2 says so.
-7. **Drop `:Compute`. The old API goes into `deprecatedhelpers.lua`.**
+   Supercop's four `StartTask2` calls become `StartTask`, and `StartTask2` goes, [taskoverride.lua:27](lua/entities/terminator_nextbot/taskoverride.lua#L27), it was the last one using it.
+   Done when every bot we own plays with `term_debug_deprecated 1` and nothing errors.
+7. **Drop `:Compute`. The old API goes into `deprecatedhelpers.lua`, `pathoverrides.lua` goes, and the old following code comes out of `motionoverrides.lua`.**
 8. **Delete the patches**, once the convar's been on by default a while.
 
 
@@ -1109,24 +1203,29 @@ Each of these sounded right, and the code says no. Don't bring them back without
 
 Raise, don't fix in the rewrite.
 
-- [motionoverrides.lua:1627](lua/entities/terminator_nextbot/motionoverrides.lua#L1627), `GetJumpBlockState`'s filter is `{ enemy, self }`. With no enemy that's `{ nil, self }`.
+- [motionoverrides.lua:1632](lua/entities/terminator_nextbot/motionoverrides.lua#L1632), `GetJumpBlockState`'s filter is `{ enemy, self }`. With no enemy that's `{ nil, self }`.
   Worth checking in game whether the trace still filters us out. If it reads the filter in order, it stops at the nil.
-- [pathoverrides.lua:1379-1399](lua/entities/terminator_nextbot/pathoverrides.lua#L1379-L1399), `buildAdjacentDatas`. When an area is both a plain neighbour and reachable by a ladder, the plain entry gets the ladder written onto it, then gets added to the list a second time.
-  So that step costs like a ladder, which skips heat, flank and drop costs, and A* sees it twice.
-  Step 1 records the ladder from these entries, so this has to be fixed first, or a walk gets a ladder `type`. Make a new entry for the ladder instead of changing the plain one.
+- [pathoverrides.lua:1772](lua/entities/terminator_nextbot/pathoverrides.lua#L1772), `generatorHack`. Two areas joined by a two way connection and a ladder, bots always take the connection, never the ladder. Seen in game, worst on ladders taller than death height.
+  A* can pick the ladder, but `:Compute` only gets the list of areas, which way was meant is lost. `generatorHack` ignores the `ladder` it's handed and prices both at 1, [pathoverrides.lua:1803](lua/entities/terminator_nextbot/pathoverrides.lua#L1803).
+  The engine tries walks before ladders, [nav_pathfind.h:176](C:/Users/Owner/Documents/source-sdk-2013/src/game/server/nav_pathfind.h#L176), and only swaps for something cheaper, [:370](C:/Users/Owner/Documents/source-sdk-2013/src/game/server/nav_pathfind.h#L370). The walk wins every tie. From the SDK 2013 source.
+  Going up, a climb over jump height gets built as a climb, and the bot's stuck at the bottom.
+  The rewrite fixes it, A*'s ladder is on the crossing and `:Compute` goes. With `term_pathfollower 0` it stays.
+  To fix it sooner, `generatorHack` reads the ladders `Astar` hands back and prices the walk sky high where A* picked one. Don't refuse the walk, the engine won't climb a ladder that exits behind, [:261](C:/Users/Owner/Documents/source-sdk-2013/src/game/server/nav_pathfind.h#L261), and those would lose their path.
+  Fixed, bots use ladders more, not just past death height. A plain 500 drop is about 1250, ×2.5, its ladder 950, ×1.5 plus 200. The base terminator climbs down some it jumps past today.
+- [pathoverrides.lua:2152](lua/entities/terminator_nextbot/pathoverrides.lua#L2152), the comment says `reallystuck_handler` teleports or removes. It never removes.
 - [aicore.lua:44](lua/entities/terminator_nextbot/aicore.lua#L44), `clearSearchState` doesn't clear `m_PathBuilding`. A motion coroutine dropped mid build leaves it set, and `PathFollow` never builds again, it thinks someone else's build is on.
   Clear it there. Builds only ever run on the motion coroutine, the priority one has no `onDrop`.
-- [pathoverrides.lua:1827-1837](lua/entities/terminator_nextbot/pathoverrides.lua#L1827-L1837), an area removed mid build, `"fail4"` or `"invalidEnds"`, goes down the same road as no way there. Unless the goal's own area went, build step 21, the goal gets flooded as unreachable for 60s.
+- [pathoverrides.lua:1826-1836](lua/entities/terminator_nextbot/pathoverrides.lua#L1826-L1836), an area removed mid build, `"fail4"` or `"invalidEnds"`, goes down the same road as no way there. Unless the goal's own area went, build step 21, the goal gets flooded as unreachable for 60s.
   The area patcher is guarded, `IsLivePatching`. The following patcher never sets it, so its edits mid build look like it can flood a reachable goal. Not seen in game.
-- [pathoverrides.lua:846](lua/entities/terminator_nextbot/pathoverrides.lua#L846), a goal with no area within 2000 units says `"blocked4"`, remembered unreachable. It was never tried.
-- [pathoverrides.lua:895-905](lua/entities/terminator_nextbot/pathoverrides.lua#L895-L905) and [pathoverrides.lua:1995-2009](lua/entities/terminator_nextbot/pathoverrides.lua#L1995-L2009), two counters for one case, a bot that can't build from where it is. `setupPath2NoNavs` over 4, off the navmesh. `term_ConsecutivePathFailures` over 15, or 5 and on an island. One counter would do, the navmesh pathfinder only needs one.
-- [shared.lua:1586](lua/entities/terminator_nextbot/shared.lua#L1586), `beatUpEnt` passes `forcePath` as `SetupPathShell`'s `isUnstuck`. It gets past `"blocked3"`, and a fail sets `overrideVeryStuck` if we're unstucking. Intended?
+- [pathoverrides.lua:855](lua/entities/terminator_nextbot/pathoverrides.lua#L855), a goal with no area within 2000 units says `"blocked4"`, remembered unreachable. It was never tried.
+- [pathoverrides.lua:904-914](lua/entities/terminator_nextbot/pathoverrides.lua#L904-L914) and [pathoverrides.lua:1994-2008](lua/entities/terminator_nextbot/pathoverrides.lua#L1994-L2008), two counters for one case, a bot that can't build from where it is. `setupPath2NoNavs` over 4, off the navmesh. `term_ConsecutivePathFailures` over 15, or 5 and on an island. One counter would do, the navmesh pathfinder only needs one.
+- [shared.lua:1588](lua/entities/terminator_nextbot/shared.lua#L1588), `beatUpEnt` passes `forcePath` as `SetupPathShell`'s `isUnstuck`. It gets past `"blocked3"`, and a fail sets `overrideVeryStuck` if we're unstucking. Intended?
 - `OnFinishBuildingPath` has no listener in any of our addons.
-- [shared.lua:438-470](lua/entities/terminator_nextbot/shared.lua#L438-L470), `AreaIsOrphan` floods out from the goal over the connections out of each area, keeping the ones that connect back. It never looks at one way connections in, `GetIncomingConnections`.
+- [shared.lua:439-471](lua/entities/terminator_nextbot/shared.lua#L439-L471), `AreaIsOrphan` floods out from the goal over the connections out of each area, keeping the ones that connect back. It never looks at one way connections in, `GetIncomingConnections`.
   A goal you can only drop into, a pit, a dumpster, with less than about 271×271 of floor, is called an island. A* never runs and it's remembered unreachable for 60s. Read in code, not seen in game. Meeting in the middle fixes it.
-- [pathoverrides.lua:769-835](lua/entities/terminator_nextbot/pathoverrides.lua#L769-L835), `FloodMarkAsUnreachable` walks the connections out of the goal too, so what it remembers is a guess.
+- [pathoverrides.lua:778-844](lua/entities/terminator_nextbot/pathoverrides.lua#L778-L844), `FloodMarkAsUnreachable` walks the connections out of the goal too, so what it remembers is a guess.
 - We're the island, an elevator shaft, and forward A* runs out at once, `"fail6"`. It's the goal's surroundings that get flooded, build after build, until 5 failures in a row think to check us.
-- [pathoverrides.lua:2082](lua/entities/terminator_nextbot/pathoverrides.lua#L2082), each remembered unreachable area starts its own `timer.Simple( 60 )`. A 2000 unit flood is hundreds.
+- [pathoverrides.lua:2081](lua/entities/terminator_nextbot/pathoverrides.lua#L2081), each remembered unreachable area starts its own `timer.Simple( 60 )`. A 2000 unit flood is hundreds.
 - [terminator_paths.lua:697](lua/autorun/server/terminator_paths.lua#L697), `Paths.Release` clears the plan. This plan keeps it, see Adopting. Step 4.
 - [terminator_paths.lua:174](lua/autorun/server/terminator_paths.lua#L174), the follower's code still calls `plan.path` `plan.found`. Step 4 renames it.
-- [shared.lua:1868-1880](lua/entities/terminator_nextbot/shared.lua#L1868-L1880), `markAsWalked` starts a `timer.Simple( 60 )` per area, per bot, as it walks. Outside pathing. Same fix as the corridor, one table of when each stops.
+- [shared.lua:1870-1882](lua/entities/terminator_nextbot/shared.lua#L1870-L1882), `markAsWalked` starts a `timer.Simple( 60 )` per area, per bot, as it walks. Outside pathing. Same fix as the corridor, one table of when each stops.

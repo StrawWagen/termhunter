@@ -741,6 +741,13 @@ ENT.MyClassTask = {
     -- end
     
     
+    -- STANDING STILL --
+    -- Not a callback, your task says this one, every loop, on the line where it stands still on purpose
+    -- Otherwise the reallystuck_handler decides the bot is stuck after about 80 seconds, and moves it
+    -- self:RunTask( "NotReallyStuck" ) -- good for 5 minutes in one spot
+    -- self:RunTask( "NotReallyStuck", true ) -- good forever
+
+
     -- ALLY/TEAM CALLBACKS --
     -- OnBlockingAlly = function( self, data, ally, sinceStarted )
         -- Called when this bot is blocking an ally's path.
@@ -1093,7 +1100,7 @@ Manages an essential local cache of nearby objects.
 ### "reallystuck_handler"
 Background stuck checker.
 #### Always checking to see if the bot...
-- Hasn't moved location for some time.
+- Hasn't moved location for some time, about 80 seconds, 20 when it's off the navmesh.
 - Somehow ended up under a displacement.
 - Has self.overrideVeryStuck set to true.
 
@@ -1103,6 +1110,15 @@ If any of these conditions are met, this sequence of events is started...
 3. The bot is then forced to move itself towards the nearby area
 4. movement_handler is then restarted
 If this fails, and the bot somehow didn't get to the area, it's then teleported.
+
+If your task stands still on purpose, camping, watching, waiting, say so every loop.
+```lua
+self:RunTask( "NotReallyStuck" )
+```
+It stops counting after 5 minutes in one spot, `self:RunTask( "NotReallyStuck", true )` never does.
+It doesn't cover being under a displacement, `self.overrideVeryStuck`, or being far off the navmesh.
+
+Bots with `ENT.ReallyStuckDisable`, or no `MoveSpeed` or `AccelerationSpeed`, are never checked. You can change those at any time.
 
 ### "inform_handler"
 Manages sharing enemy position and relation with allies.

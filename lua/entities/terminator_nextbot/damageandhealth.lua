@@ -705,15 +705,20 @@ function ENT:PostTookDamage( dmg )
         end
     end
 
-    if cheap then return end
+    self:MarkHazardousAreas( dmg:GetDamage() )
 
-    local radius = dmg:GetDamage()
+end
+
+-- dont walk around here ever again!
+function ENT:MarkHazardousAreas( radius )
+    if self.IsStupid or self.IsFodder then return end -- durr
+
     radius = math.min( radius, 250 ) -- no huge radius pls
 
-    -- dont walk in this area ever again!
     local areas = navmesh.Find( self:GetPos(), radius, self.JumpHeight, self.JumpHeight )
+    local hazardousAreas = self.hazardousAreas
     for _, area in ipairs( areas ) do
-        table.insert( self.hazardousAreas, area )
+        hazardousAreas[area] = ( hazardousAreas[area] or 0 ) + 1
 
     end
 end
