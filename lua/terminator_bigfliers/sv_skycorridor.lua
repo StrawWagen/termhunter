@@ -1,5 +1,6 @@
 local navigator = terminator_Extras.bigFliersNavigator
 local rayHitsTriggerPush = navigator.RayHitsTriggerPush
+local skyPastInvisibleWall = navigator.SkyPastInvisibleWall
 
 -- finds a hull-sized corridor from a point out to the skybox, somewhere a flier can enter the map from
 -- one random attempt per Step, each failure loosens the search, so call it every think until it finds one
@@ -11,23 +12,7 @@ local minTooCloseDist = 400 -- step down to this if we dont find any good corrid
 local startingDirMaxZ = 0.15
 local maxDirMaxZ = 1
 
--- what stops an engine flier, playerclip doesn't, npc clip does
-local flierMask = MASK_NPCSOLID_BRUSHONLY
-
--- some maps have npc clip all along under the sky, the near side of it's as far out as a flier can enter
--- whether a trace that stopped at hitPos, short of the sky, would reach it through npc clip, the same hull
--- any smaller and it slips past the building that stopped the trace, and a flier enters mid city
-local function clipUnderSky( hitPos, endPos, mins, maxs )
-    return util.TraceHull( {
-        start = hitPos,
-        endpos = endPos,
-        mask = MASK_SOLID_BRUSHONLY,
-        mins = mins,
-        maxs = maxs,
-
-    } ).HitSky
-
-end
+local flierMask = navigator.FlierMask
 
 -- if EVERY direction is trigger pushed, just go ahead and ignore them
 local triggerPushHitsBeforeIgnoring = 25
@@ -36,13 +21,32 @@ local triggerPushHitsBeforeIgnoring = 25
 local startingTowardSpread = 30
 local towardSpreadGrowth = 15
 
+-- pos, or under it, if it's too near the sky or an invisible ceiling to steer from
+local function lowerFromCeiling( pos, cfg )
+    local ceilingZ = navigator.CeilingOver( pos )
+    local tooHigh = ceilingZ and pos.z - ( ceilingZ - navigator.CeilingGap ) or 0
+    if tooHigh <= 0 then return pos end
+
+    local hull = cfg.minHull
+    return util.TraceHull( {
+        start = pos,
+        endpos = pos - Vector( 0, 0, tooHigh ),
+        mask = flierMask,
+        mins = Vector( -hull, -hull, -hull / 2 ),
+        maxs = Vector( hull, hull, hull / 2 ),
+
+    } ).HitPos
+
+end
+
 -- cfg:
 --   corridorHull  half-width of the widest corridor we look for
 --   minHull       half-width of the narrowest, also the corridor's half-height
 --   debugConVar   optional, draws the traces
 --   liftHeight    how high a flier spawned on the ground rises before it searches, for navigator.SkyEntry
-function navigator.NewSkyCorridorSearch( cfg )
-    local search = setmetatable( { cfg = cfg }, SkyCorridorSearch )
+-- filter, optional, what its traces ignore, for searching from a flier that's carrying something
+function navigator.NewSkyCorridorSearch( cfg, filter )
+    local search = setmetatable( { cfg = cfg, filter = filter }, SkyCorridorSearch )
     search:Reset()
 
     return search
@@ -59,7 +63,7 @@ function SkyCorridorSearch:Reset()
 
 end
 
--- the furthest in-world spot any attempt got to the sky, or to npc clip under it, even ones rejected as too close
+-- the furthest in-world spot any attempt got to the sky, or an invisible wall short of it, even ones rejected as too close
 function SkyCorridorSearch:GetFallbackPos()
     return self.fallbackPos
 
@@ -98,6 +102,7 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
             start = fromPos,
             endpos = fromPos + dir * corridorHull,
             mask = flierMask,
+            filter = self.filter,
 
         }
         local traceResult = util.TraceLine( traceData )
@@ -157,7 +162,14 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
 
     local offsetSize = self.startingOffset + math.random( 25, corridorHull )
     local randOffset = randDir * offsetSize
-    local startPosOffsetted = startPos + randOffset
+    -- the start's traced to, or it jumps through thin walls and the flier enters outside the map
+    local startPosOffsetted = util.TraceLine( {
+        start = fromPos,
+        endpos = startPos + randOffset,
+        mask = flierMask,
+        filter = self.filter,
+
+    } ).HitPos
     local spawnPosMins = Vector( currMins, currMins, -minHull / 2 )
     local spawnPosMaxs = Vector( currMaxs, currMaxs, minHull / 2 )
 
@@ -167,20 +179,21 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
         mask = flierMask,
         mins = spawnPosMins,
         maxs = spawnPosMaxs,
+        filter = self.filter,
 
     }
     local corridorResult = util.TraceHull( corridorData )
     local hitPos = corridorResult.HitPos
     local hitSky = corridorResult.HitSky
 
-    local underClip = not hitSky and not corridorResult.StartSolid and clipUnderSky( hitPos, corridorData.endpos, spawnPosMins, spawnPosMaxs )
+    local atInvisibleWall = not hitSky and not corridorResult.StartSolid and skyPastInvisibleWall( corridorData, hitPos )
 
     if debugging then
         local boxColor = Color( 255, 0, 0, 255 )
         if hitSky then
             boxColor = Color( 0, 255, 0, 255 )
 
-        elseif underClip then
+        elseif atInvisibleWall then
             boxColor = Color( 255, 255, 0, 255 )
 
         end
@@ -188,7 +201,7 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
 
     end
 
-    if ( hitSky or underClip ) and util.IsInWorld( hitPos ) then
+    if ( hitSky or atInvisibleWall ) and util.IsInWorld( hitPos ) then
         local oldHitPos = self.fallbackPos
         -- no hit sky fallback yet?
         if not oldHitPos then
@@ -216,13 +229,13 @@ function SkyCorridorSearch:Step( fromPos, ignoreTooClose, towardDir )
 
     end
 
-    if not hitSky then
+    if not hitSky and not atInvisibleWall then
         self.dirMaxZ = math.Clamp( self.dirMaxZ + 0.05, 0, maxDirMaxZ )
         return
 
     end
 
-    return hitPos, startPos
+    return lowerFromCeiling( hitPos, cfg ), startPos
 
 end
 
@@ -299,7 +312,7 @@ end
 --[[---
     navigator.SkyEntry
     @desc Where a flier enters the map from, out by the skybox, and the spot that way in leads to.
-        No way in found, it's the sky straight over groundPos, or under a roof, just risen off it, with no spot to head to.
+        No way in found, it's the sky or invisible ceiling straight over groundPos, or under a roof, just risen off it, with no spot to head to.
     @param groundPos Vector
     @param cfg table, the sky corridor cfg, see navigator.NewSkyCorridorSearch and navigator.LiftedPos
         entryTries and entryJitter, optional
@@ -309,6 +322,9 @@ end
 ---]]
 function navigator.SkyEntry( groundPos, cfg, towardDir )
     local liftedPos = navigator.LiftedPos( groundPos, cfg )
+    -- the corridor's taller than the hull it rose in, right under a ceiling every try would start stuck in it
+    liftedPos.z = liftedPos.z - math.max( cfg.minHull / 2 - entryCfg( cfg, "liftHullHalfHeight" ), 0 )
+
     local search = navigator.NewSkyCorridorSearch( cfg )
 
     for _ = 1, entryCfg( cfg, "entryTries" ) do
@@ -318,7 +334,7 @@ function navigator.SkyEntry( groundPos, cfg, towardDir )
     end
 
     local fallbackPos = search:GetFallbackPos()
-    if fallbackPos then return fallbackPos, liftedPos end
+    if fallbackPos then return lowerFromCeiling( fallbackPos, cfg ), liftedPos end
 
     -- boxed in by tall buildings, straight down from the sky then
     local hull = cfg.minHull
@@ -331,8 +347,7 @@ function navigator.SkyEntry( groundPos, cfg, towardDir )
 
     }
     local overheadResult = util.TraceHull( overheadData )
-    if overheadResult.HitSky then return overheadResult.HitPos end
-    if not overheadResult.StartSolid and clipUnderSky( overheadResult.HitPos, overheadData.endpos, overheadData.mins, overheadData.maxs ) then return overheadResult.HitPos end
+    if overheadResult.HitSky or not overheadResult.StartSolid and skyPastInvisibleWall( overheadData, overheadResult.HitPos ) then return lowerFromCeiling( overheadResult.HitPos, cfg ) end
 
     return liftedPos
 

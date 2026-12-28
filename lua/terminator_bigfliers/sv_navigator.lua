@@ -49,9 +49,63 @@ end
 
 local rayHitsTriggerPush = navigator.RayHitsTriggerPush
 
+--[[------------------------------------
+    Invisible walls and ceilings
+--------------------------------------]]
+
+-- what stops an engine flier, playerclip doesn't, npc clip does
+local flierMask = MASK_NPCSOLID_BRUSHONLY
+navigator.FlierMask = flierMask
+
+-- no grate or npc clip, toolsinvisible is grate, gm_bridge_conflict's walled in with it
+local seenSolidMask = bit.bor( CONTENTS_SOLID, CONTENTS_MOVEABLE, CONTENTS_WINDOW )
+
+-- some maps are walled in with invisible brushes, short of the sky, the near side's as far out as a flier can enter
+-- whether a trace that stopped at hitPos would reach the sky, if not for a wall like that, stoppedData's what it was traced with
+-- it keeps the same hull, any smaller and it slips past the building that stopped the trace, and a flier enters mid city
+local vecZero = Vector( 0, 0, 0 )
+local function skyPastInvisibleWall( stoppedData, hitPos )
+    return util.TraceHull( {
+        start = hitPos,
+        endpos = stoppedData.endpos,
+        mask = seenSolidMask,
+        mins = stoppedData.mins or vecZero,
+        maxs = stoppedData.maxs or vecZero,
+        filter = stoppedData.filter,
+
+    } ).HitSky
+
+end
+navigator.SkyPastInvisibleWall = skyPastInvisibleWall
+
+local skyHigh = Vector( 0, 0, 40000 )
+
+--[[---
+    navigator.CeilingOver
+    @desc How high a flier can get over pos, the sky, or an invisible ceiling under it.
+    @param pos Vector
+    @return number or nil, its z, nil under a real roof, a flier comes in over that
+---]]
+function navigator.CeilingOver( pos )
+    local upData = {
+        start = pos,
+        endpos = pos + skyHigh,
+        mask = flierMask,
+
+    }
+    local result = util.TraceLine( upData )
+    if result.StartSolid or not result.Hit then return end
+    if result.HitSky or skyPastInvisibleWall( upData, result.HitPos ) then return result.HitPos.z end
+
+end
+
+-- a flier's steering hull is up to 260 up and down, any nearer the ceiling and it reads as stuck
+local ceilingGap = 300
+navigator.CeilingGap = ceilingGap
+
 --[[---
     navigator.AboveTheFloor
-    @desc height above the floor under pos, where a flier cruises or wanders.
+    @desc height above the floor under pos, where a flier cruises or wanders, lower if the sky or an invisible ceiling's in the way.
         No floor in reach, off the map or over a pit, and it keeps pos's own height.
     @param pos Vector
     @param height number
@@ -60,7 +114,13 @@ local rayHitsTriggerPush = navigator.RayHitsTriggerPush
 function navigator.AboveTheFloor( pos, height )
     local floorTr = terminator_Extras.getFloorTr( pos )
     if not floorTr.Hit or floorTr.StartSolid then return Vector( pos ) end
-    return Vector( pos.x, pos.y, floorTr.HitPos.z + height )
+
+    local floorZ = floorTr.HitPos.z
+    local z = floorZ + height
+    local ceilingZ = navigator.CeilingOver( floorTr.HitPos + floorTr.HitNormal )
+    -- too low for the gap, halfway up's the most room there is
+    if ceilingZ then z = math.min( z, math.max( ceilingZ - ceilingGap, ( floorZ + ceilingZ ) / 2 ) ) end
+    return Vector( pos.x, pos.y, z )
 
 end
 
