@@ -1141,6 +1141,7 @@ ENT.MyTasks = {
 - `self:ThreatNear( pos, radius )` how dangerous everyone it's seen lately near there is, a crowd's high, and so is one big enemy.
 - `self:ThreatOf( ent )` just one of them, 1 is anyone ordinary. Override it if your bot knows better.
 - `ENT.TooMuchThreat` more than this round its enemy, and it won't walk up to them. `math.huge` for a bot that doesn't care.
+- `ENT.TooMuchThreatRadius` how far round its enemy that counts, the further out they are the less they add.
 - `self:validSoundHint()` and `self.lastHeardSoundHint` the last thing it heard.
 
 Don't return false from every `ENT:ShouldBeEnemy` to keep the base out of your way.  

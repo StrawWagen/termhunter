@@ -1357,7 +1357,18 @@ function ENT:EnemyIsLethalInMelee( enemy )
 
 end
 
-local threatRadius = 1000
+--[[------------------------------------
+    Name: ENT:TooMuchThreatNear
+    Desc: Whether enemy and whoever's round them are more than ENT.TooMuchThreat, within ENT.TooMuchThreatRadius. Really angry, it doesn't care how many there are.
+    Arg1: Entity | enemy |
+    Ret1: bool |
+--]]------------------------------------
+function ENT:TooMuchThreatNear( enemy )
+    if self:IsReallyAngry() then return false end
+    local myTbl = entMeta.GetTable( self )
+    return self:ThreatNear( entMeta.GetPos( enemy ), myTbl.TooMuchThreatRadius ) > myTbl.TooMuchThreat
+
+end
 
 --[[------------------------------------
     Name: ENT:TooDangerousToApproach
@@ -1372,8 +1383,7 @@ function ENT:TooDangerousToApproach( enemy )
 
     local myTbl = entMeta.GetTable( self )
     if not myTbl.HasBrains or myTbl.IsStupid or myTbl.IsEldritch then return false end
-    if self:IsReallyAngry() then return false end
-    return self:ThreatNear( entMeta.GetPos( enemy ), threatRadius ) > myTbl.TooMuchThreat
+    return self:TooMuchThreatNear( enemy )
 
 end
 

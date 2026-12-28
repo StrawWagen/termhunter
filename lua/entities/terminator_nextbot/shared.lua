@@ -146,6 +146,7 @@ ENT.HasBrains = true -- enables less optimisations, mostly used by ents based on
 -- more threat than this and it won't walk up to them, see ENT:TooDangerousToApproach, 3 is about 4 people stood together, or one with over 5 times its health
 -- math.huge for a bot that's never put off
 ENT.TooMuchThreat = 3
+ENT.TooMuchThreatRadius = 1000 -- how far round its enemy it counts, the further out they are the less they add
 
 ENT.Term_SecondsAttentionOnLostEnemy = 0.25
 

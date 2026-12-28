@@ -635,12 +635,10 @@ for name in pairs( SharedBrain.wrapped ) do
     end
 end
 
-local wrapping
-
+-- always sets them, never skips because it thinks they're already set
+-- an npc from before this file was saved runs the old copy of this when it's removed, and that one's unwrapped them behind our back
 local function onNpcBodiesUpdate()
     local any = next( npcBodies ) ~= nil
-    if any == ( wrapping or false ) then return end
-    wrapping = any
     for name, func in pairs( any and ours or engines ) do npcMeta[name] = func end
 
 end

@@ -571,9 +571,23 @@ local function processFindingEnt( self, myTbl, ent, fodder, myFov, ShouldBeEnemy
     end
 
     UpdateEnemyMemory( self, ent, entMeta.GetPos( ent ) )
+    return true
 
 end
 
+-- a search takes a few ticks, someone it saw at the start can be dead by the end
+local function stillJustSeen( justSeen, ent )
+    return justSeen and justSeen[ent] and entMeta.Health( ent ) > 0
+
+end
+
+--[[------------------------------------
+    Name: ENT:FindEnemies
+    Desc: Looks for enemies, everyone it sees goes in its memory.
+        Hand what it returns to ForgetOldEnemies and FindPriorityEnemy, and they won't check those enemies all over again.
+    Arg1: table | myTbl | Optimisation, entMeta.GetTable( self )
+    Ret1: table or nil | [ent] = true, who it just saw, only for fodder. Never players, their cloaks have to beat every check, not one.
+--]]------------------------------------
 function methods:FindEnemies( myTbl )
     myTbl = myTbl or entMeta.GetTable( self )
     local fodder = myTbl.IsFodder
@@ -588,23 +602,27 @@ function methods:FindEnemies( myTbl )
 
     coroutine_yield() -- very expensive yield for cheap enemies :( 
 
+    local justSeen = fodder and {} or nil
     for i, ent in ipairs( found ) do
         if fodder and ( i % 30 == 15 ) then
             coroutine_yield()
 
         end
-        processFindingEnt( self, myTbl, ent, fodder, myFov, ShouldBeEnemy, CanSeePosition, UpdateEnemyMemory )
+        local seen = processFindingEnt( self, myTbl, ent, fodder, myFov, ShouldBeEnemy, CanSeePosition, UpdateEnemyMemory )
+        if seen and justSeen and not isPlayer( ent ) then justSeen[ent] = true end
 
     end
+    return justSeen
+
 end
 
 --[[------------------------------------
     Name: ENT:ForgetOldEnemies
     Desc: (INTERNAL) Clears bot memory from enemies that not valid, not updating very long time or not should be enemy.
-    Arg1: 
-    Ret1: 
+    Arg1: table | myTbl |
+    Arg2: table or nil | justSeen | What FindEnemies returned, they're kept without another check.
 --]]------------------------------------
-function methods:ForgetOldEnemies( myTbl )
+function methods:ForgetOldEnemies( myTbl, justSeen )
     local cur = CurTime()
     local forgetEnemyTime = myTbl.ForgetEnemyTime
     local clearEnemyMemory = myTbl.ClearEnemyMemory
@@ -625,6 +643,7 @@ function methods:ForgetOldEnemies( myTbl )
     for _, ent in ipairs( plsCheck ) do
         local memory = memories[ent]
         if not memory then continue end
+        if IsValid( ent ) and stillJustSeen( justSeen, ent ) then continue end
 
         coroutine_yield()
 
@@ -708,9 +727,10 @@ end
         Otherwise the highest ENT:ScoreEnemy wins, its relationship priority unless the bot says otherwise, ties broken by nearest.
         If it can't see any of them, falls back to the nearest last-known position.
     Arg1: table | myTbl | Optimisation, self:GetTable()
+    Arg2: table or nil | justSeen | What FindEnemies returned, they count as seen without another check.
     Ret1: Entity | Best enemy, or NULL if there are none.
 --]]------------------------------------
-function methods:FindPriorityEnemy( myTbl )
+function methods:FindPriorityEnemy( myTbl, justSeen )
     myTbl = myTbl or self:GetTable()
     local notsee = {}
     local closeEnemDistSqr = myTbl.CloseEnemyDistance^2
@@ -733,12 +753,15 @@ function methods:FindPriorityEnemy( myTbl )
     for _, curr in ipairs( plsCheck ) do
         if not memories[curr] then continue end -- a hook forgot it while we worked
         if not IsValid( curr ) then continue end
-        local entsTbl = entMeta.GetTable( curr )
-        if not myTbl.ShouldBeEnemy( self, curr, false, myTbl, entsTbl ) then continue end
+        if not stillJustSeen( justSeen, curr ) then
+            local entsTbl = entMeta.GetTable( curr )
+            if not myTbl.ShouldBeEnemy( self, curr, false, myTbl, entsTbl ) then continue end
 
-        if not myTbl.CanSeePosition( self, curr, myTbl, entsTbl ) then
-            notsee[#notsee + 1] = curr
-            continue
+            if not myTbl.CanSeePosition( self, curr, myTbl, entsTbl ) then
+                notsee[#notsee + 1] = curr
+                continue
+
+            end
         end
 
         local rang = getRangeTo( self, curr ) ^ 2
@@ -876,15 +899,15 @@ enemyHandler.BehaveUpdatePriority = function( self, data )
 
         coroutine_yield()
 
-        myTbl.FindEnemies( self, myTbl )
+        local justSeen = myTbl.FindEnemies( self, myTbl )
 
         coroutine_yield()
 
-        myTbl.ForgetOldEnemies( self, myTbl )
+        myTbl.ForgetOldEnemies( self, myTbl, justSeen )
 
         coroutine_yield()
 
-        local potentialNewEnemy = myTbl.FindPriorityEnemy( self, myTbl )
+        local potentialNewEnemy = myTbl.FindPriorityEnemy( self, myTbl, justSeen )
         local validPotentialNew = IsValid( potentialNewEnemy )
         local toPotentialNew
 
