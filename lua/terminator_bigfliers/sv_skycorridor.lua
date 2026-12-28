@@ -354,10 +354,30 @@ function navigator.SkyEntry( groundPos, cfg, towardDir )
 end
 
 --[[---
-    navigator.PlaceAtSkyEntry
-    @desc Moves ent to its sky entry, see navigator.SkyEntry, facing the spot it heads to first. Call after Spawn.
+    navigator.EnterFrom
+    @desc Moves ent to entryPos, facing goalPos. Call after Spawn.
         The engine's flier keeps steering for, and facing, wherever it was when it spawned, until its first track lands.
         With an enemy it hasn't seen, it keeps a facing nothing set, and turned to yaw 0 for its first second. This sets both.
+    @param ent Entity, an engine flier, npc_combinegunship, npc_combinedropship, npc_helicopter
+    @param entryPos Vector
+    @param goalPos Vector or nil, where it heads first, nil and it's only moved
+---]]
+function navigator.EnterFrom( ent, entryPos, goalPos )
+    ent:SetPos( entryPos )
+    if not goalPos then return end
+
+    local facing = goalPos - entryPos
+    facing.z = 0
+    facing:Normalize()
+    ent:SetAngles( facing:Angle() )
+    ent:SetSaveValue( "m_vecDesiredPosition", goalPos )
+    ent:SetSaveValue( "m_vecDesiredFaceDir", facing )
+
+end
+
+--[[---
+    navigator.PlaceAtSkyEntry
+    @desc Finds ent's sky entry, see navigator.SkyEntry, and has it enter from there, see navigator.EnterFrom. Call after Spawn.
     @param ent Entity, an engine flier, npc_combinegunship, npc_combinedropship
     @param groundPos Vector
     @param cfg table, the sky corridor cfg
@@ -367,15 +387,7 @@ end
 ---]]
 function navigator.PlaceAtSkyEntry( ent, groundPos, cfg, towardDir )
     local entryPos, goalPos = navigator.SkyEntry( groundPos, cfg, towardDir )
-    ent:SetPos( entryPos )
-    if not goalPos then return entryPos end
-
-    local facing = goalPos - entryPos
-    facing.z = 0
-    facing:Normalize()
-    ent:SetAngles( facing:Angle() )
-    ent:SetSaveValue( "m_vecDesiredPosition", goalPos )
-    ent:SetSaveValue( "m_vecDesiredFaceDir", facing )
+    navigator.EnterFrom( ent, entryPos, goalPos )
     return entryPos, goalPos
 
 end

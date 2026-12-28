@@ -410,7 +410,6 @@ function navigator.UpdateVelocity( ent )
     local oldPos = navData.lastPos or myPos
 
     navData.measuredVel = ( myPos - oldPos ) / sinceLastUpdate
-    navData.sinceLastUpdate = sinceLastUpdate
     navData.lastUpdate = now
     navData.lastPos = myPos
 
@@ -467,6 +466,9 @@ end
 
 -- heading away from the ideal pos for this many seconds ( net ) means we're not getting there
 local awayFromIdealGiveUpTime = 10
+-- a flier steers slower than it thinks, so the stuck clocks run on time between steers
+-- longer than this and it was off doing something else, not stuck
+local mostBetweenSteers = 1.5
 
 -- can't find anywhere to go, or not moving at all
 -- somewhere next to it if there's room, then by how stuck it is, a nudge, damage from the wall it's grinding, or smashing what's in the way
@@ -513,7 +515,7 @@ local function unstick( ent, navData, loveSkybox )
     if bestPos then
         -- 1.15x per second stuck
         local tpDist = navData.unstuckDist
-        tpDist = math.max( 25, tpDist * 1.15 ^ navData.sinceLastUpdate )
+        tpDist = math.max( 25, tpDist * 1.15 ^ navData.sinceLastSteer )
         navData.unstuckDist = tpDist
         -- a nudge, further the longer it's stuck, then the hard unstuck, a nudge again only without a navmesh
         if tpDist >= 200 then
@@ -635,6 +637,10 @@ function navigator.Steer( ent, idealMovePos, loveSkybox )
     local debugging = isDebugging( navData )
 
     if escapeTheVoid( ent, navData ) then return false end
+
+    local now = CurTime()
+    navData.sinceLastSteer = math.min( now - ( navData.lastSteer or now ), mostBetweenSteers )
+    navData.lastSteer = now
 
     local myPos = ent:GetPos()
     local ourVel = navData.measuredVel
@@ -822,10 +828,10 @@ function navigator.Steer( ent, idealMovePos, loveSkybox )
 
         -- TODO: heading away from the goal is all it checks, dead corners still trap it, steering round them takes air A*
         if dirToBestPos:Dot( dirToIdeal ) < 0 then
-            navData.awayFromIdealTime = navData.awayFromIdealTime + navData.sinceLastUpdate
+            navData.awayFromIdealTime = navData.awayFromIdealTime + navData.sinceLastSteer
 
         else
-            navData.awayFromIdealTime = math.max( 0, navData.awayFromIdealTime - navData.sinceLastUpdate )
+            navData.awayFromIdealTime = math.max( 0, navData.awayFromIdealTime - navData.sinceLastSteer )
 
         end
 

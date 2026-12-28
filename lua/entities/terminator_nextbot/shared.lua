@@ -143,6 +143,10 @@ ENT.IsFodder = nil -- enables optimisations for enemies you want to spawn in hor
 ENT.IsStupid = nil -- enables optimisations/simplifications for zombie, animal type enemies
 ENT.HasBrains = true -- enables less optimisations, mostly used by ents based on this
 
+-- more threat than this and it won't walk up to them, see ENT:TooDangerousToApproach, 3 is about 4 people stood together, or one with over 5 times its health
+-- math.huge for a bot that's never put off
+ENT.TooMuchThreat = 3
+
 ENT.Term_SecondsAttentionOnLostEnemy = 0.25
 
 ENT.TakesFallDamage = true
@@ -1661,7 +1665,7 @@ function ENT:EnemyAcquired( currentTask )
     -- dont throw away an expensive path!
     if self.term_ExpensivePath and self:primaryPathIsValid() then return end
 
-    local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
+    local tooDangerousToApproach = self:TooDangerousToApproach( enemy )
     local enemPos = self:EntShootPos( enemy )
     local myPos = self:GetPos()
     local myHp = self:Health()
@@ -5252,7 +5256,7 @@ ENT.MyTasks = {
             if not ( data.InvalidAfterwards or data.stalkPos ) then
                 local myPos = self:GetPos()
                 local enemy = self:GetEnemy()
-                local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
+                local tooDangerousToApproach = self:TooDangerousToApproach( enemy )
                 local enemyPos = self:GetLastEnemyPosition( enemy ) or data.lastKnownStalkPos or self:GetPos()
                 if not enemyPos then
                     data.InvalidAfterwards = true
@@ -5483,7 +5487,7 @@ ENT.MyTasks = {
             local myPos = self:GetPos()
 
             local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
-            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
+            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:TooDangerousToApproach( enemy )
             local enemyPos = self:GetLastEnemyPosition( enemy ) or nil
             local enemyNav = terminator_Extras.getNearestPosOnNav( enemyPos ).area
             local reachable = self:areaIsReachable( enemyNav )
@@ -5632,7 +5636,7 @@ ENT.MyTasks = {
 
             local notLookingOrBeenAWhile = not theyLookin or data.stalksSinceLastSeen > 2
 
-            local scary = ( self:inSeriousDanger() and IsValid( enemy ) and not self:IsReallyAngry() ) or self:EnemyIsLethalInMelee( enemy )
+            local scary = ( self:inSeriousDanger() and IsValid( enemy ) and not self:IsReallyAngry() ) or self:TooDangerousToApproach( enemy )
 
             local behindEnemyBearing = 90 + data.bearingAdded
             local watch = notLookingOrBeenAWhile and IsValid( enemy ) and self.IsSeeEnemy and self.WasHidden and not self.boredOfWatching and maxHealth and self.DistToEnemy > 1000
@@ -5946,7 +5950,7 @@ ENT.MyTasks = {
             end
 
             local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
-            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
+            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:TooDangerousToApproach( enemy )
 
             local result = self:ControlPath2( not self.IsSeeEnemy )
             local canWep, potentialWep = self:canGetWeapon()
@@ -6432,7 +6436,7 @@ ENT.MyTasks = {
 
             end
             if IsValid( enemy ) then
-                scaryEnemy = self:EnemyIsLethalInMelee( enemy ) or self:inSeriousDanger()
+                scaryEnemy = self:TooDangerousToApproach( enemy ) or self:inSeriousDanger()
                 myMyMaxHealth = self:GetMaxHealth()
                 myHealth = self:Health()
                 lowHealth = myHealth < ( myMyMaxHealth * 0.5 )
@@ -7287,7 +7291,7 @@ ENT.MyTasks = {
         end,
         BehaveUpdateMotion = function( self, data )
             local enemy = self:GetEnemy()
-            local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
+            local tooDangerousToApproach = self:TooDangerousToApproach( enemy )
             local enemyBearingToMeAbs = math.huge
             local enemStandingStill = nil
             local standingSortaStillAndBored = nil

@@ -442,18 +442,52 @@ end
 
 local noTasks = {}
 
--- taskList, what sentTbl's base handed down, with sentTbl's own MyTasks on top
-local function inheritTasks( sentTbl, taskList )
+local taskFrom
+
+-- the task called name that tree[i] ends up with, its own or its base's
+-- tree is most derived first, so i + 1 is its base
+local function taskOf( tree, i, name )
+    local sentTbl = tree[i]
+    if not sentTbl then return end
+
+    local task = ( sentTbl.MyTasks or noTasks )[name]
+    if istable( task ) then return task end
+    if isstring( task ) then return taskFrom( tree, i, name, task ) end
+    if task == false then return end
+    if task == nil and sentTbl.MyTasksReplaceBase then return end
+    return taskOf( tree, i + 1, name )
+
+end
+
+-- className's version of it, only looks above tree[i], so two classes can't send each other in circles
+taskFrom = function( tree, i, name, className )
+    for above = i + 1, #tree do
+        if tree[above].ClassName == className then return taskOf( tree, above, name ) end
+
+    end
+end
+
+-- taskList, what tree[i]'s base handed down, with tree[i]'s own MyTasks on top
+local function inheritTasks( tree, i, taskList )
+    local sentTbl = tree[i]
     local inherited = taskList
     if sentTbl.MyTasksReplaceBase then taskList = {} end
 
     for name, task in pairs( sentTbl.MyTasks or noTasks ) do
         if task == true then
             if not inherited[name] then
-                ErrorNoHalt( tostring( sentTbl.ClassName ) .. "'s MyTasks keeps its base's " .. name .. ", its base doesn't have it\n" )
+                ErrorNoHalt( tostring( sentTbl.ClassName ) .. "'s MyTasks keeps its base's " .. name .. ", its base doesn't have it, if a class further up does, put that class's name instead of true\n" )
 
             end
             taskList[name] = inherited[name]
+
+        elseif isstring( task ) then
+            local found = taskFrom( tree, i, name, task )
+            if not found then
+                ErrorNoHalt( tostring( sentTbl.ClassName ) .. "'s MyTasks takes " .. name .. " from " .. task .. ", that's not a class it's based on, or it has no " .. name .. " in its MyTasks\n" )
+
+            end
+            taskList[name] = found
 
         else
             taskList[name] = task or nil -- false drops it
@@ -472,7 +506,7 @@ local function buildTaskList( self, myTbl )
 
     local taskList = {}
     for i = #tree, 1, -1 do
-        taskList = inheritTasks( tree[i], taskList )
+        taskList = inheritTasks( tree, i, taskList )
         if withDoCustomTasks then taskList = withDoCustomTasks( self, myTbl, tree[i], taskList ) end
 
     end
@@ -487,6 +521,7 @@ end
         Every class's MyTasks up its tree, root first, a more derived class's wins by name, then every class's MyClassTask.
         name = task adds it, or replaces its base's, all of it. name = false drops its base's.
         ENT.MyTasksReplaceBase = true and the class's list starts empty, a new brain, name = true keeps one of its base's.
+        name = "class" takes that class's, any class it's based on, even one its base replaced or dropped.
     Arg1: table | myTbl | Optional, its GetTable().
 --]]------------------------------------
 function methods:SetupTasks( myTbl )

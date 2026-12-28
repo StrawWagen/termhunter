@@ -1357,6 +1357,26 @@ function ENT:EnemyIsLethalInMelee( enemy )
 
 end
 
+local threatRadius = 1000
+
+--[[------------------------------------
+    Name: ENT:TooDangerousToApproach
+    Desc: Whether walking up to enemy is a bad idea, they're lethal up close, or they and whoever's round them are more than ENT.TooMuchThreat.
+        Really angry, or too dumb, it doesn't care how many there are.
+    Arg1: Entity | enemy |
+    Ret1: bool |
+--]]------------------------------------
+function ENT:TooDangerousToApproach( enemy )
+    if not IsValid( enemy ) then return false end
+    if self:EnemyIsLethalInMelee( enemy ) then return true end
+
+    local myTbl = entMeta.GetTable( self )
+    if not myTbl.HasBrains or myTbl.IsStupid or myTbl.IsEldritch then return false end
+    if self:IsReallyAngry() then return false end
+    return self:ThreatNear( entMeta.GetPos( enemy ), threatRadius ) > myTbl.TooMuchThreat
+
+end
+
 function ENT:DistAddedByKillerEnemy( enemy )
     if not enemy or not IsValid( enemy ) then return 0 end
     if not enemy.isTerminatorHunterKiller then return 0 end

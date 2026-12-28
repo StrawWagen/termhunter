@@ -49,6 +49,10 @@ Questions only the maintainer can answer, like whether an idea fits, are what a 
 ## Naming bots
 
 - **Start every bot class built on the base with `terminator_nextbot_`.** Even one that lives in another addon, like `terminator_nextbot_bcsoldier`.
+- **`PrintName` is what players see, in the killfeed too.** It's not a label for telling variants apart in the code, the class name does that.
+  `RegisterNPC` puts it in the NPC list, and that's where GMod gets the name for the killfeed and the undo message.
+  A variant players shouldn't tell apart gets no `PrintName`, it inherits its base's.
+  Glee's rescue heli got a variant that doesn't rescue, and the killfeed said "The Rescue Heli, No Rescues".
 
 ---
 
@@ -90,6 +94,9 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   A switch that leaves the task it ended still running errors, naming the function that ran, see `endInto`.
 - **Handlers define the state, movement tasks react to it.** A `_handler` like `enemy_handler` reads the world and leaves what it found on the bot. It never starts or kills a movement task.
   Each movement task checks the state it cares about, and switches itself. A handler that needs to tell other tasks something does it with `:RunTask`.
+- **Handlers start on spawn and never stop,** `StartsOnInitialize`. One that can't act right now asks, it isn't switched off.
+  A plan for the strider kept a list of handlers to end while a dropship carried it, so it wouldn't shoot folded up. Every new handler had to be added, a variant's wasn't in it, and playing dead got missed.
+  It only needed one function saying whether it can fight right now, read off state it already had. Not a flag tasks set and clear either, one way out forgets to clear it, and it never shoots again.
 - **The terminator's tasks aren't a template.** They're years of fixes piled on each other. Don't copy their shape, and don't build a layer of your own on top of the runner either, plain task tables are enough.
   Newer brains worth reading first:
   - The infernal skeleton, Hunter's Glee's `lua/entities/terminator_nextbot_infernalskeleton.lua`. Small, the whole shape in one file.
@@ -98,6 +105,9 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
 - **A bot's tasks are `ENT.MyTasks`, by name,** on top of its base's, see the README. You can read what a bot runs, keep it that way.
   A hemisphere's task goes in by name too, `["inform_handler"] = terminator_Extras.SharedBrain.InformHandler`, it doesn't slip in from the include. "Added unless the brain has its own" hides what a bot runs.
 - **A brain of its own sets `MyTasksReplaceBase`,** and names what it keeps. Otherwise every task the terminator gains later has to be turned off in it.
+- **Want a task your base replaced or dropped? Name the class that has it,** `["enemy_handler"] = "terminator_nextbot"`.
+  Don't have the base keep a task it never runs, or split the base in two to get past it.
+  The homeless has an `enemy_handler` of its own, its beast wants the terminator's. The plan was a new base class and 1000 moved lines, for want of one string.
 - **`MyClassTask` isn't for movement.** It's for adding to what a class does without `BaseClass.Method` chains.
 - **`DoCustomTasks` is deprecated.** It still runs, for other people's bots, see `deprecatedhelpers.lua`. Every task built inside one function shares Lua's limit of 60 outside locals, a third party bot had to move code around to fit.
 - **Only start tasks the bot has.** Starting one it doesn't errors, it'd go active with nothing behind it, and a movement task that never runs never hands over to the next.
@@ -111,6 +121,11 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   It rebuilt sight, sightings, target picking, `ai_ignoreplayers` and hearing footsteps, and got none of what the base has learned, it sees through cloaks.
 - **The alerter hears for every bot,** footsteps too. Read `validSoundHint` and `lastHeardSoundHint`, don't poll for sounds.
 - **Everything shared asks `GetBrainEnemy`, not `GetEnemy`.** On an engine npc, `GetEnemy` is who its engine picked, a gunship's can be a rocket.
+- **What it knows about its enemy is already on its table, read that, not the enemy.** `enemy_handler` leaves it there every think:
+  `IsSeeEnemy`, `DistToEnemy`, `EnemyLastPos`, `LastEnemyShootPos`, `LastEnemySpotTime`, `EnemyLastMoveDir`, `NothingOrBreakableBetweenEnemy`. `GetLastEnemyPosition( ent )` for anyone else it remembers.
+  `enemy:GetPos()` is only for when nothing else will do, like something it can see right now that has to hit.
+  It's a cheat, the bot knows where someone went behind a wall. And it errors, an enemy can be removed between the think that read them and the task that moves.
+  Brutal Combine's gunship flew at its target's own `GetPos`, and broke the moment they were removed.
 - **`ShouldBeEnemy` is the gate.** Bots override it to veto someone, so finding or keeping an enemy always goes through it. `CouldBeEnemy` skips whether it's noticed them, it's only for what doesn't care, like a strider's feet.
 
 ---

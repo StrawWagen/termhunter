@@ -38,7 +38,7 @@ end
         A more derived class's wins, a task that's replaced is replaced whole, false drops one.
     ENT.MyTasksReplaceBase
     Desc: true, and the list starts empty, for a brain of its own. Nothing its base gains later ends up in it.
-        true in MyTasks keeps one of the base's.
+        true in MyTasks keeps one of the base's. A class's name takes that class's, for one the base replaced or dropped.
 --]]------------------------------------
 
 --[[

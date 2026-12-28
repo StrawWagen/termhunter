@@ -18,6 +18,7 @@
 --   PickEnemy = function( self, data, enemy ) end -- in a task, take the choice over, see EnemyHandler
 --   ["shooting_handler"] = false -- in a terminator's MyTasks, it still knows its enemy, only its own tasks attack
 --   self:GetLastEnemyPosition( ent ), self:GetKnownEnemies() -- what it remembers
+--   self:ThreatNear( pos, radius ), self:ThreatOf( ent ) -- how dangerous they are, together, and each
 local SharedBrain = terminator_Extras.SharedBrain
 local methods = SharedBrain.Hemisphere( "enemies" )
 
@@ -644,6 +645,59 @@ end
 --]]------------------------------------
 function methods:ScoreEnemy( _ent, priority )
     return priority
+
+end
+
+--[[------------------------------------
+    How dangerous they are
+    one number, so nothing counts a crowd or sizes up someone big its own way
+    a lot of enemies packed together is high, one big one is high
+    only ever the danger, how many friends it has, or how brave it is, is for whoever asks to weigh after
+--------------------------------------]]
+
+local ordinaryHealthRatio = 3 -- someone with up to this many times its health is ordinary, past it, each one more is another 1
+local mostThreat = 10
+local seenWithinSeconds = 5 -- old positions are a lie, GetNearbyThreats's
+
+--[[------------------------------------
+    Name: ENT:ThreatOf
+    Desc: How dangerous one enemy is to it. 1 is anyone ordinary, over 3 is someone with more than 5 times its health, 10 at most.
+        A class can have its own, eg the strider, someone unarmed is next to nothing.
+    Arg1: Entity | enemy |
+    Ret1: number | 0 when they're dead.
+--]]------------------------------------
+function methods:ThreatOf( enemy )
+    local enemysHealth = entMeta.Health( enemy )
+    if enemysHealth <= 0 then return 0 end
+    local ratio = enemysHealth / math.max( entMeta.Health( self ), 1 )
+    return math.Clamp( ratio - ( ordinaryHealthRatio - 1 ), 1, mostThreat )
+
+end
+
+--[[------------------------------------
+    Name: ENT:ThreatNear
+    Desc: How dangerous everyone it knows of near pos is, together, each one's ENT:ThreatOf, less the further out they are, none at radius.
+        Three stood together is nearly 3, three spread out isn't.
+        Only who it's seen in the last few seconds, someone it hasn't can still surprise it.
+    Arg1: Vector | pos |
+    Arg2: number | radius |
+    Arg3: Entity or nil | ignore | Leave them out, eg its enemy, for only who's round them.
+    Ret1: number | 0 with nobody there.
+--]]------------------------------------
+function methods:ThreatNear( pos, radius, ignore )
+    local myTbl = entMeta.GetTable( self )
+    local cur = CurTime()
+    local threat = 0
+    for ent, memory in pairs( myTbl.m_EnemiesMemory ) do
+        if ent == ignore or not IsValid( ent ) then continue end
+        if cur - memory.lastupdate > seenWithinSeconds then continue end
+
+        local dist = vecMeta.Distance( memory.pos, pos )
+        if dist >= radius then continue end
+        threat = threat + myTbl.ThreatOf( self, ent ) * ( 1 - dist / radius )
+
+    end
+    return threat
 
 end
 

@@ -228,6 +228,10 @@ ENT.BigVehicleThreads = nil
 -- who the engine's npcs side with, set as it spawns, the terminator's Term_NPCCLASS, a variant can set its own
 ENT.Term_NPCCLASS = CLASS_NONE
 
+-- its health, set as it spawns, by who's online then, nil and it keeps its engine npc's
+ENT.SpawnHealth = nil
+ENT.HealthPerPlayer = 0
+
 -- a stub, the class sets up its body here, after its tasks are ready, before any starts
 -- args, what Engine bodies' Become was handed, nil for a scripted body
 function ENT:BigVehicleSetup( _args )
@@ -341,6 +345,12 @@ function ENT:StartBrain( args )
     self:InitializeListening( myTbl )
     self:SetupSpecialActions( myTbl )
     self:SetNPCClass( self.Term_NPCCLASS )
+    if myTbl.SpawnHealth then
+        local maxHealth = myTbl.SpawnHealth + myTbl.HealthPerPlayer * player.GetCount()
+        self:SetMaxHealth( maxHealth )
+        self:SetHealth( maxHealth )
+
+    end
     self:BigVehicleSetup( args )
     Tasks.Startup( self )
     self.m_NextThinkAt = 0
@@ -455,7 +465,10 @@ end
 hook.Add( "PlayerSpawnedNPC", "terminator_bigvehicle_enginebodies", function( ply, npc )
     local class = npc.NPCName
     if not class or not scripted_ents.GetMember( class, "EngineClass" ) then return end
-    bodies.Become( npc, class, { towardDir = ply:GetAimVector() } )
+    bodies.Become( npc, class, {
+        towardDir = ply:GetAimVector(),
+        sentTo = npc:GetPos(), -- a flier's moved up to the sky, this is where it was wanted
+    } )
 
 end )
 

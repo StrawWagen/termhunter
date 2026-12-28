@@ -112,7 +112,8 @@ ENT.TERM_WEAPON_PROFICIENCY = WEAPON_PROFICIENCY_AVERAGE
 ENT.WalkSpeed = 75
 ENT.MoveSpeed = 125
 ENT.RunSpeed = 200
-ENT.AccelerationSpeed = 1500
+ENT.AccelerationSpeed = 1000
+ENT.DecelerationSpeed = 750
 ENT.DeathDropHeight = 800
 
 ENT.CanHolsterWeapons = true
@@ -339,7 +340,8 @@ local function avoidThreatAreas( self, myTbl, threatEnts, radius )
     end
 end
 
-local CROWD_COUNT = 2 -- this many others around our enemy and rushing in gets us swarmed
+local CROWD_THREAT = 1 -- this much threat around our enemy and rushing in gets us swarmed, two others halfway out
+local SCARY_THREAT = 3 -- over 5 times our health, see ENT:ThreatOf
 
 -- does our enemy have friends around it
 -- always false for soldiers too dumb or too brave to care
@@ -347,19 +349,7 @@ local function enemyIsCrowded( self, myTbl, enemy )
     if not myTbl.HasBrains or myTbl.IsStupid or myTbl.TermSoldier_Fearless then return false end
     if not IsValid( enemy ) then return false end
 
-    local enemysPos = entMeta.GetPos( enemy )
-    local radiusSqr = ( myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.5 )^2
-    local cur = CurTime()
-    local count = 0
-    for ent, memory in pairs( myTbl.m_EnemiesMemory ) do
-        if ent == enemy or not IsValid( ent ) then continue end
-        if cur - memory.lastupdate > 5 then continue end -- same staleness as GetNearbyThreats
-        if memory.pos:DistToSqr( enemysPos ) > radiusSqr then continue end
-        count = count + 1
-        if count >= CROWD_COUNT then return true end
-
-    end
-    return false
+    return myTbl.ThreatNear( self, entMeta.GetPos( enemy ), myTbl.GetRealDuelEnemyDist( self, myTbl ), enemy ) >= CROWD_THREAT
 
 end
 
@@ -1752,7 +1742,7 @@ ENT.MyTasks = {
             local enemysBearingToMe
             if IsValid( enemy ) then -- yup, enemy is valid
                 goodEnemy = entMeta.Health( enemy ) > 0
-                scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
+                scaryEnemy = myTbl.ThreatOf( self, enemy ) > SCARY_THREAT or myTbl.EnemyIsLethalInMelee( self, enemy )
                 enemysShoot = myTbl.EntShootPos( self, enemy )
                 enemysBearingToMe = myTbl.enemyBearingToMeAbs( self, enemy )
 
@@ -2592,7 +2582,7 @@ ENT.MyTasks = {
             if IsValid( enemy ) then
                 coroutine_yield()
                 goodEnemy = entMeta.Health( enemy ) > 0
-                scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
+                scaryEnemy = myTbl.ThreatOf( self, enemy ) > SCARY_THREAT or myTbl.EnemyIsLethalInMelee( self, enemy )
                 enemysShoot = myTbl.EntShootPos( self, enemy )
                 enemysNav = terminator_Extras.getNearestNav( enemysShoot )
                 enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )

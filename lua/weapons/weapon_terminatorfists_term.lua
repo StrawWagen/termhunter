@@ -522,6 +522,14 @@ function SWEP:DealDamage()
 
         end
 
+        -- a solid piece of someone's body, eg a strider's, hitting it is hitting them
+        if hitEnt.term_HitsLandOnOwner then
+            local whose = hitEnt:GetOwner()
+            if IsValid( whose ) then hitEnt = whose end
+            if hitAlready[hitEnt] then continue end
+
+        end
+
         local class = hitEnt:GetClass()
         local IsGlass = class == "func_breakable_surf"
         if IsGlass then
