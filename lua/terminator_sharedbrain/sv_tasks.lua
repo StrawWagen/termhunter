@@ -1,16 +1,17 @@
--- the task runner, the terminator's, for anything with a brain made of tasks, terminators and big vehicles alike
+-- the tasks hemisphere, the task runner, the terminator's, for anything with a brain made of tasks, terminators and big vehicles alike
 --
--- terminator_Extras.Tasks.Init( ent, taskList ) -- first thing when it spawns, readies the runner's tables, no callbacks run
--- terminator_Extras.Tasks.Startup( ent ) -- once it's ready for its tasks' OnStarts, starts every one marked StartsOnInitialize, the terminator's is in SetupTasks
--- terminator_Extras.Tasks.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the runner's methods without a copy each
+-- terminator_Extras.SharedBrain.Include( ENT, "tasks" ) -- as a class's file loads, StartTask, RunTask, SetupTasks and the rest become its methods
+-- terminator_Extras.Tasks.Init( ent ) -- first thing when it spawns, readies the runner's tables, no callbacks run
+-- ent:SetupTasks() -- fills them, DoDefaultTasks, then DoCustomTasks, then every class's MyClassTask
+-- terminator_Extras.Tasks.Startup( ent ) -- once it's ready for its tasks' OnStarts, starts every one marked StartsOnInitialize
 -- terminator_Extras.Tasks.Behave( ent ) -- every think, a body with no coroutines, its tasks straight through
 --
 -- a task is a table of callbacks, OnStart, OnEnd, OnComplete, OnFail, BehaveUpdateMotion, any event RunTask is asked to run
 -- each gets the entity and the task's own data, see StartTask, and whatever RunTask was handed
 -- term_debugtasks prints every start, and keeps a history of movement tasks, +use dumps it
--- classes attach as they load, after every autorun, saving this file gives everything attached the new functions
 terminator_Extras = terminator_Extras or {}
 
+local SharedBrain = terminator_Extras.SharedBrain
 local Tasks = terminator_Extras.Tasks or {}
 terminator_Extras.Tasks = Tasks
 
@@ -21,7 +22,9 @@ local string_find = string.find
 local coroutine_isyieldable = coroutine.isyieldable
 local coroutine_yield = coroutine.yield
 
-local taskYieldThresh = terminator_Extras.baseCoroutineThresh * 0.01 -- most callbacks are way under this, yielding after every one cost more than the callbacks did
+-- most callbacks are way under this, yielding after every one cost more than the callbacks did
+-- set on first use, this loads before sh_terminator_funcs.lua sets baseCoroutineThresh, see the shared brain's loader
+local taskYieldThresh
 
 local printTasksCvar = CreateConVar( "term_debugtasks", 0, FCVAR_NONE, "Debug terminator tasks? Also enables a task history dump on bot +use." )
 local printTasks = printTasksCvar:GetBool()
@@ -38,12 +41,12 @@ end, "TerminatorDebugTasks" )
 
 --[[------------------------------------
     The runner
-    every function here becomes a method of whatever Attach is handed, ENT.RunTask and so on
+    every function here becomes a method of whatever includes the hemisphere, ENT.RunTask and so on
     they call each other through the entity, so a class that overrides one still gets its own
     on an npc, two of them have to win over the engine's, see Npc bodies
 --------------------------------------]]
 
-local methods = {}
+local methods = SharedBrain.Hemisphere( "tasks" )
 
 --[[------------------------------------
     Name: ENT:RunTask
@@ -112,6 +115,7 @@ function methods:RunTask( event, ... )
             local beforeCalledCount = #m_ActiveTasksNum
             if yieldable and not before then
                 before = SysTime()
+                taskYieldThresh = taskYieldThresh or terminator_Extras.baseCoroutineThresh * 0.01
 
             end
             local args = { callback( self, data, ... ) }
@@ -360,7 +364,7 @@ local function endInto( self, endFn, data, task, newData, reason )
     if entMeta.GetTable( self ).m_ActiveTasks[from] == data then
         local src = debug.getinfo( endFn, "S" )
         local npcMeta = FindMetaTable( "NPC" )
-        ErrorNoHaltWithStack( string.format( "terminator_tasks: %s didn't end %s, starting %s. Ran %s:%s, the runner's %s, npc body %s, NPC meta's wrapped %s\n",
+        ErrorNoHaltWithStack( string.format( "SharedBrain tasks: %s didn't end %s, starting %s. Ran %s:%s, the runner's %s, npc body %s, NPC meta's wrapped %s\n",
             tostring( self ), from, tostring( task ), src.short_src, src.linedefined,
             tostring( endFn == methods.TaskComplete or endFn == methods.TaskFail ), tostring( Tasks.npcBodies[self] ),
             tostring( npcMeta.TaskComplete ~= npcMeta.term_Old_TaskComplete ) ) )
@@ -430,34 +434,32 @@ function methods:KillAllTasksWith( withStr )
 end
 
 --[[------------------------------------
-    Attaching
---------------------------------------]]
-
--- every table Attach copied onto, classes and engine npcs, so saving this file reaches them
--- weak, a class's old table goes when it's refreshed, an npc's when it's removed
-Tasks.attached = Tasks.attached or setmetatable( {}, { __mode = "k" } )
--- every function Attach has ever copied, so a table's own override is never overwritten by a refresh
-Tasks.ours = Tasks.ours or setmetatable( {}, { __mode = "k" } )
-for _, fn in pairs( methods ) do Tasks.ours[fn] = true end
-
---[[------------------------------------
-    Name: Tasks.Attach
-    Desc: Makes the runner a table's methods, StartTask, RunTask, TaskComplete and the rest.
-        Hand it a class's ENT as its file loads, every one of that class gets them.
-        Or one entity's GetTable(), for an engine npc with no class, Init does this for you.
-        Copied, not wrapped, they cost what they always have. A method the table defines itself is left alone.
-    Arg1: table | tbl | A class's ENT, or an entity's GetTable().
+    Name: ENT:SetupTasks
+    Desc: Fills its task list, after Tasks.Init, before Tasks.Startup. The terminator's order, every base's.
+        DoDefaultTasks fills myTbl.TaskList, its base's tasks, DoCustomTasks edits or replaces it, a new brain, then every class's MyClassTask joins it.
+        A copy each, so saving a brain's task file reaches only the bots spawned after.
+    Arg1: table | myTbl | Optional, its GetTable().
 --]]------------------------------------
-function Tasks.Attach( tbl )
-    Tasks.attached[tbl] = true
-    for name, fn in pairs( methods ) do
-        local own = rawget( tbl, name )
-        if own == nil or Tasks.ours[own] then tbl[name] = fn end
+function methods:SetupTasks( myTbl )
+    myTbl = myTbl or entMeta.GetTable( self )
+    myTbl.DoDefaultTasks( self, myTbl )
+    myTbl.DoCustomTasks( self, myTbl.TaskList )
+    Tasks.AddClassTasks( myTbl.TaskList, terminator_Extras.GetAllBaseClasses( self, myTbl ) )
+
+    local taskListStatic = myTbl.m_TaskList
+    for name, task in pairs( myTbl.TaskList ) do
+        taskListStatic[name] = task
 
     end
-end
 
-for tbl in pairs( Tasks.attached ) do Tasks.Attach( tbl ) end
+    if not printTasks then return end
+    for name, task in pairs( myTbl.TaskList ) do
+        if task.StopsWhenPlayerControlled and string.StartsWith( name, "movement_" ) then
+            ErrorNoHaltWithStack( "movement task, " .. name .. " initialized with unnecessary taskDat.StopsWhenPlayerControlled" )
+
+        end
+    end
+end
 
 --[[------------------------------------
     Npc bodies
@@ -470,6 +472,9 @@ for tbl in pairs( Tasks.attached ) do Tasks.Attach( tbl ) end
 local npcMeta = FindMetaTable( "NPC" )
 npcMeta.term_Old_TaskComplete = npcMeta.term_Old_TaskComplete or npcMeta.TaskComplete
 npcMeta.term_Old_TaskFail = npcMeta.term_Old_TaskFail or npcMeta.TaskFail
+-- any other name a hemisphere shares with the engine's metatables would lose to it the same way, unwrapped, see SharedBrain.Reattach
+SharedBrain.wrapped.TaskComplete = true
+SharedBrain.wrapped.TaskFail = true
 
 -- [npc] = true, every npc running tasks
 Tasks.npcBodies = Tasks.npcBodies or {}
@@ -525,16 +530,6 @@ for ent in pairs( npcBodies ) do
 end
 onNpcBodiesUpdate()
 
--- any other name the runner shares with the engine's metatables would lose to it the same way, unwrapped
-local wrapped = { TaskComplete = true, TaskFail = true }
-for name in pairs( methods ) do
-    if wrapped[name] then continue end
-    if npcMeta[name] ~= nil or entMeta[name] ~= nil then
-        ErrorNoHalt( "terminator_tasks: the runner's " .. name .. " shares its name with an engine metatable function, on an npc the engine's wins, see Npc bodies\n" )
-
-    end
-end
-
 --[[------------------------------------
     Bodies
     how anything runs its tasks, Init when it spawns, Startup once it's ready, Behave every think if it isn't a nextbot
@@ -544,14 +539,14 @@ end
     Name: Tasks.Init
     Desc: Readies ent's runner, the only place its tables are made. No callbacks run, Startup starts its tasks.
         First thing when it spawns, so anything running or adding its tasks early finds them empty, not missing.
-        Its class didn't Attach, it gets its own copy of the runner's methods, how an engine npc gets them.
+        Its class didn't include the hemisphere, it gets its own copy of the runner's methods, how an engine npc with no class gets them.
     Arg1: Entity | ent |
     Arg2: table | taskList | Optional, [name] = task. Kept, not copied, it's read by name every call, so refilling it in place reaches tasks already running.
-        Without one it starts empty, to fill before Startup, the terminator copies its TaskList in.
+        Without one it starts empty, SetupTasks fills it.
 --]]------------------------------------
 function Tasks.Init( ent, taskList )
     local myTbl = entMeta.GetTable( ent )
-    if not ent.StartTask then Tasks.Attach( myTbl ) end
+    if not ent.StartTask then SharedBrain.Include( myTbl, "tasks" ) end
     registerNpcBody( ent )
     myTbl.m_TaskList = taskList or {}
     myTbl.m_ActiveTasks = {} -- [name] = data
@@ -562,7 +557,7 @@ end
 --[[------------------------------------
     Name: Tasks.AddClassTasks
     Desc: Every class's MyClassTask, into taskList as <class>_handler, they start with the rest. Then MyBlockedClassTasks takes out what's blocked.
-        Before Init, or before Startup if Init was handed taskList. The terminator's ENT:DoClassTasks, the big vehicle base's too.
+        Before Startup, see ENT:SetupTasks.
     Arg1: table | taskList | [name] = task.
     Arg2: table | sentsToDo | The class tree's stored tables, most derived first, see terminator_Extras.GetAllBaseClasses.
 --]]------------------------------------
@@ -682,3 +677,5 @@ function Tasks.Debugging()
     return printTasks
 
 end
+
+SharedBrain.Reattach( "tasks" )

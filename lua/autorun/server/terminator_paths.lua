@@ -7,12 +7,12 @@
 -- every think, data is the task's own, see StartTask in terminator_tasks.lua, the plan's that task's
 -- local status, reason = myTbl.PathTo( self, myTbl, { parentTask = data, pos = pos } )
 -- if status == "moving" then
---     local approach = myTbl.PathApproach( self, myTbl ) -- where to head, for a body that moves itself
+--     local approach = myTbl.PathApproachPos( self, myTbl ) -- where to head, for a body that moves itself
 -- elseif status == "failed" then
 --     -- no path, it drives itself straight there, the map will always surprise us, keep calling PathTo
 -- end
 --
--- PathTo is PathWantsGoal, PathBuild and PathFollow in one, they're there for a task that needs them apart
+-- PathTo is PathNeedsBuild, PathBuild and PathFollow in one, they're there for a task that needs them apart
 --
 -- start at PathFollow, Following is what it does every think, Stuck is unstucking
 -- a task that ends lets go of the plan it owns, see terminator_tasks.lua's endTask
@@ -30,21 +30,22 @@ local CurTime = CurTime
     what a body builds its paths over, and how it checks a line, handed to Init, kept, not copied
     a pathfinder doesn't know the follower, the follower doesn't know the pathfinder, a crossing's key is only ever handed back
 
-    Build( ent, from, to, flags, stillWanted ), returns { status, points, keys }, anything else on it is the pathfinder's own
+    Build( ent, from, to, flags, stillWanted ), returns { status, points, segKeys }, anything else on it is the pathfinder's own
         status, "found", "partial" to the end of what it knows, "pending" nothing known where it starts yet, "none" no way there
             "cancelled", stillWanted said no, the terminator's term_cancelPathGen
         points, Vectors, from where it starts, the corners to walk
-        keys, [i] = the crossing into points[i], what a flag goes on
+        segKeys, [i] = the crossing into points[i], what a flag goes on
         flags, [key] = { tier, expires }, every crossing it got stuck on, the pathfinder prices them
         stillWanted, function(), bool, a build that yields asks it as it goes, false and it stops
         in a coroutine it can yield, the plan it's for only takes what it found once it's done, see build
     CanWalkLineTo( ent, pos ), bool, whether it can head straight from where it is to pos
-    HeldAlong( ent, pos, to ), bool, optional, whether something holds it all along the straight line, asked of every corner a look walks past, so cheap, nil always held
-    Changed( ent, plan ), bool, optional, what plan.found was built from has changed since
+    CanSeePoint( ent, pos ), bool, optional, whether it sees a corner from where it is, checked alongside CanWalkLineTo where a look aims, nil it always does, see Following
+    LegSpeed( ent, from, to ), number, optional, units a second it'd go along that stretch of a plan, a look reaches aheadSeconds at the slowest, nil no limit
+    Changed( ent, plan ), bool, optional, what plan.path was built from has changed since
     SameGoal( ent, a, b ), bool, optional, whether two goals are the same place, a new plan there keeps the stuck clock, see Stuck
-    OnStuck( ent, pos, approach ), optional, it's getting nowhere, anything the pathfinder can look at again
-    Arrived( ent, pos, goal, radius ), bool, optional, whether pos counts as at the task's goal, straight line distance without one
-    Reached( ent, pos, corner, radius ), bool, optional, the same for a corner of its plan, or where it's backing off to
+    OnPathStuck( ent, pos, approach ), optional, it's getting nowhere, anything the pathfinder can look at again
+    ReachedGoal( ent, pos, goal, radius ), bool, optional, whether pos counts as at the task's goal, straight line distance without one
+    ReachedPoint( ent, pos, corner, radius ), bool, optional, the same for a corner of its plan, or where it's backing off to
         a body that stands off what holds it, its corners up where it'd stand, measures across what holds it
     DrawKey( ent, key, flag, duration ), optional, where a flagged crossing is, for Paths.Draw
     flags, table, optional, one store every body on this pathfinder shares, without one each keeps its own
@@ -55,13 +56,17 @@ local CurTime = CurTime
 local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     tolerance = 50, -- this close to the goal, it's arrived
     reachedWithin = 100, -- this close to a corner, it's on to the next, this close to where it's backing off to, it's there
-    approachCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few CanWalkLineTos
-    approachChecks = 4, -- CanWalkLineTos a look at most, spread over the corners in reach, furthest first
-    -- a corner further on is a real shortcut when the grid walk of the straight line there is under this share of the plan's way there
-    -- the plan went round something, down into a street and up the other side, see Following
-    -- the grid walk, |dx| + |dy| + |dz|, is what a plan stepping over the grid costs, so a diagonal of steps reads 1, as straight as it gets
-    -- over it, round a lamp post, it walks on past
-    goodShortcutShare = 0.7,
+    approachCheckSeconds = 0.2, -- how often it looks for the furthest corner it can head straight for, each look a few traces, see approachChecks
+    approachChecks = 4, -- places a look checks it can head straight for and see, at most, the furthest first
+    -- how far the plan may stray from the straight line to a corner further on, and the line still follows it, see Following
+    -- a diagonal of steps strays about half a step, down into a street and up the other side strays the street's depth
+    mostOffPath = 100,
+    -- and how many times the straight line's way the plan's way there can be, both grid walked, |dx| + |dy| + |dz|
+    -- a diagonal of steps is 1, down into a street and back up is 1 plus twice its depth over its width, round a lamp post a little over 1
+    mostDetour = 1.3,
+    -- and how many seconds ahead, straight there at the slowest it'd go on the way, with the pathfinder's LegSpeed, without one any
+    -- up to speed on open ground that's far, climbing a wall it never gets up to speed, so it's close
+    aheadSeconds = 3,
     replanCheckSeconds = 0.5, -- how often it asks whether the plan needs building again
     -- a goal that's moved this far, or this share of how far off it is, a far goal can drift further, wants a new plan
     repathLeast = 150,
@@ -113,11 +118,12 @@ end
     The plan
     myTbl.m_PathPlan, one per body, a body has one body
     request, the table PathBuild was handed, parentTask, pos, tolerance
-    found, what the pathfinder's Build handed back, status, points, keys
-    index, the corner it's heading for, points[1] is where it started
+    path, what the pathfinder's Build handed back, status, points, segKeys
+    headingIndex, the corner it's heading for, points[1] is where it started
+    passedIndex, the last corner it passed, a look ahead puts headingIndex several past it, so what it's crossing now is passedIndex + 1
     leftFrom, [i] = how far it is along the corners from points[i] to the end
-    approach, where it's heading this think
-    failed, why it can't, until failedUntil, then WantsGoal asks for another go
+    approachPos, where it's heading this think
+    failed, why it can't, until failedUntil, then PathNeedsBuild asks for another go
     unstucking, see Stuck
     outdated, why it wants the same request built again, the next think does it, see PathFollow
 --------------------------------------]]
@@ -130,21 +136,21 @@ end
 
 -- whether pos counts as at goal, or at corner, the pathfinder's say, see Pathfinders
 local function arrived( self, pathfinder, pos, goal, radius )
-    if pathfinder.Arrived then return pathfinder.Arrived( self, pos, goal, radius ) end
+    if pathfinder.ReachedGoal then return pathfinder.ReachedGoal( self, pos, goal, radius ) end
     return pos:DistToSqr( goal ) <= radius * radius
 
 end
 
 local function reached( self, pathfinder, pos, corner, radius )
-    if pathfinder.Reached then return pathfinder.Reached( self, pos, corner, radius ) end
+    if pathfinder.ReachedPoint then return pathfinder.ReachedPoint( self, pos, corner, radius ) end
     return pos:DistToSqr( corner ) < radius * radius
 
 end
 
 -- how far it has left, along the corners, or straight to the goal without any
 local function distanceToGoal( plan, pos )
-    local points = plan.found.points
-    local index = plan.index
+    local points = plan.path.points
+    local index = plan.headingIndex
     if index < 1 then return pos:Distance( plan.request.pos ) end
     return pos:Distance( points[index] ) + plan.leftFrom[index]
 
@@ -161,7 +167,7 @@ local function keep( myTbl, request )
 end
 
 -- a fresh plan for request, kept already, the pathfinder's build, then what it found, all at once
--- the build can yield, the plan it'd replace is still the one followed and read meanwhile, see PathApproach
+-- the build can yield, the plan it'd replace is still the one followed and read meanwhile, see PathApproachPos
 -- PathStop, the task ending, or another build starting while it's yielded cancels it, see Paths.Release
 -- returns the plan, nil cancelled
 local function build( self, myTbl, request )
@@ -171,17 +177,18 @@ local function build( self, myTbl, request )
 
     local plan = { request = request }
     myTbl.m_PathBuilding = plan
-    local found = myTbl.m_Pathfinder.Build( self, self:GetPos(), request.pos, flags, function() return myTbl.m_PathBuilding == plan end )
+    local path = myTbl.m_Pathfinder.Build( self, self:GetPos(), request.pos, flags, function() return myTbl.m_PathBuilding == plan end )
     if myTbl.m_PathBuilding ~= plan then return end
     myTbl.m_PathBuilding = nil
     -- from here nothing yields
     local now = CurTime()
-    plan.found = found
-    plan.index = math.min( 2, #found.points )
+    plan.path = path
+    plan.headingIndex = math.min( 2, #path.points )
+    plan.passedIndex = math.min( 1, #path.points )
     plan.nextApproach = 0
     plan.nextReplanCheck = now + cfg.replanCheckSeconds
 
-    local points = found.points
+    local points = path.points
     local leftFrom = {}
     local left = 0
     leftFrom[#points] = 0
@@ -191,9 +198,9 @@ local function build( self, myTbl, request )
 
     end
     plan.leftFrom = leftFrom
-    plan.approach = points[plan.index] and Vector( points[plan.index] ) or Vector( request.pos )
+    plan.approachPos = points[plan.headingIndex] and Vector( points[plan.headingIndex] ) or Vector( request.pos )
 
-    if found.status == "none" then
+    if path.status == "none" then
         plan.failed = "unreachable"
         plan.failedUntil = now + cfg.unreachableSeconds
 
@@ -229,15 +236,15 @@ end
     then it backs off over what it just walked, it knows it can, and builds again from there, the task just keeps getting "moving"
     unstucking too often too quickly, it gives up, "failed", "stuck"
     it audits, it only asks whether it got nearer, never why not, a body excused while busy got stuck in a loop of being busy
-    only something else taking over moving it holds the clock, see PathHold
+    only something else taking over moving it pauses the clock, see PathPause
     a new plan to the same place keeps the clock, see takeOver, a goal that keeps moving, a chase, still gets stuck
 --------------------------------------]]
 
--- walking back over the corners behind index, backOffDistance from pos
+-- walking back over the corners it's passed, distance from pos
 local function backOffTo( plan, pos, distance )
-    local points = plan.found.points
+    local points = plan.path.points
     local at = pos
-    for i = plan.index - 1, 1, -1 do
+    for i = plan.passedIndex, 1, -1 do
         local corner = points[i]
         local step = at:Distance( corner )
         if step >= distance then return at + ( corner - at ) * ( distance / step ) end
@@ -259,7 +266,7 @@ local function startUnstucking( self, myTbl, plan, pos, now )
 
     end
     unstucks[#unstucks + 1] = now
-    flag( myTbl, plan.found.keys[plan.index], now )
+    flag( myTbl, plan.path.segKeys[plan.passedIndex + 1], now )
     if #unstucks > cfg.mostUnstucks then
         plan.failed = "stuck"
         plan.failedUntil = now + cfg.stuckSeconds
@@ -274,14 +281,14 @@ local function startUnstucking( self, myTbl, plan, pos, now )
 
     end
     plan.unstucking = { to = to, giveUpAt = now + cfg.backOffSeconds }
-    plan.approach = Vector( to )
+    plan.approachPos = Vector( to )
 
 end
 
--- whether it's got nowhere for a while, the clock starts over while it's held
+-- whether it's got nowhere for a while, the clock starts over while it's paused
 local function noProgress( myTbl, plan, left, now )
     local cfg = myTbl.m_Pathfinder.cfg
-    if now < myTbl.m_PathHeldUntil or not plan.progressSince or left < plan.progressBest - cfg.progressDistance then
+    if now < myTbl.m_PathPausedUntil or not plan.progressSince or left < plan.progressBest - cfg.progressDistance then
         plan.progressBest = left
         plan.progressSince = now
         return false
@@ -298,19 +305,24 @@ end
 local function stuckStraightAt( self, myTbl, plan, pos, now )
     local goal = plan.request.pos
     local pathfinder = myTbl.m_Pathfinder
-    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and pathfinder.OnStuck then pathfinder.OnStuck( self, pos, goal ) end
+    if noProgress( myTbl, plan, pos:Distance( goal ), now ) and pathfinder.OnPathStuck then pathfinder.OnPathStuck( self, pos, goal ) end
 
 end
 
 --[[------------------------------------
     Following
     the index moves on within reachedWithin of its corner, once it's past it and can head straight for the next, or once it heads straight for one further on
-    it heads for a corner further on, so it doesn't zig zag corner to corner, a look walks the corners from the next, see lookForApproach
-    on past each whose straight line is as straight as the plan's way there, a diagonal of steps is, see goodShortcutShare
-    a real shortcut, the plan went round something, it takes the best one, the first worse one after it ends the look
-    across a valley that's the far side at its own height, further up it'd lean for the roof
-    a line nothing holds it along ends the look too, nothing in the way isn't a way, see HeldAlong in Pathfinders
-    then a few CanWalkLineTos, from that corner back toward the next, see approachChecks
+    it heads for a corner further on, so it doesn't zig zag corner to corner, a look marches the corners from the next, see lookForApproach
+    on past each while the plan there stays within mostOffPath of the straight line to it, its way there's no more than mostDetour of the line's
+    and it'd get there within aheadSeconds, at the slowest it'd go on the way, see LegSpeed in Pathfinders
+    then as far along the next leg as still holds all three
+    so across a valley, off a building, round one, it stops where the plan turns away, it marches far over open ground at speed, and stays close climbing
+      near the line alone, at a street's edge, seeing down, it marched up the far side
+    then it has to be able to head straight there and see it, or it checks back toward the next corner, see approachChecks
+      every place it checks held the march's checks, a hidden next corner handing it the one after skipped them, and it crept on a corner a look across a street
+    what the look tried before, all of it ended up aiming at the end of the plan
+      a shortcut share, a fairly straight plan never got under it, so nothing stopped the look
+      whether something held it along the line, the air beside a wall, or over a narrow valley, held it, a hull trace through it hit nothing
     a fixed distance along the plan was too short on open ground, and too long among buildings, it aimed across a street to the next roof through the air
     it builds again only when it has to, a partial plan running out, nothing known yet, the pathfinder changing under it
     every build from scratch, two near equal ways round a building swapped, and it dithered
@@ -327,107 +339,151 @@ local function pastCorner( points, index, pos )
 end
 
 local function moveIndexOn( self, pathfinder, plan, pos, looking )
-    local points = plan.found.points
+    local points = plan.path.points
     local count = #points
     local within = pathfinder.cfg.reachedWithin
-    while plan.index < count and reached( self, pathfinder, pos, points[plan.index], within ) do
-        plan.index = plan.index + 1
+    while plan.headingIndex < count and reached( self, pathfinder, pos, points[plan.headingIndex], within ) do
+        plan.headingIndex = plan.headingIndex + 1
 
     end
-    if looking and plan.index < count and pastCorner( points, plan.index, pos ) and pathfinder.CanWalkLineTo( self, points[plan.index + 1] ) then
-        plan.index = plan.index + 1
+    if looking and plan.headingIndex < count and pastCorner( points, plan.headingIndex, pos ) and pathfinder.CanWalkLineTo( self, points[plan.headingIndex + 1] ) then
+        plan.headingIndex = plan.headingIndex + 1
 
     end
 end
 
--- where the share's lowest on the segment from points[k - 1] to points[k], alongFrom the plan's way from pos to points[k - 1]
--- a line over a line between where the segment crosses pos on an axis, so its lowest is at an end or one of those
--- a climb up a wall is one segment, corners only at its foot and its top, its lowest is level with pos
--- returns the share and the point, nil when the segment's nothing
-local crossings = {}
-local function lowestOnSegment( points, k, pos, alongFrom, length )
-    if length < 1 then return end
-    local ax, ay, az = points[k - 1]:Unpack()
-    local bx, by, bz = points[k]:Unpack()
-    local px, py, pz = pos:Unpack()
+-- how far the plan strays from the straight line from pos to target, its farthest corner of points[first] to points[last]
+-- along a leg the distance to a straight line only bends one way, so a leg's farthest from it at one of its ends, the corners are enough
+local function strays( points, first, last, pos, target )
+    local ax, ay, az = pos:Unpack()
+    local bx, by, bz = target:Unpack()
     local dx, dy, dz = bx - ax, by - ay, bz - az
-    crossings[1], crossings[2] = 0, 1
-    local count = 2
-    if dx ~= 0 then count = count + 1 crossings[count] = ( px - ax ) / dx end
-    if dy ~= 0 then count = count + 1 crossings[count] = ( py - ay ) / dy end
-    if dz ~= 0 then count = count + 1 crossings[count] = ( pz - az ) / dz end
-
-    local bestT, bestShare
-    for c = 1, count do
-        local t = crossings[c]
-        if t < 0 or t > 1 then continue end
-        local gridWalk = math.abs( ax + dx * t - px ) + math.abs( ay + dy * t - py ) + math.abs( az + dz * t - pz )
-        local share = gridWalk / math.max( alongFrom + length * t, 1 )
-        if not bestShare or share < bestShare then bestT, bestShare = t, share end
+    local lengthSqr = dx * dx + dy * dy + dz * dz
+    local farthestSqr = 0
+    for k = first, last do
+        local qx, qy, qz = points[k]:Unpack()
+        local ox, oy, oz = qx - ax, qy - ay, qz - az
+        local t = lengthSqr > 0 and math.Clamp( ( ox * dx + oy * dy + oz * dz ) / lengthSqr, 0, 1 ) or 0
+        ox, oy, oz = ox - dx * t, oy - dy * t, oz - dz * t
+        local offSqr = ox * ox + oy * oy + oz * oz
+        if offSqr > farthestSqr then farthestSqr = offSqr end
 
     end
-    return bestShare, Vector( ax + dx * bestT, ay + dy * bestT, az + dz * bestT )
+    return math.sqrt( farthestSqr )
+
+end
+
+-- which leg it's on, the nearest of those up to the corner it's heading for
+-- not whether it reached each corner, heading for one further on it cuts past the ones between
+local function movePassedOn( plan, pos )
+    local points = plan.path.points
+    local here = { pos }
+    local nearest = math.huge
+    for i = plan.passedIndex, plan.headingIndex - 1 do
+        local off = strays( here, 1, 1, points[i], points[i + 1] )
+        if off <= nearest then
+            nearest = off
+            plan.passedIndex = i
+
+        end
+    end
+end
+
+-- |dx| + |dy| + |dz|, what a plan stepping over the grid walks, so a diagonal of steps walks as far as its straight line does
+local function gridWalk( a, b )
+    local ax, ay, az = a:Unpack()
+    local bx, by, bz = b:Unpack()
+    return math.abs( bx - ax ) + math.abs( by - ay ) + math.abs( bz - az )
+
+end
+
+-- how many times the straight line's way, grid walked, the plan's way there is, planWalk, 1 as straight as it gets
+local function detour( planWalk, pos, target )
+    return planWalk / math.max( gridWalk( pos, target ), 1 )
+
+end
+
+-- whether it can head straight for point and see it, see CanSeePoint in Pathfinders
+local function canHeadFor( self, pathfinder, point )
+    if not pathfinder.CanWalkLineTo( self, point ) then return false end
+    local canSee = pathfinder.CanSeePoint
+    return not canSee or canSee( self, point )
+
+end
+
+-- halvings of the leg past the last corner that stayed, finding how far along it still does, ~1% of the leg
+local partwayHalvings = 7
+
+-- how many seconds ahead target is, straight there at slowest, the slowest the body goes along the plan's way there, see LegSpeed in Pathfinders
+-- straight, not along the plan, along it a diagonal of steps ran out of time halfway and it hugged every corner
+local function secondsTo( pos, target, slowest )
+    if not slowest then return 0 end
+    return pos:Distance( target ) / math.max( slowest, 1 )
 
 end
 
 -- the corner it'll head for, and where along the way there it heads, see Following
--- the look's why goes on the plan for the readout, approachWhy "held", "worse" or "end", approachStop the corner that ended it, approachShare the best shortcut's
+-- the look's why goes on the plan for the readout, approachWhy "strays", "detours", "far" or "end", approachStop the corner it stopped at
+-- approachStrays, approachDetour and approachSeconds, how far the plan strayed from the line there, how many times the line's way it went, how far ahead it was
 local function lookForApproach( self, pathfinder, plan, pos )
-    local points = plan.found.points
-    local index = plan.index
+    local points = plan.path.points
+    local count = #points
+    local index = plan.headingIndex
     local cfg = pathfinder.cfg
-    local heldAlong = pathfinder.HeldAlong
-    local leftFrom = plan.leftFrom
-    local px, py, pz = pos:Unpack()
-    local nx, ny, nz = points[index]:Unpack()
-    -- grid walked too, both sides of the share have to be, or the first leg alone read as a shortcut
-    local toNext = math.abs( nx - px ) + math.abs( ny - py ) + math.abs( nz - pz )
-    local shortcut = cfg.goodShortcutShare
+    local most, mostDetour, ahead = cfg.mostOffPath, cfg.mostDetour, cfg.aheadSeconds
+    local legSpeed = pathfinder.LegSpeed
 
-    local furthest, best, bestShare = index, nil, nil
-    local why, stop = "end", nil
-    for j = index + 1, #points do
-        if heldAlong and not heldAlong( self, pos, points[j] ) then
-            why, stop = "held", j
+    -- marching, on to each corner while the plan up to it stays near the straight line there, doesn't go much further than it, and it'd get there soon enough
+    -- planWalk, the plan's way from pos to the corner before, grid walked, slowest, the slowest it goes on the way there, nil with no LegSpeed
+    local aim, why, stop = index, "end", nil
+    local planWalk = gridWalk( pos, points[index] )
+    local slowest = legSpeed and legSpeed( self, pos, points[index] )
+    local strayed, detoured, seconds
+    for j = index + 1, count do
+        local walk = planWalk + gridWalk( points[j - 1], points[j] )
+        local slower = legSpeed and math.min( slowest, legSpeed( self, points[j - 1], points[j] ) )
+        strayed = strays( points, index, j - 1, pos, points[j] )
+        detoured = detour( walk, pos, points[j] )
+        seconds = secondsTo( pos, points[j], slower )
+        if strayed > most then why = "strays" elseif detoured > mostDetour then why = "detours" elseif seconds > ahead then why = "far" end
+        if why ~= "end" then
+            stop = j
+            slowest = slower
             break
 
         end
-        local cx, cy, cz = points[j]:Unpack()
-        local gridWalk = math.abs( cx - px ) + math.abs( cy - py ) + math.abs( cz - pz )
-        local share = gridWalk / math.max( toNext + leftFrom[index] - leftFrom[j], 1 )
-        if bestShare and share > bestShare then
-            why, stop = "worse", j
-            break
-
-        end
-        if share < shortcut then best, bestShare = j, share end
-        furthest = j
+        aim = j
+        planWalk = walk
+        slowest = slower
 
     end
-    -- the best shortcut can be partway along a segment either side of its corner
-    if best then
-        local bestK, bestPoint
-        for k = best, math.min( best + 1, #points ) do
-            local share, point = lowestOnSegment( points, k, pos, toNext + leftFrom[index] - leftFrom[k - 1], leftFrom[k - 1] - leftFrom[k] )
-            if share and share <= bestShare and ( not heldAlong or heldAlong( self, pos, point ) ) then bestK, bestShare, bestPoint = k, share, point end
+    plan.approachWhy, plan.approachStop, plan.approachStrays, plan.approachDetour, plan.approachSeconds = why, stop, strayed, detoured, seconds
+
+    -- then partway along the leg it stopped on, as far as still holds all three, heading for that leg's corner
+    local aimIndex, aimPoint = aim, points[aim]
+    if stop then
+        local from, to = points[aim], points[stop]
+        local lo, hi = 0, 1
+        for _ = 1, partwayHalvings do
+            local t = ( lo + hi ) * 0.5
+            local point = LerpVector( t, from, to )
+            local holds = strays( points, index, aim, pos, point ) <= most and detour( planWalk + gridWalk( from, point ), pos, point ) <= mostDetour and secondsTo( pos, point, slowest ) <= ahead
+            if holds then lo = t else hi = t end
 
         end
-        if bestPoint and pathfinder.CanWalkLineTo( self, bestPoint ) then
-            plan.approachWhy, plan.approachStop, plan.approachShare = why, stop, bestShare
-            return bestK, bestPoint
+        if lo > 0 then aimIndex, aimPoint = stop, LerpVector( lo, from, to ) end
 
-        end
     end
-    plan.approachWhy, plan.approachStop, plan.approachShare = why, stop, bestShare
+    if canHeadFor( self, pathfinder, aimPoint ) then return aimIndex, Vector( aimPoint ) end
 
-    -- the checks spread from there back to the next corner, with more corners than checks the near ones still get a look
-    local aim = best or furthest
-    local span = aim - index
-    if span <= 0 then return index, Vector( points[index] ) end
-    local checks = math.min( cfg.approachChecks, span )
+    -- can't, the checks spread from there back toward the corner it's heading for, every one of them held the march's checks already
+    -- with more corners than checks the near ones still get a look, none, it heads for the corner it's heading for
+    local top = aimIndex == aim and aim - 1 or aim
+    local span = top - index
+    local checks = math.min( cfg.approachChecks - 1, span )
     for check = 0, checks - 1 do
-        local j = checks == 1 and aim or aim - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
-        if pathfinder.CanWalkLineTo( self, points[j] ) then return j, Vector( points[j] ) end
+        local j = checks == 1 and top or top - math.Round( check * ( span - 1 ) / ( checks - 1 ) )
+        if canHeadFor( self, pathfinder, points[j] ) then return j, Vector( points[j] ) end
 
     end
     return index, Vector( points[index] )
@@ -436,9 +492,9 @@ end
 
 -- why the plan wants building again, nil it doesn't
 local function outdatedBecause( self, pathfinder, plan )
-    local status = plan.found.status
+    local status = plan.path.status
     if status == "pending" then return "pending" end
-    if status == "partial" and plan.index >= #plan.found.points - 1 then return "partial" end
+    if status == "partial" and plan.headingIndex >= #plan.path.points - 1 then return "partial" end
     if pathfinder.Changed and pathfinder.Changed( self, plan ) then return "changed" end
 
 end
@@ -461,9 +517,9 @@ end
 local function followPlan( self, myTbl, plan, pos, now )
     local pathfinder = myTbl.m_Pathfinder
     local cfg = pathfinder.cfg
-    if plan.index < 1 then
+    if plan.headingIndex < 1 then
         -- nothing known yet, it heads straight there
-        plan.approach = Vector( plan.request.pos )
+        plan.approachPos = Vector( plan.request.pos )
         stuckStraightAt( self, myTbl, plan, pos, now )
         return
 
@@ -471,16 +527,17 @@ local function followPlan( self, myTbl, plan, pos, now )
 
     local looking = now >= plan.nextApproach
     moveIndexOn( self, pathfinder, plan, pos, looking )
+    movePassedOn( plan, pos )
     if looking then
         plan.nextApproach = now + cfg.approachCheckSeconds
         -- heading straight for a corner further on, the ones before it are done, how far it has left is from there
         -- left on the nearer one, cutting toward the further one takes it away from the nearer, and reads as getting nowhere
-        plan.index, plan.approach = lookForApproach( self, pathfinder, plan, pos )
+        plan.headingIndex, plan.approachPos = lookForApproach( self, pathfinder, plan, pos )
 
     end
 
     if noProgress( myTbl, plan, distanceToGoal( plan, pos ), now ) then
-        if pathfinder.OnStuck then pathfinder.OnStuck( self, pos, plan.approach ) end
+        if pathfinder.OnPathStuck then pathfinder.OnPathStuck( self, pos, plan.approachPos ) end
         startUnstucking( self, myTbl, plan, pos, now )
 
     end
@@ -490,7 +547,7 @@ end
 local function statusOf( plan )
     if plan.failed then return "failed", plan.failed end
     if plan.unstucking then return "moving", "unstucking" end
-    return "moving", plan.found.status
+    return "moving", plan.path.status
 
 end
 
@@ -503,7 +560,7 @@ end
 local methods = {}
 
 --[[------------------------------------
-    Name: ENT:PathWantsGoal
+    Name: ENT:PathNeedsBuild
     Desc: Whether parentTask should build a plan to pos. No plan of its own, its plan's failed and cooled down, or the goal's moved enough to matter.
         Arrived, anywhere it wouldn't count as arriving matters.
     Arg1: table | myTbl |
@@ -511,7 +568,7 @@ local methods = {}
     Arg3: Vector | pos | Where it wants to go now.
     Ret1: bool |
 --]]------------------------------------
-function methods:PathWantsGoal( myTbl, parentTask, pos )
+function methods:PathNeedsBuild( myTbl, parentTask, pos )
     local plan = myTbl.m_PathPlan
     if not plan or taskOf( plan.request ) ~= parentTask.myTaskName then return true end
     if plan.failed then return CurTime() >= plan.failedUntil end
@@ -538,8 +595,8 @@ end
         parentTask, table, the data of the task asking, see StartTask, the plan goes when that task ends.
         pos, Vector, where to.
         tolerance, number or nil, this close it's arrived, the pathfinder's cfg.tolerance by default.
-        whileBuilding, string or nil, while a build for it yields, "hold", the default, PathApproach says nothing, the body stands
-            "keepOld", PathApproach keeps the plan it had, a body that steps on in a coroutine of its own walks on along it
+        whileBuilding, string or nil, while a build for it yields, "standStill", the default, PathApproachPos says nothing, the body stands
+            "keepWalking", PathApproachPos keeps the plan it had, a body that steps on in a coroutine of its own walks on along it
 --]]------------------------------------
 function methods:PathBuild( myTbl, request )
     request = keep( myTbl, request )
@@ -563,12 +620,12 @@ end
     Arg2: table | parentTask | The data of the task following, only the task that asked follows.
     Arg3: Vector or nil | goal | Where the task wants to be now, arrived is there, the plan's goal by default, see PathTo.
     Ret1: string | "moving", "arrived" or "failed".
-    Ret2: string | Why. Moving, "found", "partial", "pending" or "unstucking". Failed, "unreachable", "stuck", "notMine", or "noPlan".
+    Ret2: string | Why. Moving, "found", "partial", "pending" or "unstucking". Failed, "unreachable", "stuck", "otherTasksPlan", or "noPlan".
 --]]------------------------------------
 function methods:PathFollow( myTbl, parentTask, goal )
     local plan = myTbl.m_PathPlan
     if not plan then return "failed", "noPlan" end
-    if taskOf( plan.request ) ~= parentTask.myTaskName then return "failed", "notMine" end
+    if taskOf( plan.request ) ~= parentTask.myTaskName then return "failed", "otherTasksPlan" end
 
     local now = CurTime()
     local pos = self:GetPos()
@@ -614,7 +671,7 @@ end
 
 --[[------------------------------------
     Name: ENT:PathTo
-    Desc: A task's every think. A new plan when PathWantsGoal says it's worth one, then a think of following it.
+    Desc: A task's every think. A new plan when PathNeedsBuild says it's worth one, then a think of following it.
         Arrived is at request.pos as it is now, not where the plan was built to, a chase arrives where its target is.
         A task with its own rule for when a new plan's worth it holds pos still till then.
         Failed, keep calling it and drive the body straight there meanwhile, it builds again once the fail's cooled down.
@@ -629,7 +686,7 @@ function methods:PathTo( myTbl, request )
     -- there already, nothing to build, a plan built just short of it would've walked it there and back
     if arrived( self, pathfinder, self:GetPos(), pos, request.tolerance or pathfinder.cfg.tolerance ) then return "arrived" end
     local parentTask = request.parentTask
-    if myTbl.PathWantsGoal( self, myTbl, parentTask, pos ) then myTbl.PathBuild( self, myTbl, request ) end
+    if myTbl.PathNeedsBuild( self, myTbl, parentTask, pos ) then myTbl.PathBuild( self, myTbl, request ) end
     return myTbl.PathFollow( self, myTbl, parentTask, pos )
 
 end
@@ -646,33 +703,33 @@ function methods:PathStop( myTbl )
 end
 
 --[[------------------------------------
-    Name: ENT:PathHold
+    Name: ENT:PathPause
     Desc: Something else is moving it for a while, it isn't getting nowhere, the plan keeps its place.
         Another mover taking over, not the body's own steps or waits, see Stuck.
     Arg1: table | myTbl |
     Arg2: number | seconds |
 --]]------------------------------------
-function methods:PathHold( myTbl, seconds )
-    myTbl.m_PathHeldUntil = math.max( myTbl.m_PathHeldUntil, CurTime() + seconds )
+function methods:PathPause( myTbl, seconds )
+    myTbl.m_PathPausedUntil = math.max( myTbl.m_PathPausedUntil, CurTime() + seconds )
 
 end
 
 --[[------------------------------------
-    Name: ENT:PathApproach
+    Name: ENT:PathApproachPos
     Desc: Where to head this think, for a body that moves itself. Nil with no plan, or a failed one, don't change it.
-        Nil too while building for a request that holds, see whileBuilding in PathBuild.
+        Nil too while building for a request that stands still, see whileBuilding in PathBuild.
         A corner's where the pathfinder says the body goes, a big vehicle's routes put it up where its body would be, the goal's wherever it was asked for.
     Arg1: table | myTbl |
     Ret1: Vector or nil |
     Ret2: bool | Whether it's the goal, heading straight there, nothing known yet, or the last stretch of a found plan.
 --]]------------------------------------
-function methods:PathApproach( myTbl )
+function methods:PathApproachPos( myTbl )
     local building = myTbl.m_PathBuilding
-    if building and building.request.whileBuilding ~= "keepOld" then return end
+    if building and building.request.whileBuilding ~= "keepWalking" then return end
     local plan = myTbl.m_PathPlan
     if not plan or plan.failed then return end
-    local atGoal = not plan.unstucking and ( plan.index < 1 or plan.found.status == "found" and plan.index >= #plan.found.points )
-    return plan.approach, atGoal
+    local atGoal = not plan.unstucking and ( plan.headingIndex < 1 or plan.path.status == "found" and plan.headingIndex >= #plan.path.points )
+    return plan.approachPos, atGoal
 
 end
 
@@ -743,7 +800,7 @@ function Paths.Init( ent, pathfinder )
     myTbl.m_PathPlan = nil
     myTbl.m_PathBuilding = nil -- the plan a build is for, while it's yielded, see build
     myTbl.m_PathFlags = {}
-    myTbl.m_PathHeldUntil = 0
+    myTbl.m_PathPausedUntil = 0
     myTbl.m_PathUnstucks = {}
     Paths.following[ent] = true
 
@@ -778,13 +835,13 @@ local approachColor = Color( 255, 150, 0 )
 local unstuckColor = Color( 255, 60, 60 )
 
 -- why the last look aims where it does, see lookForApproach
-local function approachLine( plan )
-    local shortcut = plan.approachShare and string.format( "best shortcut %.2f", plan.approachShare ) or "no shortcut"
+local function approachLine( plan, cfg )
     local why = plan.approachWhy
     if not why then return "not looked ahead yet" end
-    if why == "held" then return string.format( "%s, nothing holds the line to corner %d", shortcut, plan.approachStop ) end
-    if why == "worse" then return string.format( "%s, worse from corner %d", shortcut, plan.approachStop ) end
-    return shortcut .. ", to the end"
+    if why == "end" then return "marched to the end" end
+    local numbers = string.format( "strays %d of %d, goes %.2f of %.2f its way, %.1f of %.1fs ahead", plan.approachStrays, cfg.mostOffPath, plan.approachDetour, cfg.mostDetour, plan.approachSeconds, cfg.aheadSeconds )
+    local reason = why == "strays" and "the plan strays from the line" or why == "detours" and "the plan goes the long way" or "too far ahead"
+    return string.format( "stopped at corner %d, %s, %s", plan.approachStop, reason, numbers )
 
 end
 
@@ -804,14 +861,14 @@ function Paths.Lines( ent )
     local cfg = myTbl.m_Pathfinder.cfg
     local _, why = statusOf( plan )
     local stuckFor = plan.progressSince and now - plan.progressSince or 0
-    local held = now < myTbl.m_PathHeldUntil and ", held" or ""
-    if myTbl.m_PathBuilding then held = held .. ", building" end
-    if plan.outdated then held = held .. ", outdated " .. plan.outdated end
+    local extras = now < myTbl.m_PathPausedUntil and ", paused" or ""
+    if myTbl.m_PathBuilding then extras = extras .. ", building" end
+    if plan.outdated then extras = extras .. ", outdated " .. plan.outdated end
     return {
-        string.format( "%s %s, corner %d of %d%s", taskOf( plan.request ), why, plan.index, #plan.found.points, held ),
+        string.format( "%s %s, passed corner %d, heading for %d of %d%s", taskOf( plan.request ), why, plan.passedIndex, plan.headingIndex, #plan.path.points, extras ),
         string.format( "%d left, best %d, %d nearer to count", distanceToGoal( plan, ent:GetPos() ), plan.progressBest or 0, cfg.progressDistance ),
         string.format( "no nearer %.1f of %ds, unstuck %d of %d", stuckFor, cfg.noProgressSeconds, #myTbl.m_PathUnstucks, cfg.mostUnstucks ),
-        approachLine( plan ),
+        approachLine( plan, cfg ),
     }
 
 end
@@ -835,11 +892,11 @@ function Paths.Draw( ent, duration )
     local plan = myTbl.m_PathPlan
     if not plan then return end
     local pos = ent:GetPos()
-    local points = plan.found.points
+    local points = plan.path.points
     for i = 1, #points - 1 do debugoverlay.Line( points[i], points[i + 1], duration, planColor, true ) end
-    if points[plan.index] then debugoverlay.Cross( points[plan.index], 12, duration, planColor, true ) end
+    if points[plan.headingIndex] then debugoverlay.Cross( points[plan.headingIndex], 12, duration, planColor, true ) end
 
-    local approach = plan.approach
+    local approach = plan.approachPos
     local color = plan.unstucking and unstuckColor or approachColor
     debugoverlay.Line( pos, approach, duration, color, true )
     debugoverlay.Sphere( approach, 16, duration, color, true )

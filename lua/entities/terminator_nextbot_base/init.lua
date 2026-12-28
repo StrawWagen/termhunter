@@ -288,9 +288,6 @@ AddCSLuaFile("drive.lua")
 include("drive.lua")
 include("playercontrol.lua")
 
--- Handles Tasks methods
-AddCSLuaFile("tasks.lua")
-include("tasks.lua")
 
 function ENT:SetCondition(condition) self.m_Conditions[condition] = true end
 function ENT:HasCondition(condition) return self.m_Conditions[condition] or false end

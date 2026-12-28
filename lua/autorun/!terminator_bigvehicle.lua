@@ -19,8 +19,7 @@ include( "terminator_bigvehicle/sv_bigvehiclecfg.lua" )
 include( "terminator_bigvehicle/sv_footholds.lua" ) -- needs its cfg
 include( "terminator_bigvehicle/sv_routes.lua" ) -- needs the footholds and its cfg
 include( "terminator_bigvehicle/sv_routepathfinder.lua" ) -- needs the routes
--- how it fights, who it saw last, how it's hurt, who it holds a grudge against, and how it circles them
-include( "terminator_bigvehicle/sv_sightings.lua" )
+-- how it fights, how it's hurt, who it holds a grudge against, and how it circles them, who it saw last is the base's, see ENT:NoteEnemy
 include( "terminator_bigvehicle/sv_wounds.lua" )
-include( "terminator_bigvehicle/sv_spite.lua" ) -- needs thinking
+include( "terminator_bigvehicle/sv_spite.lua" )
 include( "terminator_bigvehicle/sv_orbit.lua" )

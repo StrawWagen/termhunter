@@ -9,13 +9,6 @@ local entMeta = FindMetaTable("Entity")
 function ENT:Initialize()
 	local myTbl = entMeta.GetTable( self )
 	myTbl.SetupSpecialActions( self, myTbl )
-
-	myTbl.m_TaskList = {}
-	myTbl.m_ActiveTasks = {}
-	myTbl.m_ActiveTasksID = {}
-
-	myTbl.SetupTaskList( self, myTbl.m_TaskList )
-	myTbl.SetupTasks( self )
 end
 
 --[[------------------------------------
@@ -29,6 +22,3 @@ end
 -- Handles Player Control methods
 include("cl_playercontrol.lua")
 include("drive.lua")
-
--- Handle Tasks methods
-include("tasks.lua")

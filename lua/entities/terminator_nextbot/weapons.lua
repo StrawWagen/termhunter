@@ -1906,7 +1906,7 @@ function ENT:TryAndUseWeaponRight( myTbl, _wep, dmgTracker )
     if not ready then return end -- wait until weapon has been used a bit
 
     if myTbl.enemyBearingToMeAbs( self ) < 10 and myTbl.IsReallyAngry( self ) then return end
-    if myTbl.inSeriousDanger( self ) and ( CurTime() + self:EntIndex() ) % 5 < 9 then return end -- AAAAH
+    if myTbl.inSeriousDanger( self ) and ( CurTime() + self:EntIndex() ) % 10 < 9 then return end -- AAAAH, only crouch 1 second out of every 10
 
     local enemy = myTbl.GetEnemy( self )
     -- dont crouch if enemy's stronger than us and really close

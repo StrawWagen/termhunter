@@ -8,8 +8,6 @@ terminator_Extras = terminator_Extras or {}
 local spite = terminator_Extras.bigVehicleSpite or {}
 terminator_Extras.bigVehicleSpite = spite
 
-local thinking = terminator_Extras.bigVehicleThinking
-
 -- what every vehicle's spite config falls back to
 local spiteDefaults = {
     rageBelowHealth = 0.5, -- under this fraction of its health, with rageAt banked, it rages
@@ -72,11 +70,12 @@ function spite.Spend( state, amount )
 
 end
 
-local function canRageAt( ent )
-    if not IsValid( ent ) or ent:Health() <= 0 then return false end
-    if not ent:IsPlayer() then return true end
-    if not ent:Alive() then return false end
-    return not thinking.IgnoringPlayers()
+-- whether ent can rage at who
+local function canRageAt( ent, who )
+    if not IsValid( who ) or who:Health() <= 0 then return false end
+    if not who:IsPlayer() then return true end
+    if not who:Alive() then return false end
+    return not ent:IgnoringPlayers()
 
 end
 
@@ -92,7 +91,7 @@ local function pickGrudge( ent, state, rage )
             continue
 
         end
-        if not canRageAt( ply ) then continue end
+        if not canRageAt( ent, ply ) then continue end
 
         local weight = grudge
         if not terminator_Extras.PosCanSee( eyePos, ply:WorldSpaceCenter(), MASK_SOLID_BRUSHONLY ) then
@@ -145,14 +144,14 @@ function spite.ManageRage( ent, state, rage )
     end
 
     local committed = rage.Committed( state )
-    if canRageAt( committed ) then
+    if canRageAt( ent, committed ) then
         state.rageTarget = committed
         return committed
 
     end
 
     local cur = CurTime()
-    if not canRageAt( state.rageTarget ) or cur >= state.nextRageReroll then
+    if not canRageAt( ent, state.rageTarget ) or cur >= state.nextRageReroll then
         state.rageTarget = pickGrudge( ent, state, rage )
         state.nextRageReroll = cur + cfg.rageRerollEvery
 

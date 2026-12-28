@@ -153,7 +153,8 @@ local function terminatorsSendSoundHint( thing, src, range, valuable )
             continue
 
         end
-        if IsValid( thing ) and termsTbl.isTerminatorHunterChummy == thingTbl.isTerminatorHunterChummy then continue end -- bots know when sounds are coming from buddies
+        -- bots know when sounds are coming from buddies, one with no team has none, players have no team either
+        if IsValid( thing ) and termsTbl.isTerminatorHunterChummy and termsTbl.isTerminatorHunterChummy == thingTbl.isTerminatorHunterChummy then continue end
 
         if vecMeta.DistToSqr( entMeta.GetPos( currTerm ), src ) > rangeSqr then continue end
         termsTbl.SaveSoundHint( currTerm, src, valuable, thing )

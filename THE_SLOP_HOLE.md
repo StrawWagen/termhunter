@@ -80,10 +80,10 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
 
 ## Tasks
 
-- **The runner is `terminator_Extras.Tasks`, in [terminator_tasks.lua](lua/autorun/server/terminator_tasks.lua).** Shared with the big vehicles, a change there reaches every bot, and the strider. `taskoverride.lua` only builds the terminator's task list.
+- **The runner is the shared brain's tasks hemisphere, [sv_tasks.lua](lua/terminator_sharedbrain/sv_tasks.lua).** Shared with the big vehicles, a change there reaches every bot, and the strider. `taskoverride.lua` is only the terminator's fit for it.
 - **Switch tasks with `TaskCompleteInto`, or `TaskFailInto`,** handing it the running task's own data. Not a `TaskComplete` then `StartTask` pair, a pasted task name there ends the wrong task, or none.
 - **What happens because of how a task ended belongs in its `OnComplete` and `OnFail`.** Many tasks still do it inline, a different follow up for each way they fail, at every call site. That's for a rewrite to move, don't copy the pattern.
-- **On an npc, `self:TaskComplete` and `self:TaskFail` were the engine's.** The NPC metatable has schedule functions by those names, and Entity's `__index` looks there before the entity's table. The strider's and the gunship's switches never ended the task they left, both ran. The runner wraps the two while any npc runs tasks, the IsNPC hack's way, see Npc bodies in `terminator_tasks.lua`. Any other name the runner shares with an engine metatable errors at load.
+- **On an npc, `self:TaskComplete` and `self:TaskFail` were the engine's.** The NPC metatable has schedule functions by those names, and Entity's `__index` looks there before the entity's table. The strider's and the gunship's switches never ended the task they left, both ran. The runner wraps the two while any npc runs tasks, the IsNPC hack's way, see Npc bodies in `sv_tasks.lua`. Any other name a hemisphere shares with an engine metatable errors at load, see The shared brain.
   Which entities get the wrap is decided by their metatable being NPC's, not by `IsNPC`. The engine's `IsNPC` said false for the strider during its `Initialize`, it never registered, and the wrap never went in.
   A switch that leaves the task it ended still running errors, naming the function that ran, see `endInto`.
 - **Handlers define the state, movement tasks react to it.** A `_handler` like `enemy_handler` reads the world and leaves what it found on the bot. It never starts or kills a movement task.
@@ -93,6 +93,21 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   - The infernal skeleton, Hunter's Glee's `lua/entities/terminator_nextbot_infernalskeleton.lua`. Small, the whole shape in one file.
   - The zambie, the zambies addon's `lua/entities/terminator_nextbot_zambie/shared.lua`. Its `MyClassTask` tells the other tasks things with `:RunTask`, `ZambOnGrumpy` and the like.
   - The combine soldier, `terminator_nextbot_csoldier`. The same shape, bent where squads needed it.
+
+---
+
+## The shared brain
+
+```lua
+-- terminator_bigvehicle_base.lua
+SharedBrain.Include( ENT, "allies" )
+ENT.InformRadius = 20000
+```
+
+- **Every bot behaviour the terminators and the big vehicles both have is a hemisphere of `terminator_Extras.SharedBrain`,** one file each in [terminator_sharedbrain/](lua/terminator_sharedbrain/). Tasks, the ai convars, hearing, allies, informing, special actions.
+- **A base includes each hemisphere it uses, and everything it does to fit that hemisphere sits directly under that include.** Its numbers, its overrides, its tasks. Reading a base top to bottom says which hemispheres it has, and how each one's wired in.
+- **A new shared behaviour is a new hemisphere, not a new autorun file.** A world system stays a library of its own, state every bot shares, or hooks on the world, eg the alerter, the heat map, footholds, routes, paths.
+- **A class's own method wins.** Include copies the hemisphere's methods onto the class, but never over one the class defines itself. Moving a method into a hemisphere means deleting the class's copy, or the old one keeps running.
 
 ---
 
@@ -110,7 +125,7 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
 
 - **The terminator's format, for every function, new code too.** Not the short `--[[---` with `@desc` and `@param`, older work has it, it moves over as each function's documented.
 - **Write each one by reading the function,** what it calls and who calls it, a few at a time. That's the review, a doc that's hard to write honestly is a bug. Never convert docs in a batch.
-- **The name says where it lives.** `ENT:` for what anything running tasks has, the strider and the gunship included, `NEXTBOT:` only for what only the nextbots have, `Tasks.Attach`, `terminator_Extras.X` for the rest.
+- **The name says where it lives.** `ENT:` for what anything running tasks has, the strider and the gunship included, `NEXTBOT:` only for what only the nextbots have, `terminator_Extras.X` for the rest.
 - `ArgN: type | name | what it's for`, `RetN: type | what it is`, eg `Ret1: bool | Whether it's running.`, nothing after the last bar when the name says it all.
 - **A section header is the same bar,** with a title instead of `Name:`, and a line or two on what the block's for.
 

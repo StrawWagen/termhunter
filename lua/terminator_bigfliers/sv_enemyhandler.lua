@@ -39,7 +39,7 @@ end
 -- fills in on data.state, every think
 --   target, who the engine has it fighting, rocket, a rocket it's watching instead
 --   quarry, who it's after, remembered, or whoever a ChooseQuarry answer picks
---   canSeeTarget, and sighting, the last time it saw whoever it's fighting, see terminator_bigvehicle/sv_sightings.lua
+--   canSeeTarget, and on the bot, who it's fighting and where it last saw them, see ENT:NoteEnemy in entities/terminator_bigvehicle_base.lua
 -- events, for the brain's own tasks
 --   ChooseQuarry( state ), return someone to go after them instead, the gunship's rage
 --   EnemiesRead( state ), all of the above is filled in
@@ -60,25 +60,10 @@ tasks.enemy_handler = {
         local chosen = self:RunTask( "ChooseQuarry", state )
         if chosen then quarry = chosen end
 
-        -- a sighting's one life's, respawned they'd get shelled where they died
-        local lastSighting = state.sighting
-        if lastSighting and ( not IsValid( lastSighting.target ) or lastSighting.target:Health() <= 0 ) then state.sighting = nil end
-
         -- a rocket as its enemy doesn't blind it to whoever fired it
         local fighting = chosen or target or quarry
-        local canSeeTarget = false
-        if fighting then
-            local targetsCenter = fighting:WorldSpaceCenter()
-            canSeeTarget = terminator_Extras.PosCanSee( myPos, targetsCenter, MASK_SOLID_BRUSHONLY )
-            if canSeeTarget then
-                state.sighting = {
-                    target = fighting,
-                    pos = targetsCenter,
-                    time = CurTime(),
-                    missilesSince = 0,
-                }
-            end
-        end
+        local canSeeTarget = fighting and terminator_Extras.PosCanSee( myPos, fighting:WorldSpaceCenter(), MASK_SOLID_BRUSHONLY ) or false
+        self:NoteEnemy( fighting, canSeeTarget )
 
         state.target = target
         state.rocket = rocket

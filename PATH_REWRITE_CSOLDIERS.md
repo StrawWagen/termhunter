@@ -14,17 +14,17 @@ Read the plan's The request first.
 | no `InvalidatePath()`, then it drives itself with `GotoPosSimple` | `PathStop` too, allies read where it's going |
 | `primaryPathInvalidOrOutdated( pos )`, `SetupPathShell( pos )`, `if not primaryPathIsValid()` | `PathTo`, then `status == "failed"` |
 | `AddAreasToAvoid`, `avoidThreatAreas`, `SetupFlankingPath` before building | `buildCosts` |
-| `areaIsReachable( snapped.area )` before building | Gone, `"failed", "known"` |
-| `ControlPath2( aim )` | `request.lookAlong = aim` |
+| `areaIsReachable( snapped.area )` before building | Gone, `"failed", "knownUnreachable"` |
+| `ControlPath2( aim )` | `request.lookAlongPath = aim` |
 | `ControlPath2() == true` | `status == "arrived"` |
 | `not primaryPathIsValid()` in the task's own think | `status == "failed"`, or no `PathTo` this think |
 | `not primaryPathIsValid()` anywhere else, the priority coroutine, an ally | `not HasPath` |
 | `MyPathLength() < 50 and Distance2D( GetEnd() ) < 300` | `reason == "offnav"` |
 | `data.Unreachable`, set on a failure, read next think | this think's `status == "failed"` |
-| `givenItAChance` | Gone, a task started inside the build throttle gets `"pending"` |
-| `GetPath():GetEnd()`, `GetPathDistanceToGoal()`, `GetPath():GetLength()` | `PathEnd`, `PathDistanceToGoal`, `PathLength`, nil with no plan |
+| `givenItAChance` | Gone, a task started inside the build throttle gets `"waitingToBuild"` |
+| `GetPath():GetEnd()`, `GetPathDistanceToGoal()`, `GetPath():GetLength()` | `PathEndPos`, `PathDistanceToGoal`, `PathLength`, nil with no plan |
 | `term_ExpensivePath` | `plan.expensive` |
-| a check right after building, the killzone | when `plan.builtAt` isn't the one it last checked |
+| a check right after building, the killzone | when `plan.buildStartedAt` isn't the one it last checked |
 
 
 ## Costs
@@ -38,9 +38,9 @@ local function coverCosts( self, myTbl, data )
     if not myTbl.HasBrains then return end
     local costs = {
         flanks = { { area = data.enemysNav, radius = data.hardMinRadius } },
-        hazardMul = 50,
+        hazardousAreasMul = 50,
     }
-    threatFlanks( costs.flanks, data.ThreatEnts, data.hardMinRadius )
+    addThreatFlanks( costs.flanks, data.ThreatEnts, data.hardMinRadius )
     return costs
 
 end
@@ -52,9 +52,9 @@ local function rushCosts( self, myTbl, data )
     local _, threatEnts = myTbl.GetNearbyThreats( self, myTbl, myTbl.GetEnemy( self ), duelDist, 3 )
     local costs = {
         flanks = { { area = data.enemysNav } },
-        hazardMul = 50,
+        hazardousAreasMul = 50,
     }
-    threatFlanks( costs.flanks, threatEnts, duelDist * 0.25 )
+    addThreatFlanks( costs.flanks, threatEnts, duelDist * 0.25 )
     return costs
 
 end
@@ -74,8 +74,8 @@ local function walkCosts( self, myTbl, data )
 
 end
 ```
-`avoidThreatAreas` becomes `threatFlanks( flanks, threatEnts, radius )`, it adds a flank for each threat's area instead of pricing them on self.
-Today its bubbles went on before `SetupFlankingPath` set the goal's area to leave out, so they could cover it, the lag spike [pathoverrides.lua:393-394](lua/entities/terminator_nextbot/pathoverrides.lua#L393-L394) warns of. `Build` leaves the goal's area out of every flank.
+`avoidThreatAreas` becomes `addThreatFlanks( flanks, threatEnts, radius )`, it adds a flank for each threat's area instead of pricing them on self.
+Today its bubbles went on before `SetupFlankingPath` set the goal's area to leave out, so they could cover it, the lag spike [pathoverrides.lua:401-402](lua/entities/terminator_nextbot/pathoverrides.lua#L401-L402) warns of. `Build` leaves the goal's area out of every flank.
 The intercept flanks with `FlankRoundOtherHunters`, the base's.
 
 
@@ -95,7 +95,7 @@ local function walkTowards( self, myTbl, data, pos, avoidPos )
         data.avoidPos = avoidPos
 
     end
-    data.request.lookAlong = not myTbl.IsSeeEnemy
+    data.request.lookAlongPath = not myTbl.IsSeeEnemy
     return myTbl.PathTo( self, myTbl, data.request ) ~= "failed"
 
 end
@@ -117,7 +117,7 @@ return term_Heat.GetMaxAlong( "term_deaths", myTbl.isTerminatorHunterChummy, pla
 **`PopulateWithAreaOccupiedCounts`**
 ```lua
 if math.random( 0, 100 ) < 50 then
-    local allyEnd = allysTbl.PathEnd( ally, allysTbl )
+    local allyEnd = allysTbl.PathEndPos( ally, allysTbl )
     allyPathEndArea = allyEnd and terminator_Extras.getNearestNav( allyEnd )
 
 end
@@ -171,15 +171,15 @@ if toPos and data.NextPathBuild < CurTime() then
 end
 local status, reason
 if data.request.pos then
-    data.request.lookAlong = not myTbl.IsSeeEnemy
+    data.request.lookAlongPath = not myTbl.IsSeeEnemy
     status, reason = myTbl.PathTo( self, myTbl, data.request )
 
 end
 
 -- every new plan, checked once
 local plan = myTbl.m_PathPlan
-if plan and plan.builtAt ~= data.checkedBuiltAt then
-    data.checkedBuiltAt = plan.builtAt
+if plan and plan.buildStartedAt ~= data.checkedBuildStartedAt then
+    data.checkedBuildStartedAt = plan.buildStartedAt
     if myTbl.HasBrains and not myTbl.TermSoldier_Fearless and myTbl.PathCrossesKillzone( self, myTbl ) then
         myTbl.TermSoldier_Decide( self, myTbl, "movement_approachenemy", "killzoneahead" )
         return
@@ -214,7 +214,7 @@ if data.CurrentTaskGoalPos and data.CurrentTaskGoalPos ~= data.request.pos and d
 end
 local status
 if data.CurrentTaskGoalPos then
-    data.request.lookAlong = not seeEnemy and lookAlongPath
+    data.request.lookAlongPath = not seeEnemy and lookAlongPath
     status = myTbl.PathTo( self, myTbl, data.request )
 
 end
@@ -231,7 +231,8 @@ Today it only repathed when the goal moved past the repath bands. It still does,
 
 **`BehaveUpdatePriority`**, the step aside when they're aiming at us
 ```lua
-if myTbl.HasPath( self, myTbl ) then return end -- was primaryPathIsValid
+-- was primaryPathIsValid, false mid build, it still steps aside while it's stood thinking
+if myTbl.HasPath( self, myTbl ) and not myTbl.PathSecondsBuilding( self, myTbl ) then return end
 -- GotoPosSimple, unchanged
 ```
 
@@ -245,7 +246,7 @@ data.enemysNav = enemysNav
 data.request.pos = data.CurrentTaskGoalPos
 local status
 if data.request.pos then
-    data.request.lookAlong = lookAlongPath
+    data.request.lookAlongPath = lookAlongPath
     status = myTbl.PathTo( self, myTbl, data.request )
 
 end
@@ -265,7 +266,7 @@ if ( myTbl.PathDistanceToGoal( self, myTbl ) or math.huge ) < duelDist / 4 then 
 -- OnStart, new
 data.request = { parentTask = data, buildCosts = myTbl.FlankRoundOtherHunters }
 
--- a new goal from the intercept, unchanged, but areaIsReachable goes, "known" says it
+-- a new goal from the intercept, unchanged, but areaIsReachable goes, "knownUnreachable" says it
 if needNewGoal and canDoNewGoal then
     local posOnNav = terminator_Extras.getNearestPosOnNav( lastInterceptPos )
     self.LastEnemyShootPos = posOnNav.pos + self:GetViewOffset()
@@ -277,7 +278,7 @@ if needNewGoal and canDoNewGoal then
 end
 local status
 if data.request.pos then
-    data.request.lookAlong = not myTbl.IsSeeEnemy
+    data.request.lookAlongPath = not myTbl.IsSeeEnemy
     status = myTbl.PathTo( self, myTbl, data.request )
 
 end
@@ -315,7 +316,7 @@ local status
 if data.CurrentTaskGoalPos then
     data.request = data.request or { parentTask = data }
     data.request.pos = data.CurrentTaskGoalPos
-    data.request.lookAlong = not seeEnemy
+    data.request.lookAlongPath = not seeEnemy
     status = myTbl.PathTo( self, myTbl, data.request )
 
 end
@@ -328,8 +329,8 @@ elseif status == "failed" then data.CurrentTaskGoalPos = nil
 **`movement_patrol`**
 ```lua
 -- following the leader
-elseif math.Rand( 0, 100 ) < 75 and leaderTbl.PathEnd( leader, leaderTbl ) then
-    data.CurrentTaskGoalPos = leaderTbl.PathEnd( leader, leaderTbl ) -- go where leader is going
+elseif math.Rand( 0, 100 ) < 75 and leaderTbl.PathEndPos( leader, leaderTbl ) then
+    data.CurrentTaskGoalPos = leaderTbl.PathEndPos( leader, leaderTbl ) -- go where leader is going
 
 -- a new goal at most every 0.25 to 0.5s, as now
 if data.NextNewPath < CurTime() then
@@ -340,7 +341,7 @@ if data.NextNewPath < CurTime() then
 end
 local status
 if data.request and data.request.pos then
-    data.request.lookAlong = not seeEnemy
+    data.request.lookAlongPath = not seeEnemy
     status = myTbl.PathTo( self, myTbl, data.request )
 
 end

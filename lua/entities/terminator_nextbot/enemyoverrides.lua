@@ -105,10 +105,7 @@ end
 
 ENT.IsBeyondFog = isBeyondFog
 
-local function pals( ent1, ent2 )
-    return ent1.isTerminatorHunterChummy == ent2.isTerminatorHunterChummy
-
-end
+local pals = terminator_Extras.SharedBrain.Pals
 
 --[[------------------------------------
     Name: ENT:enemyBearingToMeAbs
@@ -1304,7 +1301,8 @@ function ENT:GetOtherHuntersProbableEntrance()
     end
     -- no other long paths! just avoid the other guys if we can
     for _, hunter in RandomPairs( otherHunters ) do
-        if not IsValid( hunter ) then continue end
+        -- a gunship's an ally too, where it hovers is nobody's way in
+        if not IsValid( hunter ) or not hunter.isTerminatorHunterBased then continue end
         if hunter.IsSeeEnemy and IsValid( hunter:GetEnemy() ) then
             -- between hunter and enemy
             return ( hunter:GetPos() + hunter:GetEnemy():GetPos() ) / 2
@@ -1316,128 +1314,9 @@ function ENT:GetOtherHuntersProbableEntrance()
     end
 end
 
-do
-    local debugging = GetConVar( "term_debughearing" ):GetBool()
-    cvars.AddChangeCallback( "term_debughearing", function( _name, _old, new )
-        debugging = tobool( new )
-
-    end )
-
-    local function hearingDebugPrint( ... )
-        if not debugging then return end
-        permaPrint( "debughearing: " .. ... )
-
-    end
-
-    -- bots tune out things that make noise constantly
-    -- scores decay, so they measure how often something makes noise
-    -- a one off noise scores 1, so it always gets investigated
-    local boredomHalfLife = 30
-    local boredomIgnoreStart = 3 -- quieter than this, always investigate
-    local boredomIgnoreAlways = 8 -- noisier than this, never investigate
-    local boredomWeight = 1 -- a normal, boring noise
-    local boredomValuableWeight = 0.25 -- gunshots and the like, barely habituate
-    local boredomForget = 0.1 -- drop records that decayed below this
-    local boredomPruneDelay = 60
-
-    local function decayedBoredom( rec, now )
-        return rec.score * 0.5 ^ ( ( now - rec.lastHeard ) / boredomHalfLife )
-
-    end
-
-    local function pruneBoredom( self, heardCounts, now )
-        if ( self.nextBoredomPrune or 0 ) > now then return end
-        self.nextBoredomPrune = now + boredomPruneDelay
-
-        for id, rec in pairs( heardCounts ) do
-            if decayedBoredom( rec, now ) < boredomForget then
-                heardCounts[id] = nil
-
-            end
-        end
-    end
-
-    --[[------------------------------------
-        Name: ENT:SaveSoundHint
-        Desc: Remembers a sound for the bot to go investigate, replacing the last one.
-            Emitters that make noise too often get tuned out, their sounds are dropped here.
-            Players/npcs/nextbots are always worth hearing, they never get tuned out.
-        Arg1: Vector | source | Where the sound came from.
-        Arg2: bool | valuable | Worth caring about? Never goes stale, and barely habituates.
-        Arg3: Entity | emitter | What made the sound. Optional, no emitter means no habituation.
-        Ret1:
-    --]]------------------------------------
-    function ENT:SaveSoundHint( source, valuable, emitter )
-        local now = CurTime()
-
-        if IsValid( emitter ) then
-            -- from someone on my team? ignore this sound
-            if pals( self, emitter ) then
-                return
-
-            -- not from a player or npc? ignore this emitter if its spamming sounds
-            elseif not ( isPlayer( emitter ) or isNextbotOrNpcEnt( emitter ) ) then
-                local heardCounts = self.heardThingCounts
-                local id = emitter:GetCreationID()
-
-                local rec = heardCounts[id]
-                if rec then
-                    rec.score = decayedBoredom( rec, now )
-
-                else
-                    rec = { score = 0 }
-                    heardCounts[id] = rec
-
-                end
-                rec.score = rec.score + ( valuable and boredomValuableWeight or boredomWeight )
-                rec.lastHeard = now
-
-                pruneBoredom( self, heardCounts, now )
-
-                local ignoreChance = ( rec.score - boredomIgnoreStart ) / ( boredomIgnoreAlways - boredomIgnoreStart )
-                if ignoreChance > 0 and math.random() < ignoreChance then return end
-
-            end
-        end
-
-        if debugging then -- only do string assembly if debugging
-            hearingDebugPrint( tostring( self ) .. " heard " .. tostring( emitter ) )
-            local color = Color( 200, 200, 200, 50 )
-            if valuable then
-                color:SetUnpacked( 0, 255, 0, 100 )
-
-            end
-            debugoverlay.Line( self:GetPos(), source, 5, color, true )
-
-        end
-
-        local soundHint = {}
-        soundHint.emitter = emitter
-        soundHint.source = source
-        soundHint.valuable = valuable
-        soundHint.time = now
-
-        self.lastHeardSoundHint = soundHint
-
-    end
-
-    --[[------------------------------------
-        Name: ENT:validSoundHint
-        Desc: Is the last heard sound hint still worth chasing?
-            Sounds from emitters we've tuned out never get stored, see SaveSoundHint.
-        Arg1:
-        Ret1: bool | true if the hint is worth following. false if there's no hint, or a non-valuable one went stale.
-    --]]------------------------------------
-    function ENT:validSoundHint()
-        local hint = self.lastHeardSoundHint
-        if not hint then return false end
-
-        if not hint.valuable and ( CurTime() - hint.time ) > 10 then return false end
-
-        return true
-
-    end
-end
+-- SaveSoundHint, validSoundHint and InitializeListening, what it remembers hearing, see terminator_sharedbrain/sv_hearing.lua
+terminator_Extras.SharedBrain.Include( ENT, "hearing" )
+ENT.CanHearStuff = true -- false and the alerter never tells it anything
 
 --[[------------------------------------
     Name: ENT:RegisterForcedEnemyCheckPos
@@ -1555,65 +1434,9 @@ function ENT:HandleFakeCrouching( data, enemy )
     end
 end
 
-local coroutine_isyieldable = coroutine.isyieldable
-local coroutine_yield = coroutine.yield
-
---[[------------------------------------
-    Name: ENT:GetNearbyAllies
-    Desc: Living bots on our team within InformRadius, excluding ourselves.
-        Returns a table cached for 2 seconds, don't mutate it, copy it first.
-        The bots in it are not revalidated, an ally can die within those 2 seconds, so IsValid them.
-        Not all of them are terminators, the strider's on the combine team too, check isTerminatorHunterBased before calling a terminator's methods on one.
-    Ret1: table | Sequential list of ally entities. Empty if InformRadius is 0.
---]]------------------------------------
-function ENT:GetNearbyAllies()
-    local cache = self.term_NearbyAlliesCache
-    if cache then return cache end
-
-    -- more optimized on x64
-    local yieldable = coroutine_isyieldable and coroutine_isyieldable() or false
-
-    if yieldable then
-        coroutine_yield()
-
-    end
-
-    local myTbl = entMeta.GetTable( self )
-
-    local allies = {}
-    local informRad = myTbl.InformRadius
-
-    if informRad > 0 then
-        local myPos = self:GetPos()
-        -- first chunk of the class, terminator_nextbot_slower becomes terminator
-        -- for stuff based off this with stuff that doesnt start with terminator_
-        -- pals() does the real filtering, this only narrows the ents scan
-        local classNameStart = string.match( self:GetClass(), "^(.-)_" )
-        for i, ent in ipairs( ents.FindByClass( classNameStart .. "*" ) ) do
-            if yieldable and i % 20 == 19 then
-                coroutine_yield()
-
-            end
-            if ent == self or not pals( self, ent ) or myPos:DistToSqr( ent:GetPos() ) > informRad^2 then continue end
-            table.insert( allies, ent )
-
-        end
-    end
-
-    myTbl.term_NearbyAlliesCache = allies
-    local invalidateDelay = 2
-    if self.IsFodder then
-        invalidateDelay = 4
-
-    end
-    timer.Simple( invalidateDelay, function()
-        if not IsValid( self ) then return end
-        myTbl.term_NearbyAlliesCache = nil
-
-    end )
-    return allies
-
-end
+-- GetNearbyAllies, bots on its team nearby, see terminator_sharedbrain/sv_allies.lua
+terminator_Extras.SharedBrain.Include( ENT, "allies" )
+ENT.InformRadius = 20000 -- how far away can we share info with "allies"
 
 -- ignore enemies that aren't taking damage!
 -- this is reset in damageandhealth when bots are damaged
@@ -1915,12 +1738,6 @@ do
     end )
 end
 
-
-function ENT:InitializeListening( myTbl )
-    if not myTbl.CanHearStuff then return end
-    terminator_Extras.RegisterListener( self )
-
-end
 
 --[[-------------------------------------
     Name: ENT:TimeSinceEnemySpotted

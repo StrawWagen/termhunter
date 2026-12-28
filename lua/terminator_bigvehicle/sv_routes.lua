@@ -1142,7 +1142,7 @@ local function relax( search, node, g, previous, path )
 end
 
 local function noRoute( status )
-    return { status = status, points = {}, cost = 0, keys = {}, versions = {} }
+    return { status = status, points = {}, cost = 0, segKeys = {}, versions = {} }
 
 end
 
@@ -1216,7 +1216,7 @@ local function routePoints( search, target )
 
     local startChunk = search.startChunk
     local points = { Vector( search.from ), spotPos( body, startChunk, search.startIndex ) }
-    local keys = { startChunk.key, startChunk.key }
+    local segKeys = { startChunk.key, startChunk.key }
     local versions = { [startChunk.key] = startChunk.builtAt }
     for i = #moves, 1, -1 do
         local move = moves[i]
@@ -1236,16 +1236,16 @@ local function routePoints( search, target )
         versions[walked.key] = walked.builtAt
         for _, point in ipairs( path ) do
             points[#points + 1] = Vector( point )
-            keys[#points] = walked.key
+            segKeys[#points] = walked.key
 
         end
     end
     if target == search.goalNode then
         points[#points + 1] = Vector( search.to )
-        keys[#points] = keys[#points - 1]
+        segKeys[#points] = segKeys[#points - 1]
 
     end
-    return points, keys, versions
+    return points, segKeys, versions
 
 end
 
@@ -1293,7 +1293,7 @@ end
     @param costs table or nil, your own, [chunkKey] = extra, moving through that chunk costs 1 + extra times more
         every extra 0 or more, the estimate needs it. Your own, so one body's lessons never reroute another.
     @param stillWanted function or nil, asked after every yield, false and it stops, "cancelled"
-    @return table, { status, points, cost, keys, versions }
+    @return table, { status, points, cost, segKeys, versions }
         status, "found", all the way to a spot near to.
             "partial", to the end of what's built that looks cheapest, it's asked for what's past there.
             "pending", nothing's built where it starts, it's asked for that.
@@ -1301,7 +1301,7 @@ end
             "cancelled", stillWanted said no part way.
         points, Vectors from from to to, or to where a partial route stops, the turns only, empty when there's no route.
         cost, of the points, 0 when there are none.
-        keys, [i] = the key of the chunk walked through to reach points[i], for a costs table, see routes.ChunkKeyAt.
+        segKeys, [i] = the key of the chunk walked through to reach points[i], for a costs table, see routes.ChunkKeyAt.
         versions, [key] = each of those chunks' routes.ChunkBuiltAt as the search read it, a different one now, the route's out of date there.
 ---]]
 function routes.Route( name, from, to, costs, stillWanted )
@@ -1362,15 +1362,15 @@ function routes.Route( name, from, to, costs, stillWanted )
     if timing.On then timing.Work( "routes.Route", opened ) end
     local result
     if found then
-        local points, keys, versions = routePoints( search, goalNode )
-        result = { status = "found", points = points, cost = gScore[goalNode], keys = keys, versions = versions }
+        local points, segKeys, versions = routePoints( search, goalNode )
+        result = { status = "found", points = points, cost = gScore[goalNode], segKeys = segKeys, versions = versions }
 
     else
         expandStubs( body, stubs )
         local best = stubs[1]
         if best then
-            local points, keys, versions = routePoints( search, best )
-            result = { status = "partial", points = points, cost = gScore[best], keys = keys, versions = versions }
+            local points, segKeys, versions = routePoints( search, best )
+            result = { status = "partial", points = points, cost = gScore[best], segKeys = segKeys, versions = versions }
 
         else
             result = noRoute( "none" )
@@ -1402,7 +1402,7 @@ routes.Route = timing.Wrap( "routes.Route", routes.Route )
             multiplier, number, what moving through its chunk costs, open ground is lowest, see weights in routes.Register.
         costs, table, optional, your own extra cost per chunk, as routes.Route's.
         stillWanted, function, optional, as routes.Route's.
-    @return table, { status, pos, points, cost, keys, versions }, as routes.Route's, pos the place picked
+    @return table, { status, pos, points, cost, segKeys, versions }, as routes.Route's, pos the place picked
         status, "found", "pending" when nothing's built where it starts, "none" when nothing reached scored, "cancelled".
 ---]]
 function routes.Flood( name, args )
@@ -1448,8 +1448,8 @@ function routes.Flood( name, args )
 
     local result
     if best then
-        local points, keys, versions = routePoints( search, best )
-        result = { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], keys = keys, versions = versions }
+        local points, segKeys, versions = routePoints( search, best )
+        result = { status = "found", pos = Vector( best.pos ), points = points, cost = gScore[best], segKeys = segKeys, versions = versions }
 
     else
         result = noRoute( "none" )
@@ -1463,7 +1463,7 @@ routes.Flood = timing.Wrap( "routes.Flood", routes.Flood )
 
 --[[---
     routes.ChunkKeyAt
-    @desc The key of the body's chunk pos is in, for a costs table. A route's keys are these.
+    @desc The key of the body's chunk pos is in, for a costs table. A route's segKeys are these.
     @param name string, the body's, see Register
     @param pos Vector
     @return number
@@ -1477,7 +1477,7 @@ end
     routes.ChunkBuiltAt
     @desc When the body's chunk was last built, nil once it's gone. Not what a route's versions says it read, the route's out of date there.
     @param name string, the body's, see Register
-    @param key number, a route's keys are these, see routes.ChunkKeyAt
+    @param key number, a route's segKeys are these, see routes.ChunkKeyAt
     @return number or nil, CurTime
 ---]]
 function routes.ChunkBuiltAt( name, key )
@@ -1490,7 +1490,7 @@ end
     routes.ChunkBounds
     @desc The corners of the body's chunk, built or not.
     @param name string, the body's, see Register
-    @param key number, a route's keys are these, see routes.ChunkKeyAt
+    @param key number, a route's segKeys are these, see routes.ChunkKeyAt
     @return Vector, Vector, mins and maxs
 ---]]
 function routes.ChunkBounds( name, key )
@@ -1515,33 +1515,14 @@ function routes.MoveOk( name, a, b )
 end
 
 --[[---
-    routes.HeldAlong
-    @desc Whether the body could be held all along the straight line from a to b, the spot nearest every step along it in an island, see Spots.
-        Only what's baked, a chunk not built yet holds nothing. Strict on purpose, a line that grazes the edge of what holds it isn't held.
-        No traces, nothing scored, a few lookups a step, the path follower asks it of every corner it looks past.
-    @param name string, the body's, see Register
-    @param a Vector, where the body is, held already, it's left off
+    routes.InSight
+    @desc Whether nothing solid's on the line between a and b, traced both ways, the check that ties a place to its spot, see attach.
+    @param a Vector
     @param b Vector
     @return bool
 ---]]
-function routes.HeldAlong( name, a, b )
-    local body = bodyNamed( name )
-    local spacing, perSide, chunks = body.spacing, body.perSide, body.chunks
-    local ax, ay, az = a:Unpack()
-    local bx, by, bz = b:Unpack()
-    local dx, dy, dz = bx - ax, by - ay, bz - az
-    local steps = math.ceil( math.sqrt( dx * dx + dy * dy + dz * dz ) / spacing )
-    for step = 1, steps do
-        local t = step / steps
-        local sx = math_floor( ( ax + dx * t ) / spacing + 0.5 )
-        local sy = math_floor( ( ay + dy * t ) / spacing + 0.5 )
-        local sz = math_floor( ( az + dz * t ) / spacing + 0.5 )
-        local cx, cy, cz = math_floor( sx / perSide ), math_floor( sy / perSide ), math_floor( sz / perSide )
-        local chunk = chunks[chunkKey( cx, cy, cz )]
-        if not chunk or not chunk.island[localIndex( body, sx - cx * perSide, sy - cy * perSide, sz - cz * perSide )] then return false end
-
-    end
-    return true
+function routes.InSight( a, b )
+    return inSight( a, b )
 
 end
 

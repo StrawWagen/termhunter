@@ -37,8 +37,9 @@ local flagColors = {
     @desc The body's routes as a pathfinder for the path follower, see Pathfinders in terminator_paths.lua.
     @param name string, the body's routes, see routes.Register
     @param args table
-        arrived, reached, functions, optional, a body that stands off what holds it measures closeness its own way, see Pathfinders.
-        onStuck, function( ent ), optional, the body's getting nowhere, see OnStuck in Pathfinders.
+        reachedGoal, reachedPoint, functions, optional, a body that stands off what holds it measures closeness its own way, see Pathfinders.
+        legSpeed, function( ent, from, to ), optional, how fast the body'd go along a stretch, see LegSpeed in Pathfinders.
+        onPathStuck, function( ent ), optional, the body's getting nowhere, see OnPathStuck in Pathfinders.
         cfg, table, optional, the follower's numbers that differ, see Paths.Defaults.
     @param pathfinder table or nil, one New made before, refilled in place, so a save reaches bodies already out
     @return table, the pathfinder, hand it to Paths.Init
@@ -62,22 +63,27 @@ function routePathfinder.New( name, args, pathfinder )
 
     end
 
-    -- across a street too wide for it, the line's in the air, nothing in the way, and nothing holding it
-    function pathfinder.HeldAlong( _, pos, to )
-        return routes.HeldAlong( name, pos, to )
+    -- from its eyes, to where its eyes would be there, a corner's where its body would be, not the floor under it
+    -- GetShootPos where the body has one, a terminator's is its head
+    function pathfinder.CanSeePoint( ent, pos )
+        local myPos = ent:GetPos()
+        local eyes = ent.GetShootPos and ent:GetShootPos() or myPos
+        return routes.InSight( eyes, pos + ( eyes - myPos ) )
 
     end
 
-    pathfinder.Arrived = args.arrived
-    pathfinder.Reached = args.reached
+    pathfinder.ReachedGoal = args.reachedGoal
+    pathfinder.ReachedPoint = args.reachedPoint
+    pathfinder.LegSpeed = args.legSpeed
 
     -- any chunk still ahead built over since the build read it, or gone, behind it doesn't matter
     function pathfinder.Changed( _, plan )
-        local found = plan.found
-        local keys, versions = found.keys, found.versions
+        local path = plan.path
+        local segKeys = path.segKeys
+        local versions = path.versions
         local last
-        for i = math.max( plan.index, 1 ), #keys do
-            local key = keys[i]
+        for i = plan.passedIndex + 1, #segKeys do
+            local key = segKeys[i]
             if key ~= last then
                 local at = routes.ChunkBuiltAt( name, key )
                 if not at or at ~= versions[key] then return true end
@@ -95,10 +101,10 @@ function routePathfinder.New( name, args, pathfinder )
 
     end
 
-    local onStuck = args.onStuck
-    function pathfinder.OnStuck( ent, pos, approach )
+    local onPathStuck = args.onPathStuck
+    function pathfinder.OnPathStuck( ent, pos, approach )
         refreshAround( pos, approach )
-        if onStuck then onStuck( ent ) end
+        if onPathStuck then onPathStuck( ent ) end
 
     end
 

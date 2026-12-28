@@ -1,32 +1,10 @@
 terminator_Extras = terminator_Extras or {}
 
--- the engine's ai convars, as every big vehicle's brain asks them, the strider, the gunship, the rescue heli
+-- the timer every big vehicle's brain thinks on, the strider, the gunship, the rescue heli
 -- their brains run on timers of their own, so nothing the engine does for its npcs stops them, see thinking.Start
+-- the ai convars they ask are every bot's, ENT:DisabledThinking and ENT:IgnoringPlayers, see terminator_sharedbrain/sv_thinking.lua
 local thinking = terminator_Extras.bigVehicleThinking or {}
 terminator_Extras.bigVehicleThinking = thinking
-
-local aiDisabled = GetConVar( "ai_disabled" )
-local ignorePlayers = GetConVar( "ai_ignoreplayers" )
-
---[[---
-    thinking.AiDisabled
-    @desc Whether ai_disabled is on, every npc stands frozen, a brain should skip its think and hold still too.
-    @return bool
----]]
-function thinking.AiDisabled()
-    return aiDisabled:GetBool()
-
-end
-
---[[---
-    thinking.IgnoringPlayers
-    @desc ai_ignoreplayers, as every npc respects it, it doesn't fight, rage at or listen for players.
-    @return bool
----]]
-function thinking.IgnoringPlayers()
-    return ignorePlayers:GetBool()
-
-end
 
 local vecZero = Vector( 0, 0, 0 )
 
@@ -53,7 +31,7 @@ function thinking.Start( ent, seconds, think, frozen )
 
         end
         if ent:Health() <= 0 then return end
-        if thinking.AiDisabled() then
+        if ent:DisabledThinking() then
             ent:SetLocalVelocity( vecZero )
             if frozen then frozen( ent ) end
             return

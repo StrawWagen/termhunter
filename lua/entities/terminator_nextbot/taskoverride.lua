@@ -1,9 +1,10 @@
 local entMeta = FindMetaTable( "Entity" )
 
--- the runner, StartTask, RunTask, TaskComplete and the rest, is terminator_Extras.Tasks, shared with anything that has tasks, see autorun/server/terminator_tasks.lua
--- what's here is the terminator's own, how its task list is built, see SetupTasks
 local Tasks = terminator_Extras.Tasks
-Tasks.Attach( ENT )
+
+-- the runner, StartTask, RunTask, SetupTasks and the rest, shared with anything that has tasks, see terminator_sharedbrain/sv_tasks.lua
+-- everything below is the terminator's own fit for it, its default tasks are DoDefaultTasks in shared.lua
+terminator_Extras.SharedBrain.Include( ENT, "tasks" )
 
 -- dump task info on +use
 -- only dump task history when the task debugger is true
@@ -101,47 +102,6 @@ ENT.MyClassTask = nil
 -- see readme for a nearly full list of possible callbacks
 
 ENT.MyBlockedClassTasks = nil
-
--- handles adding class tasks
--- DO NOT OVERRIDE THIS ONE, OVERRIDE THE ENT.MyClassTask ABOVE INSTEAD
--- searches entire base class tree, setting up the ENT.MyClassTask of every class in the tree
--- DO NOT OVERRIDE THESE
-function ENT:DoClassTasks( myTbl )
-    Tasks.AddClassTasks( self.TaskList, myTbl.GetAllBaseClasses( self, myTbl ) )
-
-end
-
---[[------------------------------------
-    Name: ENT:SetupTasks
-    Desc: Sets up all tasks for the entity, then starts them.
-    add .StartsOnInitialize = true to task tbl to make it start on spawn.
-    Override at your own risk.
-    Ret1:
---]]------------------------------------
-function ENT:SetupTasks( myTbl )
-    myTbl.DoDefaultTasks( self ) -- terminator tasks, so everything can use the same enemy handler, shooting handler, etc
-
-    myTbl.DoCustomTasks( self, myTbl.TaskList ) -- override terminator tasks, create a new brain
-    myTbl.DoClassTasks( self, myTbl ) -- adds class-specific behaviour for every class in the baseclass tree
-
-    local taskListStatic = myTbl.m_TaskList
-    for k, v in pairs( myTbl.TaskList ) do
-        taskListStatic[k] = v
-
-    end
-
-    if Tasks.Debugging() then
-        for taskName, taskDat in pairs( myTbl.TaskList ) do
-            if taskDat.StopsWhenPlayerControlled and string.StartsWith( taskName, "movement_" ) then
-                ErrorNoHaltWithStack( "movement task, " .. taskName .. " initialized with unnecessary taskDat.StopsWhenPlayerControlled" )
-
-            end
-        end
-    end
-
-    Tasks.Startup( self )
-
-end
 
 --[[------------------------------------
     Name: NEXTBOT:AddTask

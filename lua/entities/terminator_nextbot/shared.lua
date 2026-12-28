@@ -135,7 +135,6 @@ ENT.MoveSpeed = 300
 ENT.RunSpeed = 550 -- bit faster than players... in a straight line
 ENT.AccelerationSpeed = 3000
 ENT.DeathDropHeight = 2000 -- not afraid of heights
-ENT.InformRadius = 20000 -- how far away can we share info with "allies"
 ENT.AwarenessCheckRange = 1500 -- used by weapon searching too if wep search radius is <= this
 
 ENT.CanUseStuff = true -- flatly stops this bot :Use()-ing stuff.
@@ -180,9 +179,6 @@ ENT.Term_FootstepMsReductionPerUnitSpeed = 0.6
 
 -- enable/disable spokenlines logic
 ENT.CanSpeak = false
-
--- enable/disable hearing things
-ENT.CanHearStuff = true
 
 ENT.DuelEnemyDist = 700 -- dist to move from flank or follow enemy(pathfinding tasks), to duel enemy(pathfindingless movement)
 ENT.MaxRunningGunningDist = 5000 -- max dist to shoot while running, set to false to ignore speed when shooting
@@ -2077,9 +2073,7 @@ function ENT:Initialize()
 
     local myTbl = self:GetTable()
 
-    myTbl.heardThingCounts = {} -- so we can ignore stuff that's distracted us alot
-
-    -- before the base class, so anything running or adding tasks early finds the runner's tables, SetupTasks fills and starts them below
+    -- before the base class, so anything running or adding tasks early finds the runner's tables, SetupTasks fills them and Tasks.Startup starts them, below
     terminator_Extras.Tasks.Init( self )
 
     BaseClass.Initialize( self )
@@ -2126,6 +2120,7 @@ function ENT:Initialize()
     myTbl.LineOfSightMask = myTbl.LineOfSightMask or LineOfSightMask
 
     myTbl.SetupTasks( self, myTbl )
+    terminator_Extras.Tasks.Startup( self )
     myTbl.RunTask( self, "OnPreCreated" )
 
 
@@ -2577,6 +2572,86 @@ local function isQuelled( self, myTbl, data, myPos, currentNav )
     data.quelledTime = data.quelledTime + sinceLastCheck
     return true
 
+end
+
+-- inform_handler, telling allies where the enemy is, see terminator_sharedbrain/sv_inform.lua
+terminator_Extras.SharedBrain.Include( ENT, "inform" )
+
+--[[------------------------------------
+    Name: ENT:ReceiveInform
+    Desc: Another bot told it where an enemy is, see terminator_sharedbrain/sv_inform.lua for informData.
+        It hunts them too, from where it heard, unless it's busy with someone it sees, or someone it cares about more.
+    Arg1: table | informData |
+--]]------------------------------------
+function ENT:ReceiveInform( informData )
+    local enemy = informData.enemy
+    local pos = informData.pos
+    local shootPos = informData.shootPos
+    local senderPos = informData.senderPos
+    local sender = informData.sender
+
+    if not senderPos or not IsValid( enemy ) then return end
+    local myTbl  = entMeta.GetTable( self )
+
+    local lastIntercept = myTbl.lastInterceptTime
+    if lastIntercept and lastIntercept > ( CurTime() - 1 ) then return end -- dont do laggy intercept recieves too ofen
+
+    local realEnemy = myTbl.GetEnemy( self )
+
+    if realEnemy == enemy then
+        if myTbl.IsSeeEnemy then return end -- we are already attacking this guy! dont wast perf!
+
+    elseif IsValid( realEnemy ) then
+        -- only for someone new, the same enemy ties with itself and the inform would never get through
+        local _, priorityOfCurr = myTbl.TERM_GetRelationship( self, myTbl, realEnemy )
+        local _, priorityOfNew = myTbl.TERM_GetRelationship( self, myTbl, enemy )
+        if priorityOfCurr >= priorityOfNew then return end -- dont care about low priority enemies if we already fighting something decent
+
+    end
+
+    local reachable = myTbl.areaIsReachable( self, terminator_Extras.getNearestNav( pos ) )
+    if not reachable then -- cant reach?
+        if not IsValid( sender ) then return end -- outdated
+        if not sender.IsFodder then return end -- they're smart, maybe will have good data later
+
+        sender:RunTask( "GaveGarboInform", self ) -- tell the sender to stop telling me stuff!
+        return
+
+    end
+
+    -- it made another terminator mad! it makes me mad!
+    myTbl.MakeFeud( self, enemy )
+
+    myTbl.EnemyLastPos = pos or myTbl.EnemyLastPos
+    myTbl.LastEnemyShootPos = shootPos or myTbl.LastEnemyShootPos
+
+    myTbl.interceptPeekTowardsEnemy  = myTbl.CanSeePosition( self, enemy, myTbl, entMeta.GetTable( enemy ) ) and math.random( 1, 100 ) < 75
+    myTbl.lastInterceptTime          = CurTime()
+    myTbl.lastInterceptPos           = pos
+    myTbl.lastInterceptReachable     = reachable
+
+    myTbl.RegisterForcedEnemyCheckPos( self, enemy )
+
+    local enemVel = enemy:GetVelocity()
+    local velLeng = enemVel:LengthSqr()
+
+    -- they arent moving, just go the opposite side of them!
+    if velLeng < 5^2 then
+        local enemDir = -terminator_Extras.dirToPos( enemy:GetPos(), senderPos )
+        myTbl.lastInterceptDir = enemDir
+
+    -- they moving fast in one direction!
+    elseif velLeng > 50^2 then
+        local enemVelFlat = enemVel * Vector( 1, 1, 0 )
+        myTbl.lastInterceptDir = ( enemVelFlat ):GetNormalized()
+
+    -- they are moving a bit, go left or right
+    else
+        local enemDir = terminator_Extras.dirToPos( self:GetPos(), enemy:GetPos() )
+        local upOrDown = { 1, -1 }
+        myTbl.lastInterceptDir = enemDir:Cross( Vector( 0, 0, table.Random( upOrDown ) ) )
+
+    end
 end
 
 function ENT:DoDefaultTasks()
@@ -3433,167 +3508,8 @@ function ENT:DoDefaultTasks()
             end,
         },
         -- tell our buddies on the same .isTerminatorHunterChummy "team", in a radius of .InformRadius, about our shared enemies!
-        ["inform_handler"] = {
-            StartsOnInitialize = true,
-            OnStart = function( self, data )
-                data.MaxGarboInforms = 25
-                data.GarboInformCount = 0
-                data.NeedsToDoInform = nil
-                data.Inform = function( enemy, pos, senderPos )
-                    local myTbl = entMeta.GetTable( self )
-                    data.NeedsToDoInform = { -- make sure the actual informing happens inside coroutine
-                        enemy = enemy,
-                        pos = pos,
-                        shootPos = myTbl.EntShootPos( self, enemy ),
-                        senderPos = senderPos,
-                        sender = self
-                    }
-                end
-            end,
-            EnemyFound = function( self, data, newEnemy, sinceLastFound )
-                if data.GarboInformCount >= data.MaxGarboInforms then return end
-                if sinceLastFound < 5 then return end
-
-                local myTbl  = entMeta.GetTable( self )
-                data.Inform( newEnemy, myTbl.EntShootPos( self, newEnemy ), self:GetPos() )
-                data.EnemyPosInform = CurTime() + math.Rand( 5, 10 )
-
-            end,
-            OnKilled = function( self, data, attacker, inflictor )
-                -- always inform when we die
-                local myTbl  = entMeta.GetTable( self )
-                local enemy = myTbl.GetEnemy( self )
-                if not ( attacker == enemy or inflictor == enemy ) then -- stealth kill, don't tell enemy, just play a sound
-                    sound.EmitHint( SOUND_COMBAT, self:GetPos(), 120, 1, self )
-
-                elseif IsValid( enemy ) then
-                    -- BehaveUpdatePriority usually sends these, but we're dead, we'll never tick again
-                    data.Inform( enemy, myTbl.EntShootPos( self, enemy ), self:GetPos() )
-                    local informData = data.NeedsToDoInform
-                    data.NeedsToDoInform = nil
-
-                    for _, ally in ipairs( self:GetNearbyAllies() ) do
-                        if not IsValid( ally ) or not ally.isTerminatorHunterBased then continue end
-                        ally:RunTask( "InformReceive", informData )
-
-                    end
-                end
-            end,
-            BehaveUpdatePriority = function( self, data, interval )
-                if data.GarboInformCount >= data.MaxGarboInforms then return end
-                if data.EnemyPosInform and data.EnemyPosInform > CurTime() then return end
-
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl.IsSeeEnemy then return end
-
-                local enemy = myTbl.GetEnemy( self )
-                if not IsValid( enemy ) then return end
-
-                coroutine_yield()
-
-                if data.NeedsToDoInform then -- do this within the coroutine
-                    if not IsValid( data.NeedsToDoInform.enemy ) then return end -- outdated
-
-                    for _, ally in ipairs( self:GetNearbyAllies() ) do
-                        coroutine_yield()
-                        if not IsValid( ally ) or not ally.isTerminatorHunterBased then continue end
-                        ally:RunTask( "InformReceive", data.NeedsToDoInform )
-
-                    end
-
-                    data.NeedsToDoInform = nil
-                    return
-
-                end
-
-                local add
-                if myTbl.IsFodder then
-                    add = math.Rand( 5, 10 )
-
-                else
-                    add = math.Rand( 2, 5 )
-
-                end
-
-                data.EnemyPosInform = CurTime() + add
-                data.Inform( enemy, myTbl.EntShootPos( self, enemy ), self:GetPos() )
-
-            end,
-            InformReceive = function( self, data, informData )
-                local enemy = informData.enemy
-                local pos = informData.pos
-                local shootPos = informData.shootPos
-                local senderPos = informData.senderPos
-                local sender = informData.sender
-
-                if not senderPos or not IsValid( enemy ) then return end
-                local myTbl  = entMeta.GetTable( self )
-
-                local lastIntercept = myTbl.lastInterceptTime
-                if lastIntercept and lastIntercept > ( CurTime() - 1 ) then return end -- dont do laggy intercept recieves too ofen
-
-                local realEnemy = myTbl.GetEnemy( self )
-
-                if realEnemy == enemy then
-                    if myTbl.IsSeeEnemy then return end -- we are already attacking this guy! dont wast perf!
-
-                elseif IsValid( realEnemy ) then
-                    -- only for someone new, the same enemy ties with itself and the inform would never get through
-                    local _, priorityOfCurr = myTbl.TERM_GetRelationship( self, myTbl, realEnemy )
-                    local _, priorityOfNew = myTbl.TERM_GetRelationship( self, myTbl, enemy )
-                    if priorityOfCurr >= priorityOfNew then return end -- dont care about low priority enemies if we already fighting something decent
-
-                end
-
-                local reachable = myTbl.areaIsReachable( self, terminator_Extras.getNearestNav( pos ) )
-                if not reachable then -- cant reach?
-                    if not IsValid( sender ) then return end -- outdated
-                    if not sender.IsFodder then return end -- they're smart, maybe will have good data later
-
-                    sender:RunTask( "GaveGarboInform", self ) -- tell the sender to stop telling me stuff!
-                    return
-
-                end
-
-                -- it made another terminator mad! it makes me mad!
-                myTbl.MakeFeud( self, enemy )
-
-                myTbl.EnemyLastPos = pos or myTbl.EnemyLastPos
-                myTbl.LastEnemyShootPos = shootPos or myTbl.LastEnemyShootPos
-
-                myTbl.interceptPeekTowardsEnemy  = myTbl.CanSeePosition( self, enemy, myTbl, entMeta.GetTable( enemy ) ) and math.random( 1, 100 ) < 75
-                myTbl.lastInterceptTime          = CurTime()
-                myTbl.lastInterceptPos           = pos
-                myTbl.lastInterceptReachable     = reachable
-
-                myTbl.RegisterForcedEnemyCheckPos( self, enemy )
-
-                local enemVel = enemy:GetVelocity()
-                local velLeng = enemVel:LengthSqr()
-
-                -- they arent moving, just go the opposite side of them!
-                if velLeng < 5^2 then
-                    local enemDir = -terminator_Extras.dirToPos( enemy:GetPos(), senderPos )
-                    myTbl.lastInterceptDir = enemDir
-
-                -- they moving fast in one direction!
-                elseif velLeng > 50^2 then
-                    local enemVelFlat = enemVel * Vector( 1, 1, 0 )
-                    myTbl.lastInterceptDir = ( enemVelFlat ):GetNormalized()
-
-                -- they are moving a bit, go left or right
-                else
-                    local enemDir = terminator_Extras.dirToPos( self:GetPos(), enemy:GetPos() )
-                    local upOrDown = { 1, -1 }
-                    myTbl.lastInterceptDir = enemDir:Cross( Vector( 0, 0, table.Random( upOrDown ) ) )
-
-                end
-            end,
-            GaveGarboInform = function( self, data, whoWeInformed )
-                data.GarboInformCount = data.GarboInformCount + 1
-
-            end
-        },
+        -- see terminator_sharedbrain/sv_inform.lua, what it does when it's told is ENT:ReceiveInform
+        ["inform_handler"] = terminator_Extras.SharedBrain.InformHandler,
         ["trancebreaking_handler"] = {
             StartsOnInitialize = true,
             OnStart = function( self, data )

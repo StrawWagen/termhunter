@@ -9,17 +9,8 @@ local math = math
 local CurTime = CurTime
 local vecZero = Vector( 0, 0, 0 )
 
-local aiDisabled = GetConVar( "ai_disabled" )
-function ENT:DisabledThinking()
-    return aiDisabled:GetBool()
-
-end
-
-local ignorePlayers = GetConVar( "ai_ignoreplayers" )
-function ENT:IgnoringPlayers()
-    return ignorePlayers:GetBool()
-
-end
+-- DisabledThinking and IgnoringPlayers, the engine's ai convars, see terminator_sharedbrain/sv_thinking.lua
+terminator_Extras.SharedBrain.Include( ENT, "thinking" )
 
 -- see autorun/server/terminator_aicore.lua
 local BOT_COROUTINE_RESULTS = terminator_Extras.BOT_COROUTINE_RESULTS

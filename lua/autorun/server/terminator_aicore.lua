@@ -7,7 +7,7 @@
 -- each thread is { cor, onDone, whenBusy, onDrop } in myTbl.BehaviourThreads, keyed by name, the body makes them, see the terminator's aicore.lua
 -- a thread thrown away mid work goes through AiCore.DropThread, so its onDrop always runs, one that ends itself, DONE_CLEANUP, doesn't need it
 -- a thread yields a BOT_COROUTINE_RESULTS, or nothing to keep going this tick while there's budget
--- the yield trackers watch every resume, see terminator_aicore_profilers.lua, the tasks the threads run are terminator_tasks.lua's
+-- the yield trackers watch every resume, see terminator_aicore_profilers.lua, the tasks the threads run are terminator_sharedbrain/sv_tasks.lua's
 terminator_Extras = terminator_Extras or {}
 
 local AiCore = terminator_Extras.AiCore or {}
