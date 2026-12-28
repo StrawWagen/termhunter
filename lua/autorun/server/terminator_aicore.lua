@@ -73,6 +73,7 @@ local probablyLagging = 60 -- shared path yield budget every bot gets. mitigates
 local budgetEveryoneGets = 2 -- but we let every bot get at least this many patch yields per think, otherwise they stand still forever.
 local budgetAddIfNear = 2 -- if bot near enemy, gets this many more path yields 
 local budgetAddIfNextTo = 5 -- next to, this many more
+local budgetAddIfDueling = 10 -- fighting a player up close, this many on top of that, never unlimited, a whole horde can be dueling
 local lastTick = CurTime()
 local nearDist = 3000
 local nextToDist = 650
@@ -107,7 +108,7 @@ end
     Arg3: number | cur | CurTime(), the body's Think already has it.
     Arg4: number | thresh | Seconds of work this tick, every thread together.
     Arg5: number | distToEnem | Nearer its enemy, more PATHING yields once every bot's together are past probablyLagging.
-    Arg6: bool | dueling | No limit on PATHING yields.
+    Arg6: bool | dueling | It's fighting a player up close, even more PATHING yields.
     Ret1: bool | Whether any thread ran.
 --]]------------------------------------
 function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
@@ -210,7 +211,8 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
                     budgetIGet = budgetIGet + budgetAddIfNear
 
                 end
-                if not dueling and myPathingCostThisTick >= budgetIGet and costThisTick > probablyLagging then -- hack to stop groups of bots from nuking session perf
+                if dueling then budgetIGet = budgetIGet + budgetAddIfDueling end
+                if myPathingCostThisTick >= budgetIGet and costThisTick > probablyLagging then -- hack to stop groups of bots from nuking session perf
                     stoppedFor = "outOfBudget"
                     break
 
