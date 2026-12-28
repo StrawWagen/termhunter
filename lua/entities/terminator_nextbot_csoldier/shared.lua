@@ -1324,1816 +1324,2079 @@ if developer:GetBool() then
 
 end
 
-function ENT:DoCustomTasks( defaultTasks )
-    self.TaskList = {
-        ["enemy_handler"] = defaultTasks["enemy_handler"],
-        ["shooting_handler"] = defaultTasks["shooting_handler"],
-        ["awareness_handler"] = defaultTasks["awareness_handler"],
-        ["reallystuck_handler"] = defaultTasks["reallystuck_handler"],
-
-        ["inform_handler"] = defaultTasks["inform_handler"],
-        ["movement_wait"] = defaultTasks["movement_wait"],
-        ["movement_getweapon"] = defaultTasks["movement_getweapon"],
-        ["movement_followtarget"] = defaultTasks["movement_followtarget"],
-        ["movement_backthehellup"] = defaultTasks["movement_backthehellup"],
-        ["movement_backthehellup_frompos"] = defaultTasks["movement_backthehellup_frompos"],
-
-        ["soldier_fearsounds_handler"] = {
-            StartsOnInitialize = true,
-            StopsWhenPlayerControlled = true,
-            OnStart = function( self, data )
-                data.nextSoundListen = 0
-
-            end,
-            BehaveUpdatePriority = function( self, data )
-                if data.nextSoundListen > CurTime() then return end
-                data.nextSoundListen = CurTime() + math.Rand( 0.5, 1 )
-
-                local scarySound = sound.GetLoudestSoundHint( SOUND_DANGER, entMeta.GetPos( self ) )
-                if not scarySound then return end
-                if not IsValid( scarySound.owner ) then return end
-
-                local myTbl = entMeta.GetTable( self )
-
-                myTbl.KillAllTasksWith( self, "movement" )
-                myTbl.TermSoldier_Decide( self, myTbl, nil, "grenade", scarySound )
-                self:RestartMotionCoroutine()
-
-            end,
-        },
-
-        ["soldier_heat_handler"] = {
-            StartsOnInitialize = true,
-            OnStart = function( self, data )
-                data.nextHeatUpdate = 0
-
-            end,
-            BehaveUpdatePriority = function( self, data )
-                if data.nextHeatUpdate > CurTime() then return end
-                data.nextHeatUpdate = CurTime() + 1
-
-                local myTbl = entMeta.GetTable( self )
-                local faction = myTbl.isTerminatorHunterChummy
-                if myTbl.IsSeeEnemy then
-                    local enemy = myTbl.GetEnemy( self )
-                    if not IsValid( enemy ) then return end
-                    term_Heat.AddToArea( "soldier_enemyseen", faction, getEnemysArea( enemy ), 1 )
-
-                else
-                    term_Heat.AddToArea( "soldier_searched", faction, myTbl.GetCurrentNavArea( self, myTbl ), 1 )
-
-                end
-            end,
-        },
-
-        ["soldier_meleeattack_handler"] = {
-            StartsOnInitialize = true, -- starts on spawn
-            StopsWhenPlayerControlled = true,
-            OnStart = function( self, data )
-                data.NextMeleeAttack = 0
-
-            end,
-            BehaveUpdatePriority = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl.TermSoldier_CanMeleeAttack then
-                    myTbl.TaskComplete( self, "soldier_meleeattack_handler" )
-                    return
-
-                end
-
-                if not myTbl.IsSeeEnemy then return end
-                if myTbl.DistToEnemy > myTbl.TermSoldier_MeleeAttackRange * math.Rand( 1, 1.25) then return end
-
-                if data.NextMeleeAttack > CurTime() then
-                    return
-
-                end
-
-                local delay = ( myTbl.SpecialActions["TermSoldier_Melee"].ratelimit or 1 ) * 1.1
-                data.NextMeleeAttack = CurTime() + delay
-
-                if math.random( 0, 100 ) < 15 then -- dont melee attack every time
-                    return
-
-                end
-
-                myTbl.PreventShooting = true
-                timer.Simple( delay, function()
-                    if not IsValid( self ) then return end
-                    myTbl.PreventShooting = nil
-
-                end )
-                self:TakeAction( "TermSoldier_Melee" )
-
-            end,
-        },
-
-        ["soldier_handler"] = {
-            StartsOnInitialize = true, -- starts on spawn
-            StopsWhenPlayerControlled = true,
-            CanPickupWeapon = function( self, _data, wep )
-                -- whoever dropped it died there, it's bait
-                if posInKillzone( entMeta.GetTable( self ), entMeta.GetPos( wep ) ) then return false end
-
-            end,
-            OnStart = function( self, data )
-                if developer:GetBool() then
-                    permaPrint( LastFileSaveTime )
-
-                end
-                -- custom anim translation support
-                local IdleActivity = ACT_HL2MP_IDLE_PASSIVE
-                data.passiveTranslations = {
-                    [ACT_MP_STAND_IDLE]                 = IdleActivity,
-                    [ACT_MP_WALK]                       = IdleActivity + 1,
-                    [ACT_MP_RUN]                        = IdleActivity + 2,
-                    [ACT_MP_CROUCH_IDLE]                = IdleActivity + 3,
-                    [ACT_MP_CROUCHWALK]                 = IdleActivity + 4,
-                    [ACT_MP_ATTACK_STAND_PRIMARYFIRE]   = IdleActivity + 5,
-                    [ACT_MP_ATTACK_CROUCH_PRIMARYFIRE]  = IdleActivity + 5,
-                    [ACT_MP_RELOAD_STAND]               = IdleActivity + 6,
-                    [ACT_MP_RELOAD_CROUCH]              = IdleActivity + 7,
-                    [ACT_MP_SWIM]                       = IdleActivity + 9,
-                }
-
-                data.nextSquadUpdate = CurTime()
-
-            end,
-            TranslateActivity = function( self, data, act )
-                local myTbl  = entMeta.GetTable( self )
-
-                if self:IsControlledByPlayer() then return end
-                if IsValid( myTbl.GetEnemy( self ) ) then return end
-                if myTbl.IsAngry( self ) then return end
-                if myTbl.TimeSinceEnemySpotted( self, myTbl ) < 4 + ( entMeta.GetCreationID( self ) % 5 ) then return end
-
-                if not myTbl.ShouldWalk( self, myTbl ) and myTbl.ShouldRun( self, myTbl ) then return end
-
-                local translation = data.passiveTranslations[act]
-                if translation then return translation end
-
-            end,
-            BehaveUpdatePriority = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl.HasBrains then return end
-
-                if data.nextSquadUpdate > CurTime() then return end
-                data.nextSquadUpdate = CurTime() + 5
-
-                myTbl.TermSoldier_UpdateSquad( self, myTbl )
-
-            end,
-            -- TODO; death sounds and stuff
-        },
-
-        -- custom movement starter
-        ["movement_handler"] = {
-            StartsOnInitialize = true, -- starts on spawn
-            OnStart = function( self, data )
-                if self.HasBrains then
-                    data.StartTheTask = CurTime() + math.Rand( 0.01, 0.05 ) -- wait a bit before starting this task
-
-                else
-                    data.StartTheTask = CurTime() + math.Rand( 0.1, 0.5 ) -- wait a bit before starting this task
-
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                while data.StartTheTask > CurTime() do
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                end
-                local myTbl  = entMeta.GetTable( self )
-                local canWep, potentialWep = myTbl.canGetWeapon( self )
-                if canWep and self:getTheWeapon( "movement_handler", potentialWep ) then
-                    return
-
-                end
-                myTbl.TermSoldier_Decide( self, myTbl, "movement_handler" )
-
-            end,
-        },
-
-        -- approach enemy or their last known position
-        ["movement_approachenemy"] = {
-            OnStart = function( self, data )
-                data.Unreachable = false
-                data.DontGetWepsForASec = CurTime() + 1
-                data.ApproachAfter = CurTime() + 0.5
-                data.NextPathBuild = 0
-                self:InvalidatePath( "starting approachenemy" )
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local enemy = myTbl.GetEnemy( self )
-
-                local toPos = myTbl.EnemyLastPos
-                if IsValid( enemy ) then
-                    toPos = entMeta.GetPos( enemy )
-
-                end
-
-                coroutine_yield()
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_approachenemy", potentialWep ) then
-                    return
-
-                end
-
-                coroutine_yield()
-
-                local somewhereToPathTo = toPos and not data.Unreachable
-                local canDoNewPath = somewhereToPathTo and myTbl.primaryPathInvalidOrOutdated( self, toPos )
-                if canDoNewPath and data.NextPathBuild < CurTime() then
-
-                    coroutine_yield()
-                    data.NextPathBuild = CurTime() + math.Rand( 0.1, 0.25 )
-                    local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
-                    local posOnNav = snappedResult.pos
-
-                    local reachable = myTbl.areaIsReachable( self, snappedResult.area )
-                    if not reachable then data.Unreachable = true return end
-
-                    myTbl.InvalidatePath( self, "new approachenemy path" )
-                    coroutine_yield()
-
-                    -- try and approach from a different entrance
-                    local otherHuntersHalfwayPoint
-                    if myTbl.HasBrains then
-                        otherHuntersHalfwayPoint = myTbl.GetOtherHuntersProbableEntrance( self )
-
-                    end
-
-                    if otherHuntersHalfwayPoint then
-                        myTbl.SetupFlankingPath( self, posOnNav, snappedResult.area )
-                        if not myTbl.primaryPathIsValid( self ) then data.Unreachable = true return end
-
-                    end
-                    coroutine_yield()
-
-                    if not myTbl.primaryPathIsValid( self ) then
-                        myTbl.SetupPathShell( self, posOnNav )
-                        if not myTbl.primaryPathIsValid( self ) then data.Unreachable = true return end
-
-                    end
-                    coroutine_yield()
-
-                    if myTbl.HasBrains and not myTbl.TermSoldier_Fearless and myTbl.PathCrossesKillzone( self, myTbl ) then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_approachenemy", "killzoneahead" )
-                        return
-
-                    end
-                end
-
-                local result = myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
-
-                coroutine_yield()
-
-                local givenItAChance = data.ApproachAfter < CurTime() -- this schedule didn't JUST start.
-
-                -- get WEAP
-                if not IsValid( myTbl.GetWeapon( self ) ) then
-                    canWep, potentialWep = myTbl.canGetWeapon( self )
-
-                end
-                if canWep and data.DontGetWepsForASec < CurTime() and self:getTheWeapon( "movement_approachenemy", potentialWep, "movement_approachenemy" ) then
-                    return
-
-                elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then -- catch bot bugging out at an unreachable spot or something
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "pathstuck" )
-
-                elseif data.Unreachable then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "enemyunreachable" )
-
-                elseif result == true and not myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "arrivedenemygone" )
-
-                elseif not myTbl.TermSoldier_Fearless and myTbl.IsSeeEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) then
-                    if myTbl.term_ExpensivePath and myTbl.DistToEnemy * 1.15 > myTbl.GetPath( self ):GetLength() then return end -- if it's an important path, dont waste it
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_approachenemy", "approached" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-
-        -- take soft cover, duel enemy
-        ["movement_shootfromcover"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "new shootfromcover path" )
-                data.CurrentTaskGoalPos = nil
-                data.GoalWasEverGood = nil
-                data.GoalPosFailures = 0
-                data.NextNewPath = 0
-                data.NeedsToChangePositions = nil
-                data.OverusedAreaIds = {}
-
-                data.NextTooCloseCheck = CurTime() + 0.25
-                data.LastSpottedDiv = 1 -- increase if you want it to do covering for longer
-                data.NextCoverposFind = 0
-                data.NextThreatsRefresh = 0
-                data.NextAllowedRush = data.NextAllowedRush or CurTime() + 3 -- time until we can rush the enemy again
-                data.cachedAllHardcoverAreas = {}
-
-            end,
-            OnAllyTakingCoverBehindMe = function( self, data )
-                data.NeedsToChangePositions = true
-
-            end,
-            OnKillEnemy = function( self, data )
-                data.killedOurEnemy = true
-
-            end,
-            OnInstantKillEnemy = function( self, data )
-                data.killedOurEnemy = true
-
-            end,
-            OnDamaged = function( self, data ) -- break out of our trance!
-                local myTbl  = entMeta.GetTable( self )
-                if myTbl and myTbl.NothingOrBreakableBetweenEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.2 and myTbl.getLostHealth( self ) >= 5 then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "exposedhurt" )
-                    self:RestartMotionCoroutine()
-
-                end
-            end,
-            BehaveUpdatePriority = function( self, data ) -- bit of a hack, never stand still and "just take enemy shooting us"
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl then return end -- ?????
-                if not myTbl.HasBrains then return end
-                if not myTbl.IsSeeEnemy then return end
-                if myTbl.primaryPathIsValid( self ) then return end
-
+-- a brain of its own, nothing the terminator's list gains later ends up in it
+ENT.MyTasksReplaceBase = true
+ENT.MyTasks = {
+    -- the terminator's, true keeps them
+    ["enemy_handler"] = true,
+    ["shooting_handler"] = true,
+    ["awareness_handler"] = true,
+    ["reallystuck_handler"] = true,
+
+    ["inform_handler"] = true,
+    ["movement_wait"] = true,
+    ["movement_getweapon"] = true,
+    ["movement_followtarget"] = true,
+    ["movement_backthehellup"] = true,
+    ["movement_backthehellup_frompos"] = true,
+
+    ["soldier_fearsounds_handler"] = {
+        StartsOnInitialize = true,
+        StopsWhenPlayerControlled = true,
+        OnStart = function( self, data )
+            data.nextSoundListen = 0
+
+        end,
+        BehaveUpdatePriority = function( self, data )
+            if data.nextSoundListen > CurTime() then return end
+            data.nextSoundListen = CurTime() + math.Rand( 0.5, 1 )
+
+            local scarySound = sound.GetLoudestSoundHint( SOUND_DANGER, entMeta.GetPos( self ) )
+            if not scarySound then return end
+            if not IsValid( scarySound.owner ) then return end
+
+            local myTbl = entMeta.GetTable( self )
+
+            myTbl.KillAllTasksWith( self, "movement" )
+            myTbl.TermSoldier_Decide( self, myTbl, nil, "grenade", scarySound )
+            self:RestartMotionCoroutine()
+
+        end,
+    },
+
+    ["soldier_heat_handler"] = {
+        StartsOnInitialize = true,
+        OnStart = function( self, data )
+            data.nextHeatUpdate = 0
+
+        end,
+        BehaveUpdatePriority = function( self, data )
+            if data.nextHeatUpdate > CurTime() then return end
+            data.nextHeatUpdate = CurTime() + 1
+
+            local myTbl = entMeta.GetTable( self )
+            local faction = myTbl.isTerminatorHunterChummy
+            if myTbl.IsSeeEnemy then
                 local enemy = myTbl.GetEnemy( self )
                 if not IsValid( enemy ) then return end
-                if myTbl.enemyBearingToMeAbs( self, enemy ) > 15 then return end
+                term_Heat.AddToArea( "soldier_enemyseen", faction, getEnemysArea( enemy ), 1 )
 
-                local myPos = entMeta.GetPos( self )
-                local pos
-                local myVel = self:GetVelocity()
-                if myVel:Length() >= 25 then
-                    pos = myPos + myVel:GetNormalized() * 100
+            else
+                term_Heat.AddToArea( "soldier_searched", faction, myTbl.GetCurrentNavArea( self, myTbl ), 1 )
 
-                end
-                if pos and pos:Distance( entMeta.GetPos( enemy ) ) < self.DistToEnemy then -- dont go towards them
-                    pos = nil
+            end
+        end,
+    },
 
-                end
-                if not pos then
-                    local randVec = VectorRand()
-                    randVec.z = randVec.z * 0.1
-                    pos = myPos + randVec * 100
+    ["soldier_meleeattack_handler"] = {
+        StartsOnInitialize = true, -- starts on spawn
+        StopsWhenPlayerControlled = true,
+        OnStart = function( self, data )
+            data.NextMeleeAttack = 0
 
-                end
-                local floorOfPos = terminator_Extras.getFloorTr( pos ).HitPos
-                if floorOfPos.z < myPos.z - 50 then return end -- dont go off cliffs
+        end,
+        BehaveUpdatePriority = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if not myTbl.TermSoldier_CanMeleeAttack then
+                myTbl.TaskComplete( self, "soldier_meleeattack_handler" )
+                return
 
-                myTbl.GotoPosSimple( self, myTbl, pos, 10 )
+            end
 
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local myPos = entMeta.GetPos( self )
-                local enemy = myTbl.GetEnemy( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-                local distToEnemy = myTbl.DistToEnemy
-                local clearOrBreakable = myTbl.NothingOrBreakableBetweenEnemy
-                local scaryEnemy
-                local enemysShoot = myTbl.LastEnemyShootPos
-                local lastSpotTime = myTbl.LastEnemySpotTime
-                local lastInterceptTime = myTbl.lastInterceptTime
-                local hasBrains = myTbl.HasBrains
-                if not lastSpotTime or not lastInterceptTime then
-                    enemysShoot = myTbl.LastEnemyShootPos
+            if not myTbl.IsSeeEnemy then return end
+            if myTbl.DistToEnemy > myTbl.TermSoldier_MeleeAttackRange * math.Rand( 1, 1.25) then return end
 
-                elseif lastInterceptTime > lastSpotTime and myTbl.lastInterceptPos then
-                    enemysShoot = myTbl.lastInterceptPos
+            if data.NextMeleeAttack > CurTime() then
+                return
 
-                end
+            end
 
-                local myWep = self:GetWeapon()
-                local wepRange = math.huge
-                local needReloadingCovertypes = myTbl.IsReloadingWeapon -- we're actively reloading
-                if IsValid( myWep ) then -- see if we need to reload, take cover
-                    wepRange = myTbl.GetWeaponRange( self, myTbl )
-                    local maxClip = myWep:GetMaxClip1()
-                    if maxClip >= 10 then
-                        needReloadingCovertypes = myWep:Clip1() <= maxClip * 0.25
+            local delay = ( myTbl.SpecialActions["TermSoldier_Melee"].ratelimit or 1 ) * 1.1
+            data.NextMeleeAttack = CurTime() + delay
 
-                    else
-                        needReloadingCovertypes = myWep:Clip1() <= 1
+            if math.random( 0, 100 ) < 15 then -- dont melee attack every time
+                return
 
-                    end
-                end
+            end
 
+            myTbl.PreventShooting = true
+            timer.Simple( delay, function()
+                if not IsValid( self ) then return end
+                myTbl.PreventShooting = nil
 
-                local duelEnemyDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+            end )
+            self:TakeAction( "TermSoldier_Melee" )
 
-                local hardMaxRadius = math.max( duelEnemyDist, distToEnemy )
-                hardMaxRadius = math.min( wepRange, hardMaxRadius )
+        end,
+    },
 
-                local hardMinRadius = math.min( duelEnemyDist * 0.25, hardMaxRadius * 0.5 )
+    ["soldier_handler"] = {
+        StartsOnInitialize = true, -- starts on spawn
+        StopsWhenPlayerControlled = true,
+        CanPickupWeapon = function( self, _data, wep )
+            -- whoever dropped it died there, it's bait
+            if posInKillzone( entMeta.GetTable( self ), entMeta.GetPos( wep ) ) then return false end
 
-                local fearfullyCloseDistance = hardMinRadius * 0.25
+        end,
+        OnStart = function( self, data )
+            if developer:GetBool() then
+                permaPrint( LastFileSaveTime )
 
+            end
+            -- custom anim translation support
+            local IdleActivity = ACT_HL2MP_IDLE_PASSIVE
+            data.passiveTranslations = {
+                [ACT_MP_STAND_IDLE]                 = IdleActivity,
+                [ACT_MP_WALK]                       = IdleActivity + 1,
+                [ACT_MP_RUN]                        = IdleActivity + 2,
+                [ACT_MP_CROUCH_IDLE]                = IdleActivity + 3,
+                [ACT_MP_CROUCHWALK]                 = IdleActivity + 4,
+                [ACT_MP_ATTACK_STAND_PRIMARYFIRE]   = IdleActivity + 5,
+                [ACT_MP_ATTACK_CROUCH_PRIMARYFIRE]  = IdleActivity + 5,
+                [ACT_MP_RELOAD_STAND]               = IdleActivity + 6,
+                [ACT_MP_RELOAD_CROUCH]              = IdleActivity + 7,
+                [ACT_MP_SWIM]                       = IdleActivity + 9,
+            }
 
-                local goodEnemy
-                local enemysNav
-                local enemysBearingToMe
-                if IsValid( enemy ) then -- yup, enemy is valid
-                    goodEnemy = entMeta.Health( enemy ) > 0
-                    scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
-                    enemysShoot = myTbl.EntShootPos( self, enemy )
-                    enemysBearingToMe = myTbl.enemyBearingToMeAbs( self, enemy )
+            data.nextSquadUpdate = CurTime()
 
-                end
-                if enemysShoot then
-                    enemysNav = terminator_Extras.getNearestNav( enemysShoot )
+        end,
+        TranslateActivity = function( self, data, act )
+            local myTbl  = entMeta.GetTable( self )
 
-                end
-                if scaryEnemy then
-                    hardMinRadius = math.max( duelEnemyDist * 0.5, 500 )
-                    hardMaxRadius = math.max( duelEnemyDist * 1.5, hardMinRadius + 500 ) -- if the enemy is scary, we want to be further away
+            if self:IsControlledByPlayer() then return end
+            if IsValid( myTbl.GetEnemy( self ) ) then return end
+            if myTbl.IsAngry( self ) then return end
+            if myTbl.TimeSinceEnemySpotted( self, myTbl ) < 4 + ( entMeta.GetCreationID( self ) % 5 ) then return end
 
-                end
+            if not myTbl.ShouldWalk( self, myTbl ) and myTbl.ShouldRun( self, myTbl ) then return end
 
-                local searchRadius = math.Clamp( distToEnemy * 1.5, duelEnemyDist, duelEnemyDist * 3 )
+            local translation = data.passiveTranslations[act]
+            if translation then return translation end
 
-                -- everyone else who wants us dead, so cover from one doesn't land us next to another
-                if data.NextThreatsRefresh < CurTime() then
-                    data.NextThreatsRefresh = CurTime() + 0.5
-                    data.Threats, data.ThreatEnts = myTbl.GetNearbyThreats( self, myTbl, enemy, searchRadius + hardMinRadius, 3 )
+        end,
+        BehaveUpdatePriority = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if not myTbl.HasBrains then return end
 
-                end
-                local threats = data.Threats
-                local threatEnts = data.ThreatEnts
+            if data.nextSquadUpdate > CurTime() then return end
+            data.nextSquadUpdate = CurTime() + 5
 
-                local myCoverType = myTbl.GetCoverStatusOfPos( self, myTbl, myPos, enemy, enemysShoot )
+            myTbl.TermSoldier_UpdateSquad( self, myTbl )
+
+        end,
+        -- TODO; death sounds and stuff
+    },
+
+    -- custom movement starter
+    ["movement_handler"] = {
+        StartsOnInitialize = true, -- starts on spawn
+        OnStart = function( self, data )
+            if self.HasBrains then
+                data.StartTheTask = CurTime() + math.Rand( 0.01, 0.05 ) -- wait a bit before starting this task
+
+            else
+                data.StartTheTask = CurTime() + math.Rand( 0.1, 0.5 ) -- wait a bit before starting this task
+
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            while data.StartTheTask > CurTime() do
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+            end
+            local myTbl  = entMeta.GetTable( self )
+            local canWep, potentialWep = myTbl.canGetWeapon( self )
+            if canWep and self:getTheWeapon( "movement_handler", potentialWep ) then
+                return
+
+            end
+            myTbl.TermSoldier_Decide( self, myTbl, "movement_handler" )
+
+        end,
+    },
+
+    -- approach enemy or their last known position
+    ["movement_approachenemy"] = {
+        OnStart = function( self, data )
+            data.Unreachable = false
+            data.DontGetWepsForASec = CurTime() + 1
+            data.ApproachAfter = CurTime() + 0.5
+            data.NextPathBuild = 0
+            self:InvalidatePath( "starting approachenemy" )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local enemy = myTbl.GetEnemy( self )
+
+            local toPos = myTbl.EnemyLastPos
+            if IsValid( enemy ) then
+                toPos = entMeta.GetPos( enemy )
+
+            end
+
+            coroutine_yield()
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_approachenemy", potentialWep ) then
+                return
+
+            end
+
+            coroutine_yield()
+
+            local somewhereToPathTo = toPos and not data.Unreachable
+            local canDoNewPath = somewhereToPathTo and myTbl.primaryPathInvalidOrOutdated( self, toPos )
+            if canDoNewPath and data.NextPathBuild < CurTime() then
+
+                coroutine_yield()
+                data.NextPathBuild = CurTime() + math.Rand( 0.1, 0.25 )
+                local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
+                local posOnNav = snappedResult.pos
+
+                local reachable = myTbl.areaIsReachable( self, snappedResult.area )
+                if not reachable then data.Unreachable = true return end
+
+                myTbl.InvalidatePath( self, "new approachenemy path" )
                 coroutine_yield()
 
-                -- update our desired covertype for the upcoming cover find
-                local minCoverType = COVER_CRAPCOVER -- please at least have like a tire in front of us
-                local maxCoverType = COVER_SOFTCOVER -- but go somewhere that has line of sight
-                if needReloadingCovertypes then
-                    minCoverType = COVER_SOFTCOVER -- reload from behind a low wall
-                    maxCoverType = COVER_HARDCOVER -- or around a corner
-                    -- force a reload, shooting_handler only really reloads if the clip is empty
-                    if ( myCoverType >= maxCoverType or not clearOrBreakable ) and not myTbl.IsReloadingWeapon then
-                        myTbl.WeaponReload( self )
+                -- try and approach from a different entrance
+                local otherHuntersHalfwayPoint
+                if myTbl.HasBrains then
+                    otherHuntersHalfwayPoint = myTbl.GetOtherHuntersProbableEntrance( self )
 
-                    end
                 end
 
-                local lostHealth = myTbl.getLostHealth( self )
-
-                local feelingExposed = myCoverType < minCoverType or myCoverType > maxCoverType
-                local exposedMoving
-                -- go back to cover, even with a full clip, if we're "feeling exposed"
-                if feelingExposed and clearOrBreakable and ( scaryEnemy or ( enemysBearingToMe and enemysBearingToMe < 8 ) or lostHealth > 5 ) then
-                    exposedMoving = true
-                    minCoverType = COVER_SOFTCOVER
-                    maxCoverType = COVER_HARDCOVER
+                if otherHuntersHalfwayPoint then
+                    myTbl.SetupFlankingPath( self, posOnNav, snappedResult.area )
+                    if not myTbl.primaryPathIsValid( self ) then data.Unreachable = true return end
 
                 end
                 coroutine_yield()
 
-                local currPathGoal = data.CurrentTaskGoalPos
-                local goalsCoverType
-                local badGoal
-                -- also keep track of our path goal, the enemy might move, throw our taking cover plans in disarray
-                if currPathGoal then
-                    goalsCoverType = myTbl.GetCoverStatusOfPos( self, myTbl, currPathGoal, enemy, enemysShoot )
-                    local badGoalsCoverType = goalsCoverType < minCoverType or goalsCoverType > maxCoverType
-                    data.GoalWasEverGood = data.GoalWasEverGood or not badGoalsCoverType
-                    if data.GoalWasEverGood and badGoalsCoverType then
-                        badGoal = true
-
-                    end
-                    if not badGoal and scaryEnemy and currPathGoal:Distance( enemysShoot ) < fearfullyCloseDistance then
-                        badGoal = true -- going too close to the enemy
-
-                    end
-                    if not badGoal and nearestThreatDist( threats, currPathGoal ) < hardMinRadius then
-                        badGoal = true -- someone else got there first
-
-                    end
-                    coroutine_yield()
+                if not myTbl.primaryPathIsValid( self ) then
+                    myTbl.SetupPathShell( self, posOnNav )
+                    if not myTbl.primaryPathIsValid( self ) then data.Unreachable = true return end
 
                 end
+                coroutine_yield()
 
-                if needReloadingCovertypes and myCoverType > COVER_CRAPCOVER then
-                    myTbl.overrideCrouch = CurTime() + 0.25
+                if myTbl.HasBrains and not myTbl.TermSoldier_Fearless and myTbl.PathCrossesKillzone( self, myTbl ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_approachenemy", "killzoneahead" )
+                    return
 
                 end
+            end
 
-                local needToMoveCloser = distToEnemy > wepRange and not ( data.CurrentTaskGoalPos and data.CurrentTaskGoalPos:Distance( enemysShoot ) < wepRange )
+            local result = myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
 
-                local needsNewPathGoal = not currPathGoal or badGoal or data.NeedsToChangePositions
-                local needsNewCoverPos = needsNewPathGoal or needToMoveCloser
+            coroutine_yield()
 
-                local nearestDangerDist = math.min( distToEnemy, nearestThreatDist( threats, myPos ) )
-                local timeForANewCoverpos = data.NextCoverposFind < CurTime() or nearestDangerDist * 1.25 < data.LastCoverposDangerDist -- they closed in on us
+            local givenItAChance = data.ApproachAfter < CurTime() -- this schedule didn't JUST start.
 
-                if needsNewCoverPos and timeForANewCoverpos then
-                    coroutine_yield()
-                    if not hasBrains and clearOrBreakable then
-                        data.NextCoverposFind = CurTime() + math.Rand( 1, 4 ) -- wait a bit before finding a new cover pos
+            -- get WEAP
+            if not IsValid( myTbl.GetWeapon( self ) ) then
+                canWep, potentialWep = myTbl.canGetWeapon( self )
 
-                    else
-                        data.NextCoverposFind = CurTime() + math.Rand( 0.1, 0.25 )
+            end
+            if canWep and data.DontGetWepsForASec < CurTime() and self:getTheWeapon( "movement_approachenemy", potentialWep, "movement_approachenemy" ) then
+                return
 
-                    end
-                    data.LastCoverposDangerDist = nearestDangerDist
+            elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then -- catch bot bugging out at an unreachable spot or something
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "pathstuck" )
 
-                    local scoreData = {}
-                    scoreData.blockRadiusEnd = true -- keep going if we hit the edge of the radius
-                    scoreData.searchRadius = searchRadius
-                    scoreData.canDoUnderWater = self:isUnderWater()
-                    scoreData.decreasingScores = {}
-                    scoreData.self = self
-                    scoreData.myTbl = myTbl
-                    scoreData.enemy = enemy
-                    scoreData.enemysShoot = enemysShoot
-                    scoreData.hardMinRadiusSqr = hardMinRadius ^ 2
-                    scoreData.hardMaxRadiusSqr = hardMaxRadius ^ 2
-                    scoreData.jumpHeight = self.loco:GetMaxJumpHeight()
-                    scoreData.enemyDirToMe = terminator_Extras.dirToPos( enemysShoot, myPos ):Angle()
-                    scoreData.hasBrains = hasBrains
-                    scoreData.occupiedAreaCosts = {}
-                    scoreData.OverusedAreaIds = data.OverusedAreaIds or {}
-                    scoreData.DistToEnemySqr = distToEnemy ^ 2
-                    scoreData.minCoverposZ = math.max( myPos.z + -50, enemysShoot.z + -100 ) -- dont go below the enemy's shoot pos
+            elseif data.Unreachable then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "enemyunreachable" )
 
-                    if hasBrains and IsValid( enemysNav ) then
-                        scoreData.occupiedAreaCosts[ enemysNav:GetID() ] = 100
+            elseif result == true and not myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_approachenemy", "arrivedenemygone" )
 
-                    end
-                    if threatEnts then
-                        for _, threatEnt in ipairs( threatEnts ) do
-                            if not IsValid( threatEnt ) then continue end
-                            local threatsArea = getEnemysArea( threatEnt )
-                            if IsValid( threatsArea ) then
-                                scoreData.occupiedAreaCosts[ threatsArea:GetID() ] = 100
+            elseif not myTbl.TermSoldier_Fearless and myTbl.IsSeeEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) then
+                if myTbl.term_ExpensivePath and myTbl.DistToEnemy * 1.15 > myTbl.GetPath( self ):GetLength() then return end -- if it's an important path, dont waste it
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_approachenemy", "approached" )
 
-                            end
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+
+    -- take soft cover, duel enemy
+    ["movement_shootfromcover"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "new shootfromcover path" )
+            data.CurrentTaskGoalPos = nil
+            data.GoalWasEverGood = nil
+            data.GoalPosFailures = 0
+            data.NextNewPath = 0
+            data.NeedsToChangePositions = nil
+            data.OverusedAreaIds = {}
+
+            data.NextTooCloseCheck = CurTime() + 0.25
+            data.LastSpottedDiv = 1 -- increase if you want it to do covering for longer
+            data.NextCoverposFind = 0
+            data.NextThreatsRefresh = 0
+            data.NextAllowedRush = data.NextAllowedRush or CurTime() + 3 -- time until we can rush the enemy again
+            data.cachedAllHardcoverAreas = {}
+
+        end,
+        OnAllyTakingCoverBehindMe = function( self, data )
+            data.NeedsToChangePositions = true
+
+        end,
+        OnKillEnemy = function( self, data )
+            data.killedOurEnemy = true
+
+        end,
+        OnInstantKillEnemy = function( self, data )
+            data.killedOurEnemy = true
+
+        end,
+        OnDamaged = function( self, data ) -- break out of our trance!
+            local myTbl  = entMeta.GetTable( self )
+            if myTbl and myTbl.NothingOrBreakableBetweenEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.2 and myTbl.getLostHealth( self ) >= 5 then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "exposedhurt" )
+                self:RestartMotionCoroutine()
+
+            end
+        end,
+        BehaveUpdatePriority = function( self, data ) -- bit of a hack, never stand still and "just take enemy shooting us"
+            local myTbl = entMeta.GetTable( self )
+            if not myTbl then return end -- ?????
+            if not myTbl.HasBrains then return end
+            if not myTbl.IsSeeEnemy then return end
+            if myTbl.primaryPathIsValid( self ) then return end
+
+            local enemy = myTbl.GetEnemy( self )
+            if not IsValid( enemy ) then return end
+            if myTbl.enemyBearingToMeAbs( self, enemy ) > 15 then return end
+
+            local myPos = entMeta.GetPos( self )
+            local pos
+            local myVel = self:GetVelocity()
+            if myVel:Length() >= 25 then
+                pos = myPos + myVel:GetNormalized() * 100
+
+            end
+            if pos and pos:Distance( entMeta.GetPos( enemy ) ) < self.DistToEnemy then -- dont go towards them
+                pos = nil
+
+            end
+            if not pos then
+                local randVec = VectorRand()
+                randVec.z = randVec.z * 0.1
+                pos = myPos + randVec * 100
+
+            end
+            local floorOfPos = terminator_Extras.getFloorTr( pos ).HitPos
+            if floorOfPos.z < myPos.z - 50 then return end -- dont go off cliffs
+
+            myTbl.GotoPosSimple( self, myTbl, pos, 10 )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local myPos = entMeta.GetPos( self )
+            local enemy = myTbl.GetEnemy( self )
+            local seeEnemy = myTbl.IsSeeEnemy
+            local distToEnemy = myTbl.DistToEnemy
+            local clearOrBreakable = myTbl.NothingOrBreakableBetweenEnemy
+            local scaryEnemy
+            local enemysShoot = myTbl.LastEnemyShootPos
+            local lastSpotTime = myTbl.LastEnemySpotTime
+            local lastInterceptTime = myTbl.lastInterceptTime
+            local hasBrains = myTbl.HasBrains
+            if not lastSpotTime or not lastInterceptTime then
+                enemysShoot = myTbl.LastEnemyShootPos
+
+            elseif lastInterceptTime > lastSpotTime and myTbl.lastInterceptPos then
+                enemysShoot = myTbl.lastInterceptPos
+
+            end
+
+            local myWep = self:GetWeapon()
+            local wepRange = math.huge
+            local needReloadingCovertypes = myTbl.IsReloadingWeapon -- we're actively reloading
+            if IsValid( myWep ) then -- see if we need to reload, take cover
+                wepRange = myTbl.GetWeaponRange( self, myTbl )
+                local maxClip = myWep:GetMaxClip1()
+                if maxClip >= 10 then
+                    needReloadingCovertypes = myWep:Clip1() <= maxClip * 0.25
+
+                else
+                    needReloadingCovertypes = myWep:Clip1() <= 1
+
+                end
+            end
+
+
+            local duelEnemyDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+
+            local hardMaxRadius = math.max( duelEnemyDist, distToEnemy )
+            hardMaxRadius = math.min( wepRange, hardMaxRadius )
+
+            local hardMinRadius = math.min( duelEnemyDist * 0.25, hardMaxRadius * 0.5 )
+
+            local fearfullyCloseDistance = hardMinRadius * 0.25
+
+
+            local goodEnemy
+            local enemysNav
+            local enemysBearingToMe
+            if IsValid( enemy ) then -- yup, enemy is valid
+                goodEnemy = entMeta.Health( enemy ) > 0
+                scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
+                enemysShoot = myTbl.EntShootPos( self, enemy )
+                enemysBearingToMe = myTbl.enemyBearingToMeAbs( self, enemy )
+
+            end
+            if enemysShoot then
+                enemysNav = terminator_Extras.getNearestNav( enemysShoot )
+
+            end
+            if scaryEnemy then
+                hardMinRadius = math.max( duelEnemyDist * 0.5, 500 )
+                hardMaxRadius = math.max( duelEnemyDist * 1.5, hardMinRadius + 500 ) -- if the enemy is scary, we want to be further away
+
+            end
+
+            local searchRadius = math.Clamp( distToEnemy * 1.5, duelEnemyDist, duelEnemyDist * 3 )
+
+            -- everyone else who wants us dead, so cover from one doesn't land us next to another
+            if data.NextThreatsRefresh < CurTime() then
+                data.NextThreatsRefresh = CurTime() + 0.5
+                data.Threats, data.ThreatEnts = myTbl.GetNearbyThreats( self, myTbl, enemy, searchRadius + hardMinRadius, 3 )
+
+            end
+            local threats = data.Threats
+            local threatEnts = data.ThreatEnts
+
+            local myCoverType = myTbl.GetCoverStatusOfPos( self, myTbl, myPos, enemy, enemysShoot )
+            coroutine_yield()
+
+            -- update our desired covertype for the upcoming cover find
+            local minCoverType = COVER_CRAPCOVER -- please at least have like a tire in front of us
+            local maxCoverType = COVER_SOFTCOVER -- but go somewhere that has line of sight
+            if needReloadingCovertypes then
+                minCoverType = COVER_SOFTCOVER -- reload from behind a low wall
+                maxCoverType = COVER_HARDCOVER -- or around a corner
+                -- force a reload, shooting_handler only really reloads if the clip is empty
+                if ( myCoverType >= maxCoverType or not clearOrBreakable ) and not myTbl.IsReloadingWeapon then
+                    myTbl.WeaponReload( self )
+
+                end
+            end
+
+            local lostHealth = myTbl.getLostHealth( self )
+
+            local feelingExposed = myCoverType < minCoverType or myCoverType > maxCoverType
+            local exposedMoving
+            -- go back to cover, even with a full clip, if we're "feeling exposed"
+            if feelingExposed and clearOrBreakable and ( scaryEnemy or ( enemysBearingToMe and enemysBearingToMe < 8 ) or lostHealth > 5 ) then
+                exposedMoving = true
+                minCoverType = COVER_SOFTCOVER
+                maxCoverType = COVER_HARDCOVER
+
+            end
+            coroutine_yield()
+
+            local currPathGoal = data.CurrentTaskGoalPos
+            local goalsCoverType
+            local badGoal
+            -- also keep track of our path goal, the enemy might move, throw our taking cover plans in disarray
+            if currPathGoal then
+                goalsCoverType = myTbl.GetCoverStatusOfPos( self, myTbl, currPathGoal, enemy, enemysShoot )
+                local badGoalsCoverType = goalsCoverType < minCoverType or goalsCoverType > maxCoverType
+                data.GoalWasEverGood = data.GoalWasEverGood or not badGoalsCoverType
+                if data.GoalWasEverGood and badGoalsCoverType then
+                    badGoal = true
+
+                end
+                if not badGoal and scaryEnemy and currPathGoal:Distance( enemysShoot ) < fearfullyCloseDistance then
+                    badGoal = true -- going too close to the enemy
+
+                end
+                if not badGoal and nearestThreatDist( threats, currPathGoal ) < hardMinRadius then
+                    badGoal = true -- someone else got there first
+
+                end
+                coroutine_yield()
+
+            end
+
+            if needReloadingCovertypes and myCoverType > COVER_CRAPCOVER then
+                myTbl.overrideCrouch = CurTime() + 0.25
+
+            end
+
+            local needToMoveCloser = distToEnemy > wepRange and not ( data.CurrentTaskGoalPos and data.CurrentTaskGoalPos:Distance( enemysShoot ) < wepRange )
+
+            local needsNewPathGoal = not currPathGoal or badGoal or data.NeedsToChangePositions
+            local needsNewCoverPos = needsNewPathGoal or needToMoveCloser
+
+            local nearestDangerDist = math.min( distToEnemy, nearestThreatDist( threats, myPos ) )
+            local timeForANewCoverpos = data.NextCoverposFind < CurTime() or nearestDangerDist * 1.25 < data.LastCoverposDangerDist -- they closed in on us
+
+            if needsNewCoverPos and timeForANewCoverpos then
+                coroutine_yield()
+                if not hasBrains and clearOrBreakable then
+                    data.NextCoverposFind = CurTime() + math.Rand( 1, 4 ) -- wait a bit before finding a new cover pos
+
+                else
+                    data.NextCoverposFind = CurTime() + math.Rand( 0.1, 0.25 )
+
+                end
+                data.LastCoverposDangerDist = nearestDangerDist
+
+                local scoreData = {}
+                scoreData.blockRadiusEnd = true -- keep going if we hit the edge of the radius
+                scoreData.searchRadius = searchRadius
+                scoreData.canDoUnderWater = self:isUnderWater()
+                scoreData.decreasingScores = {}
+                scoreData.self = self
+                scoreData.myTbl = myTbl
+                scoreData.enemy = enemy
+                scoreData.enemysShoot = enemysShoot
+                scoreData.hardMinRadiusSqr = hardMinRadius ^ 2
+                scoreData.hardMaxRadiusSqr = hardMaxRadius ^ 2
+                scoreData.jumpHeight = self.loco:GetMaxJumpHeight()
+                scoreData.enemyDirToMe = terminator_Extras.dirToPos( enemysShoot, myPos ):Angle()
+                scoreData.hasBrains = hasBrains
+                scoreData.occupiedAreaCosts = {}
+                scoreData.OverusedAreaIds = data.OverusedAreaIds or {}
+                scoreData.DistToEnemySqr = distToEnemy ^ 2
+                scoreData.minCoverposZ = math.max( myPos.z + -50, enemysShoot.z + -100 ) -- dont go below the enemy's shoot pos
+
+                if hasBrains and IsValid( enemysNav ) then
+                    scoreData.occupiedAreaCosts[ enemysNav:GetID() ] = 100
+
+                end
+                if threatEnts then
+                    for _, threatEnt in ipairs( threatEnts ) do
+                        if not IsValid( threatEnt ) then continue end
+                        local threatsArea = getEnemysArea( threatEnt )
+                        if IsValid( threatsArea ) then
+                            scoreData.occupiedAreaCosts[ threatsArea:GetID() ] = 100
+
                         end
                     end
+                end
 
-                    myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, scoreData.occupiedAreaCosts )
+                myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, scoreData.occupiedAreaCosts )
 
-                    local bestCoverScore = 250 -- dont consider any areas with a score below this for cover
-                    local bestCoverType = 0
-                    local coverFound
+                local bestCoverScore = 250 -- dont consider any areas with a score below this for cover
+                local bestCoverType = 0
+                local coverFound
+                coroutine_yield()
+
+                local scoreFunction = function( scoreData, area1, area2 )
+                    local selfLocal = scoreData.self
+
+                    coroutine_yield()
+                    if not scoreData.myTbl.areaIsReachable( selfLocal, area2 ) then return 0 end
                     coroutine_yield()
 
-                    local scoreFunction = function( scoreData, area1, area2 )
-                        local selfLocal = scoreData.self
+                    if area2:IsBlocked() then return 0 end
 
-                        coroutine_yield()
-                        if not scoreData.myTbl.areaIsReachable( selfLocal, area2 ) then return 0 end
-                        coroutine_yield()
+                    local score = scoreData.decreasingScores[area1:GetID()] or 500
+                    local area2sId = area2:GetID()
 
-                        if area2:IsBlocked() then return 0 end
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = 1
 
-                        local score = scoreData.decreasingScores[area1:GetID()] or 500
-                        local area2sId = area2:GetID()
+                    end
 
-                        if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                    coroutine_yield()
+
+                    if scoreData.hasBrains then
+                        -- cant jump back up
+                        local jumpHeight = scoreData.jumpHeight
+                        local heightDiff = area1:ComputeAdjacentConnectionHeightChange( area2 )
+                        if heightDiff < -jumpHeight * 0.5 then
                             score = 1
 
-                        end
-
-                        coroutine_yield()
-
-                        if scoreData.hasBrains then
-                            -- cant jump back up
-                            local jumpHeight = scoreData.jumpHeight
-                            local heightDiff = area1:ComputeAdjacentConnectionHeightChange( area2 )
-                            if heightDiff < -jumpHeight * 0.5 then
-                                score = 1
-
-                            elseif heightDiff > jumpHeight then
-                                return 1
-
-                            end
-                        end
-
-                        coroutine_yield()
-
-                        local enemysShootLocal = scoreData.enemysShoot
-                        local closestToEnemy = area2:GetClosestPointOnArea( enemysShootLocal )
-
-                        local currsDistToEnemySqr = closestToEnemy:DistToSqr( enemysShootLocal )
-                        local outsideDonut
-                        if closestToEnemy.z < scoreData.minCoverposZ or currsDistToEnemySqr < scoreData.hardMinRadiusSqr or currsDistToEnemySqr > scoreData.hardMaxRadiusSqr then
-                            if coverFound then
-                                score = score / 10
-
-                            else
-                                score = score / 4
-
-                            end
-                            outsideDonut = true
-
-                        elseif currsDistToEnemySqr > scoreData.DistToEnemySqr then
-                            if hasBrains then
-                                score = score / 2 -- always try and get closer to the enemy
-
-                            else
-                                score = score / 6 -- stupid ones really wanna get closer
-
-                            end
-                        end
-
-                        -- treat getting close to anyone else like leaving the donut
-                        if not outsideDonut and threats then
-                            for _, threatPos in ipairs( threats ) do
-                                if area2:GetClosestPointOnArea( threatPos ):DistToSqr( threatPos ) < scoreData.hardMinRadiusSqr then
-                                    if coverFound then
-                                        score = score / 10
-
-                                    else
-                                        score = score / 4
-
-                                    end
-                                    outsideDonut = true
-                                    break
-
-                                end
-                            end
-                        end
-
-                        if scoreData.occupiedAreaCosts[ area2sId ] then
-                            local occupiedCount = scoreData.occupiedAreaCosts[ area2sId ]
-                            if occupiedCount and occupiedCount > 1 then
-                                score = score / occupiedCount
-
-                            end
-                        end
-                        if scoreData.OverusedAreaIds[area2sId] then -- make us try and find somewhere new
-                            local overusedCount = scoreData.OverusedAreaIds[area2sId]
-                            if overusedCount and overusedCount > 1 then
-                                score = score / overusedCount
-
-                            end
-                        end
-
-                        if not outsideDonut and score >= bestCoverScore then
-                            local wasAnythingWeWant
-                            local toCheck = { closestToEnemy }
-
-                            -- stupid enemies only check area's nearest point, smart ones all corners + nearest point
-                            if scoreData.hasBrains and math.min( area2:GetSizeX(), area2:GetSizeY() ) >= 25 then
-                                for i = 0, 3 do
-                                    toCheck[#toCheck + 1] = area2:GetCorner( i )
-
-                                end
-                            end
-                            for _, coverPosToCheck in ipairs( toCheck ) do
-                                coroutine_yield()
-                                local itsCoverType = scoreData.myTbl.GetCoverStatusOfPos( selfLocal, scoreData.myTbl, coverPosToCheck, scoreData.enemy, enemysShootLocal )
-
-                                local coverWeWant = itsCoverType >= minCoverType and itsCoverType <= maxCoverType
-                                -- only spots we'd actually take, the traces add up
-                                if coverWeWant and itsCoverType >= bestCoverType and exposedToThreats( selfLocal, scoreData.myTbl, coverPosToCheck, threats, threatEnts ) then
-                                    itsCoverType = COVER_NONE
-                                    coverWeWant = false
-
-                                end
-                                if coverWeWant then
-                                    wasAnythingWeWant = true
-
-                                end
-                                local betterCover = coverWeWant and itsCoverType >= bestCoverType
-                                local atLeastSomething = not coverFound and itsCoverType <= COVER_CRAPCOVER
-                                local good = atLeastSomething or betterCover
-                                if not good then continue end
-
-                                -- a placeholder doesn't raise the bar, or it'd stop us looking further out for real cover
-                                if betterCover then
-                                    bestCoverScore = score
-
-                                end
-                                bestCoverType = itsCoverType
-                                coverFound = coverPosToCheck
-
-                            end
-                            if not wasAnythingWeWant then
-                                score = score - math.random( 5, 10 ) -- decrease faster if this is leading nowhere
-
-                            end
-                        end
-
-                        if coverFound and score < bestCoverScore - math.random( 50, 150 ) then
-                            return math.huge
+                        elseif heightDiff > jumpHeight then
+                            return 1
 
                         end
-
-                        scoreData.decreasingScores[area2sId] = score - math.random( 1, 5 )
-                        if coverDebugging then debugoverlay.Text( area2:GetCenter(), tostring( score ), 3, true ) end
-
-                        return score
-
                     end
 
                     coroutine_yield()
-                    local fallbackCenter, foundArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
 
-                    data.NeedsToChangePositions = nil
-                    if coverFound then
-                        if coverDebugging then debugoverlay.Cross( coverFound, 20, 3, Color( 0, 255, 0 ), true ) end
-                        data.CurrentTaskGoalPos = coverFound
-                        data.GoalWasEverGood = nil
-                        data.GoalPosFailures = 0
+                    local enemysShootLocal = scoreData.enemysShoot
+                    local closestToEnemy = area2:GetClosestPointOnArea( enemysShootLocal )
 
-                    elseif fallbackCenter then
-                        data.CurrentTaskGoalPos = fallbackCenter
-                        data.GoalWasEverGood = nil
-                        data.GoalPosFailures = 0
+                    local currsDistToEnemySqr = closestToEnemy:DistToSqr( enemysShootLocal )
+                    local outsideDonut
+                    if closestToEnemy.z < scoreData.minCoverposZ or currsDistToEnemySqr < scoreData.hardMinRadiusSqr or currsDistToEnemySqr > scoreData.hardMaxRadiusSqr then
+                        if coverFound then
+                            score = score / 10
 
-                    elseif not fallbackCenter then
-                        data.GoalPosFailures = data.GoalPosFailures + 1
+                        else
+                            score = score / 4
+
+                        end
+                        outsideDonut = true
+
+                    elseif currsDistToEnemySqr > scoreData.DistToEnemySqr then
+                        if hasBrains then
+                            score = score / 2 -- always try and get closer to the enemy
+
+                        else
+                            score = score / 6 -- stupid ones really wanna get closer
+
+                        end
+                    end
+
+                    -- treat getting close to anyone else like leaving the donut
+                    if not outsideDonut and threats then
+                        for _, threatPos in ipairs( threats ) do
+                            if area2:GetClosestPointOnArea( threatPos ):DistToSqr( threatPos ) < scoreData.hardMinRadiusSqr then
+                                if coverFound then
+                                    score = score / 10
+
+                                else
+                                    score = score / 4
+
+                                end
+                                outsideDonut = true
+                                break
+
+                            end
+                        end
+                    end
+
+                    if scoreData.occupiedAreaCosts[ area2sId ] then
+                        local occupiedCount = scoreData.occupiedAreaCosts[ area2sId ]
+                        if occupiedCount and occupiedCount > 1 then
+                            score = score / occupiedCount
+
+                        end
+                    end
+                    if scoreData.OverusedAreaIds[area2sId] then -- make us try and find somewhere new
+                        local overusedCount = scoreData.OverusedAreaIds[area2sId]
+                        if overusedCount and overusedCount > 1 then
+                            score = score / overusedCount
+
+                        end
+                    end
+
+                    if not outsideDonut and score >= bestCoverScore then
+                        local wasAnythingWeWant
+                        local toCheck = { closestToEnemy }
+
+                        -- stupid enemies only check area's nearest point, smart ones all corners + nearest point
+                        if scoreData.hasBrains and math.min( area2:GetSizeX(), area2:GetSizeY() ) >= 25 then
+                            for i = 0, 3 do
+                                toCheck[#toCheck + 1] = area2:GetCorner( i )
+
+                            end
+                        end
+                        for _, coverPosToCheck in ipairs( toCheck ) do
+                            coroutine_yield()
+                            local itsCoverType = scoreData.myTbl.GetCoverStatusOfPos( selfLocal, scoreData.myTbl, coverPosToCheck, scoreData.enemy, enemysShootLocal )
+
+                            local coverWeWant = itsCoverType >= minCoverType and itsCoverType <= maxCoverType
+                            -- only spots we'd actually take, the traces add up
+                            if coverWeWant and itsCoverType >= bestCoverType and exposedToThreats( selfLocal, scoreData.myTbl, coverPosToCheck, threats, threatEnts ) then
+                                itsCoverType = COVER_NONE
+                                coverWeWant = false
+
+                            end
+                            if coverWeWant then
+                                wasAnythingWeWant = true
+
+                            end
+                            local betterCover = coverWeWant and itsCoverType >= bestCoverType
+                            local atLeastSomething = not coverFound and itsCoverType <= COVER_CRAPCOVER
+                            local good = atLeastSomething or betterCover
+                            if not good then continue end
+
+                            -- a placeholder doesn't raise the bar, or it'd stop us looking further out for real cover
+                            if betterCover then
+                                bestCoverScore = score
+
+                            end
+                            bestCoverType = itsCoverType
+                            coverFound = coverPosToCheck
+
+                        end
+                        if not wasAnythingWeWant then
+                            score = score - math.random( 5, 10 ) -- decrease faster if this is leading nowhere
+
+                        end
+                    end
+
+                    if coverFound and score < bestCoverScore - math.random( 50, 150 ) then
+                        return math.huge
 
                     end
 
-                    if IsValid( foundArea ) then
-                        local areaId = foundArea:GetID()
-                        local oldOverused = data.OverusedAreaIds[areaId] or 0
-                        data.OverusedAreaIds[areaId] = oldOverused + 1
+                    scoreData.decreasingScores[area2sId] = score - math.random( 1, 5 )
+                    if coverDebugging then debugoverlay.Text( area2:GetCenter(), tostring( score ), 3, true ) end
 
-                    end
-
-                    coroutine_yield()
+                    return score
 
                 end
 
-                local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
-                if needsNewPath and data.NextNewPath < CurTime() then
-                    coroutine_yield()
-                    data.NextNewPath = CurTime() + math.Rand( 0.1, 0.25 )
-                    myTbl.InvalidatePath( self, "new shootfromcover path" )
-                    if myTbl.HasBrains then -- really strongly avoid areas we were damaged in
-                        myTbl.AddAreasToAvoid( self, myTbl.hazardousAreas, 50 )
-                        avoidThreatAreas( self, myTbl, threatEnts, hardMinRadius )
-                        myTbl.SetupFlankingPath( self, data.CurrentTaskGoalPos, enemysNav, hardMinRadius ) -- make sure the path doesnt bring us too close to enem
+                coroutine_yield()
+                local fallbackCenter, foundArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
 
-                    else
-                        myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+                data.NeedsToChangePositions = nil
+                if coverFound then
+                    if coverDebugging then debugoverlay.Cross( coverFound, 20, 3, Color( 0, 255, 0 ), true ) end
+                    data.CurrentTaskGoalPos = coverFound
+                    data.GoalWasEverGood = nil
+                    data.GoalPosFailures = 0
 
-                    end
+                elseif fallbackCenter then
+                    data.CurrentTaskGoalPos = fallbackCenter
+                    data.GoalWasEverGood = nil
+                    data.GoalPosFailures = 0
 
-                    if enemysShoot then-- tell our allies to GET OUT THA WAY!
-                        local maxs = Vector( 50, 50, 50 )
-                        local entsIMightFriendlyFire = ents.FindAlongRay( data.CurrentTaskGoalPos + myTbl.GetViewOffset( self ), enemysShoot, -maxs, maxs )
-                        for _, ent in ipairs( entsIMightFriendlyFire ) do
-                            if ent == self then continue end
-                            local entsChummy = ent.isTerminatorHunterChummy
-                            if not entsChummy then continue end
-                            if entsChummy ~= myTbl.isTerminatorHunterChummy then continue end
-                            if not ent.isTerminatorHunterBased then continue end -- glee's gunship is a chummy npc
-
-                            ent:RunTask( "OnAllyTakingCoverBehindMe" )
-
-                        end
-                    end
-                    coroutine_yield()
+                elseif not fallbackCenter then
+                    data.GoalPosFailures = data.GoalPosFailures + 1
 
                 end
 
-                local lastSpottedDiv = data.LastSpottedDiv
-                if IsValid( enemysNav ) and not myTbl.areaIsReachable( self, enemysNav ) then
-                    lastSpottedDiv = 2 -- if we cant reach the enemy, wait longer
+                if IsValid( foundArea ) then
+                    local areaId = foundArea:GetID()
+                    local oldOverused = data.OverusedAreaIds[areaId] or 0
+                    data.OverusedAreaIds[areaId] = oldOverused + 1
 
                 end
 
+                coroutine_yield()
+
+            end
+
+            local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
+            if needsNewPath and data.NextNewPath < CurTime() then
+                coroutine_yield()
+                data.NextNewPath = CurTime() + math.Rand( 0.1, 0.25 )
+                myTbl.InvalidatePath( self, "new shootfromcover path" )
+                if myTbl.HasBrains then -- really strongly avoid areas we were damaged in
+                    myTbl.AddAreasToAvoid( self, myTbl.hazardousAreas, 50 )
+                    avoidThreatAreas( self, myTbl, threatEnts, hardMinRadius )
+                    myTbl.SetupFlankingPath( self, data.CurrentTaskGoalPos, enemysNav, hardMinRadius ) -- make sure the path doesnt bring us too close to enem
+
+                else
+                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+
+                end
+
+                if enemysShoot then-- tell our allies to GET OUT THA WAY!
+                    local maxs = Vector( 50, 50, 50 )
+                    local entsIMightFriendlyFire = ents.FindAlongRay( data.CurrentTaskGoalPos + myTbl.GetViewOffset( self ), enemysShoot, -maxs, maxs )
+                    for _, ent in ipairs( entsIMightFriendlyFire ) do
+                        if ent == self then continue end
+                        local entsChummy = ent.isTerminatorHunterChummy
+                        if not entsChummy then continue end
+                        if entsChummy ~= myTbl.isTerminatorHunterChummy then continue end
+                        if not ent.isTerminatorHunterBased then continue end -- glee's gunship is a chummy npc
+
+                        ent:RunTask( "OnAllyTakingCoverBehindMe" )
+
+                    end
+                end
+                coroutine_yield()
+
+            end
+
+            local lastSpottedDiv = data.LastSpottedDiv
+            if IsValid( enemysNav ) and not myTbl.areaIsReachable( self, enemysNav ) then
+                lastSpottedDiv = 2 -- if we cant reach the enemy, wait longer
+
+            end
+
+            local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
+            sinceLastSpotted = sinceLastSpotted / lastSpottedDiv
+            local lookAlongPath = sinceLastSpotted > math.Rand( 2, 3 )
+
+            if not seeEnemy and not myTbl.primaryPathIsValid( self ) then
+                self:justLookAt( myTbl.LastEnemyShootPos )
+                myTbl.lastShootingType = "soldierfromcover_aimwheretheywere"
+                lookAlongPath = false
+
+            elseif not seeEnemy and sinceLastSpotted > 4 then
+                lookAlongPath = true
+                self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
+
+            end
+
+            coroutine_yield()
+
+            local result = myTbl.ControlPath2( self, not seeEnemy and lookAlongPath )
+
+            coroutine_yield()
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_shootfromcover", potentialWep ) then -- switch weapons
+                return
+
+            elseif not goodEnemy and data.killedOurEnemy and sinceLastSpotted > 1 then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "killedenemy", enemysNav )
+
+            elseif goodEnemy and not exposedMoving and not needReloadingCovertypes and distToEnemy > fearfullyCloseDistance and data.NextAllowedRush < CurTime() and myTbl.areaIsReachable( self, enemysNav ) and myTbl.EnemyIsSuppressed( self, myTbl, enemy ) and not enemyIsCrowded( self, myTbl, enemy ) then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "enemysuppressed", enemysNav )
+
+            elseif ( result == true or not self:primaryPathIsValid() ) and sinceLastSpotted > 6 then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "lostenemypathdone", enemysNav )
+
+            elseif result == true and self:enemyBearingToMeAbs() > 15 and not seeEnemy then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "flankchance", enemysNav )
+
+            elseif self:enemyBearingToMeAbs() > 15 and not seeEnemy and myTbl.LikesToSuppress( self, myTbl ) and myTbl.CanSuppress( self, myTbl ) then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "suppresschance", enemysNav )
+
+            elseif distToEnemy > wepRange * 1.15 and not seeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "outofrange", enemysNav )
+
+            elseif not seeEnemy and sinceLastSpotted > 1 and not self:primaryPathIsValid() then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "lostenemy", enemysNav )
+
+            elseif hasBrains and distToEnemy < fearfullyCloseDistance and myTbl.getLostHealth( self ) >= 5 then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "tooclosehurt", enemysNav )
+
+            elseif data.GoalPosFailures >= 2 and goodEnemy and not clearOrBreakable and not scaryEnemy then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "nocover", enemysNav )
+
+            elseif result == true then
+                data.CurrentTaskGoalPos = nil
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+
+    -- let brainless npcs walk slowly towards enemy, using gotopossimple
+    ["movement_walkslowtowardsenemy"] = { -- durr
+        OnStart = function( self, data )
+            data.CurrentTaskGoalPos = nil
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local myNav = myTbl.GetCurrentNavArea( self, myTbl )
+            local enemy = myTbl.GetEnemy( self )
+            local seeEnemy = myTbl.IsSeeEnemy
+            local distToEnemy = myTbl.DistToEnemy
+            local enemysPos = myTbl.EnemyLastPos
+
+            if IsValid( enemy ) then
+                enemysPos = entMeta.GetPos( enemy )
+
+            end
+
+            coroutine_yield()
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_walkslowtowardsenemy", potentialWep ) then
+                return
+
+            end
+
+            coroutine_yield()
+
+            if not seeEnemy then
                 local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
-                sinceLastSpotted = sinceLastSpotted / lastSpottedDiv
-                local lookAlongPath = sinceLastSpotted > math.Rand( 2, 3 )
-
-                if not seeEnemy and not myTbl.primaryPathIsValid( self ) then
-                    self:justLookAt( myTbl.LastEnemyShootPos )
-                    myTbl.lastShootingType = "soldierfromcover_aimwheretheywere"
-                    lookAlongPath = false
-
-                elseif not seeEnemy and sinceLastSpotted > 4 then
-                    lookAlongPath = true
-                    self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
-
-                end
-
-                coroutine_yield()
-
-                local result = myTbl.ControlPath2( self, not seeEnemy and lookAlongPath )
-
-                coroutine_yield()
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_shootfromcover", potentialWep ) then -- switch weapons
+                if not IsValid( enemy ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "noenemy" )
                     return
 
-                elseif not goodEnemy and data.killedOurEnemy and sinceLastSpotted > 1 then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "killedenemy", enemysNav )
+                elseif myTbl.LikesToSuppress( self, myTbl ) and sinceLastSpotted < 4 and myTbl.CanSuppress( self, myTbl ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "suppresschance" )
+                    return
 
-                elseif goodEnemy and not exposedMoving and not needReloadingCovertypes and distToEnemy > fearfullyCloseDistance and data.NextAllowedRush < CurTime() and myTbl.areaIsReachable( self, enemysNav ) and myTbl.EnemyIsSuppressed( self, myTbl, enemy ) and not enemyIsCrowded( self, myTbl, enemy ) then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "enemysuppressed", enemysNav )
-
-                elseif ( result == true or not self:primaryPathIsValid() ) and sinceLastSpotted > 6 then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "lostenemypathdone", enemysNav )
-
-                elseif result == true and self:enemyBearingToMeAbs() > 15 and not seeEnemy then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "flankchance", enemysNav )
-
-                elseif self:enemyBearingToMeAbs() > 15 and not seeEnemy and myTbl.LikesToSuppress( self, myTbl ) and myTbl.CanSuppress( self, myTbl ) then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "suppresschance", enemysNav )
-
-                elseif distToEnemy > wepRange * 1.15 and not seeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "outofrange", enemysNav )
-
-                elseif not seeEnemy and sinceLastSpotted > 1 and not self:primaryPathIsValid() then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "lostenemy", enemysNav )
-
-                elseif hasBrains and distToEnemy < fearfullyCloseDistance and myTbl.getLostHealth( self ) >= 5 then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_shootfromcover", "tooclosehurt", enemysNav )
-
-                elseif data.GoalPosFailures >= 2 and goodEnemy and not clearOrBreakable and not scaryEnemy then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_shootfromcover", "nocover", enemysNav )
-
-                elseif result == true then
-                    data.CurrentTaskGoalPos = nil
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-
-        -- let brainless npcs walk slowly towards enemy, using gotopossimple
-        ["movement_walkslowtowardsenemy"] = { -- durr
-            OnStart = function( self, data )
-                data.CurrentTaskGoalPos = nil
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                local enemy = myTbl.GetEnemy( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-                local distToEnemy = myTbl.DistToEnemy
-                local enemysPos = myTbl.EnemyLastPos
-
-                if IsValid( enemy ) then
-                    enemysPos = entMeta.GetPos( enemy )
-
-                end
-
-                coroutine_yield()
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_walkslowtowardsenemy", potentialWep ) then
+                else
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "lostsight" )
                     return
 
                 end
+            end
 
-                coroutine_yield()
+            coroutine_yield()
 
-                if not seeEnemy then
-                    local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
-                    if not IsValid( enemy ) then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "noenemy" )
-                        return
+            local needsNewPathGoal = not data.CurrentTaskGoalPos
+            needsNewPathGoal = needsNewPathGoal or entMeta.GetPos( self ):Distance( data.CurrentTaskGoalPos ) < 35
 
-                    elseif myTbl.LikesToSuppress( self, myTbl ) and sinceLastSpotted < 4 and myTbl.CanSuppress( self, myTbl ) then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "suppresschance" )
-                        return
-
-                    else
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_walkslowtowardsenemy", "lostsight" )
-                        return
-
-                    end
-                end
-
-                coroutine_yield()
-
-                local needsNewPathGoal = not data.CurrentTaskGoalPos
-                needsNewPathGoal = needsNewPathGoal or entMeta.GetPos( self ):Distance( data.CurrentTaskGoalPos ) < 35
-
-                if needsNewPathGoal then
-                    local myViewOffset = myTbl.GetViewOffset( self )
-                    local myShoot = myTbl.GetShootPos( self )
-                    -- only spots closer to them than we are now
-                    local _, bestChargePos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
-                        local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
-                        if roughConnectHeight > myTbl.JumpHeight then return end
-
-                        local posOnArea
-                        if area:Contains( enemysPos ) then
-                            posOnArea = area:GetClosestPointOnArea( enemysPos )
-
-                        else
-                            posOnArea = area:GetRandomPoint()
-
-                        end
-
-                        local chargeDist = posOnArea:Distance( enemysPos )
-                        if chargeDist >= distToEnemy then return end
-
-                        local myShootWhenImThere = posOnArea + myViewOffset
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then return end
-
-                        return -chargeDist, posOnArea
-
-                    end )
-
-                    coroutine_yield()
-
-                    if bestChargePos then
-                        data.CurrentTaskGoalPos = bestChargePos
-
-                    else
-                        local enemysNav = terminator_Extras.getNearestNav( enemysPos )
-                        if enemysNav == myNav then
-                            data.CurrentTaskGoalPos = enemysPos
-                            return
-
-                        end
-                        local enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
-                        if not enemyIsReachable then
-                            myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_walkslowtowardsenemy", "enemyunreachable" )
-
-                        else
-                            myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_walkslowtowardsenemy", "nosimplepath" )
-
-                        end
-                        return
-                    end
-                end
-
-                if data.CurrentTaskGoalPos then
-                    coroutine_yield()
-                    myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 1 )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                return myTbl.DistToEnemy > myTbl.DuelEnemyDist
-
-            end,
-            ShouldWalk = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                if data.CurrentTaskGoalPos and self:GetRangeTo( data.CurrentTaskGoalPos ) < myTbl.MoveSpeed then return true end
-                return myTbl.DistToEnemy < myTbl.DuelEnemyDist * 0.5
-
-            end,
-        },
-
-        ["movement_standandshoot"] = { -- durr
-            OnStart = function( self, data )
-                data.NextReachableCheck = CurTime() + 1
-                data.CurrentTaskGoalPos = nil
-                data.LookAt = data.LookAt or self.EnemyLastPos
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local enemy = myTbl.GetEnemy( self )
-
-                coroutine_yield()
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_standandshoot", potentialWep ) then
-                    return
-
-                end
-
-                coroutine_yield()
-
-                local needsNewPathGoal = not myTbl.IsSeeEnemy and not data.CurrentTaskGoalPos and IsValid( enemy )
-                if needsNewPathGoal then
-                    coroutine_yield()
-                    local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                    local myViewOffset = myTbl.GetViewOffset( self )
-                    local myShoot = myTbl.GetShootPos( self )
-                    local enemysShoot = myTbl.EntShootPos( self, enemy )
-                    local bestStandPos
-
-                    for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
-                        local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
-                        if roughConnectHeight > myTbl.JumpHeight then continue end
-
-                        coroutine_yield()
-                        local visible, visiblePos = area:IsVisible( enemysShoot )
-                        if not visible then continue end
-
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, visiblePos + myViewOffset, self ) then continue end
-                        bestStandPos = visiblePos
-                        break
-
-                    end
-
-                    coroutine_yield()
-
-                    if bestStandPos then
-                        data.CurrentTaskGoalPos = bestStandPos
-
-                    else
-                        myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_standandshoot", "nostandpos" )
-                        return
-
-                    end
-                end
-                if data.CurrentTaskGoalPos then
-                    coroutine_yield()
-                    if self:GetRangeTo( data.CurrentTaskGoalPos ) < 15 then
-                        data.CurrentTaskGoalPos = nil
-
-                    else
-                        myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
-
-                    end
-                end
-
-                coroutine_yield()
-
-                if not IsValid( enemy ) or not myTbl.IsSeeEnemy then
-                    if myTbl.LikesToSuppress( self, myTbl ) and myTbl.CanSuppress( self, myTbl ) then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "suppresschance" )
-                        return
-
-                    else
-                        local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
-                        if sinceLastSpotted < 5 then return end
-
-                        if data.LookAt then
-                            self:justLookAt( data.LookAt )
-                            self.lastShootingType = "soldierstandandshoot_aimwheretheywere"
-
-                        end
-
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "noenemy" )
-                        return
-
-                    end
-                end
-
-                if not data.CurrentTaskGoalPos then
-                    myTbl.RunTask( self, "NotReallyStuck" )
-
-                end
-
-                if data.NextReachableCheck < CurTime() then
-                    data.NextReachableCheck = CurTime() + math.Rand( 2, 4 )
-                    local enemysPos = entMeta.GetPos( enemy )
-                    if math.abs( enemysPos.z - entMeta.GetPos( self ).z ) > myTbl.JumpHeight then return end
-
-                    local enemysNav = terminator_Extras.getNearestNav( enemysPos )
-                    local enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
-                    if not enemyIsReachable then return end
-
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "enemyreachable" )
-
-                end
-            end,
-        },
-
-        -- durr shoot at where we last saw the enemy and maintain LOS
-        ["movement_suppress"] = { -- durr
-            OnStart = function( self, data )
-                data.StopSuppressing = CurTime() + math.Rand( 6, 12 )
-                data.CurrentTaskGoalPos = nil
-                data.PausedUntil = 0
-                data.NextAllyCheck = CurTime() + 0.5
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local enemy = myTbl.GetEnemy( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-                local enemysShoot = myTbl.LastEnemyShootPos
-
-                coroutine_yield()
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_suppress", potentialWep ) then
-                    return
-
-                end
-
-                coroutine_yield()
-
+            if needsNewPathGoal then
+                local myViewOffset = myTbl.GetViewOffset( self )
                 local myShoot = myTbl.GetShootPos( self )
-                local canSeeSpot = myTbl.ClearOrBreakable( self, myShoot, enemysShoot, true )
+                -- only spots closer to them than we are now
+                local _, bestChargePos = myTbl.PickSimpleGoal( self, myTbl, myNav, function( area )
+                    local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
+                    if roughConnectHeight > myTbl.JumpHeight then return end
 
-                -- durr just keep blasting where we last saw em
-                if canSeeSpot then
-                    local aimPos = enemysShoot
-                    local wep = myTbl.GetActiveLuaWeapon( self, myTbl )
-                    if wep and wep.terminatorAimingFunc then
-                        aimPos = wep:terminatorAimingFunc()
+                    local posOnArea
+                    if area:Contains( enemysPos ) then
+                        posOnArea = area:GetClosestPointOnArea( enemysPos )
+
+                    else
+                        posOnArea = area:GetRandomPoint()
 
                     end
-                    local prevent = not canSeeSpot
-                    self:shootAtEnemy( aimPos, prevent )
-                    myTbl.lastShootingType = "soldiersuppress_aimwheretheywere"
 
-                end
+                    local chargeDist = posOnArea:Distance( enemysPos )
+                    if chargeDist >= distToEnemy then return end
 
-                if data.NextAllyCheck < CurTime() then
-                    data.NextAllyCheck = CurTime() + math.Rand( 0.5, 1.5 )
-                    local _, allyCheckResult = myTbl.ClearOrBreakable( self, myShoot, enemysShoot, nil, 0.5 )
-                    if IsValid( allyCheckResult.Entity ) and allyCheckResult.Entity.isTerminatorHunterChummy == myTbl.isTerminatorHunterChummy then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "allyinway" )
+                    local myShootWhenImThere = posOnArea + myViewOffset
+                    if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then return end
+
+                    return -chargeDist, posOnArea
+
+                end )
+
+                coroutine_yield()
+
+                if bestChargePos then
+                    data.CurrentTaskGoalPos = bestChargePos
+
+                else
+                    local enemysNav = terminator_Extras.getNearestNav( enemysPos )
+                    if enemysNav == myNav then
+                        data.CurrentTaskGoalPos = enemysPos
                         return
 
                     end
-                end
+                    local enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
+                    if not enemyIsReachable then
+                        myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_walkslowtowardsenemy", "enemyunreachable" )
 
+                    else
+                        myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_walkslowtowardsenemy", "nosimplepath" )
+
+                    end
+                    return
+                end
+            end
+
+            if data.CurrentTaskGoalPos then
                 coroutine_yield()
+                myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 1 )
 
-                if seeEnemy then -- i can see em again, go fight properly
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "seeenemyagain" )
-                    return
+            end
+        end,
+        ShouldRun = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            return myTbl.DistToEnemy > myTbl.DuelEnemyDist
 
-                elseif data.StopSuppressing < CurTime() then -- done blasting, figure out what to do
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "suppressdone" )
-                    return
+        end,
+        ShouldWalk = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            if data.CurrentTaskGoalPos and self:GetRangeTo( data.CurrentTaskGoalPos ) < myTbl.MoveSpeed then return true end
+            return myTbl.DistToEnemy < myTbl.DuelEnemyDist * 0.5
 
-                elseif not IsValid( enemy ) then -- durr i lost my enemy, go find em
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "noenemy" )
-                    return
+        end,
+    },
 
-                elseif myShoot:Distance( enemysShoot ) < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.25 then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "tooclosetosuppress" )
-                    return
+    ["movement_standandshoot"] = { -- durr
+        OnStart = function( self, data )
+            data.NextReachableCheck = CurTime() + 1
+            data.CurrentTaskGoalPos = nil
+            data.LookAt = data.LookAt or self.EnemyLastPos
 
-                end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local enemy = myTbl.GetEnemy( self )
 
+            coroutine_yield()
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_standandshoot", potentialWep ) then
+                return
+
+            end
+
+            coroutine_yield()
+
+            local needsNewPathGoal = not myTbl.IsSeeEnemy and not data.CurrentTaskGoalPos and IsValid( enemy )
+            if needsNewPathGoal then
                 coroutine_yield()
-
-                -- durr keep shuffling to a new spot that can still see where we last saw em
-                local myPos = entMeta.GetPos( self )
-
-                -- reached our goal? stop and catch our breath for a couple secs before pushing on
-                if data.CurrentTaskGoalPos and myPos:Distance( data.CurrentTaskGoalPos ) < 35 then
-                    data.CurrentTaskGoalPos = nil
-                    data.PausedUntil = CurTime() + math.Rand( 1.5, 2.5 )
-
-                end
-
-                if canSeeSpot and data.PausedUntil > CurTime() then return end -- holding still, just keep blasting
-
                 local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                local needsNewPathGoal = not data.CurrentTaskGoalPos
+                local myViewOffset = myTbl.GetViewOffset( self )
+                local myShoot = myTbl.GetShootPos( self )
+                local enemysShoot = myTbl.EntShootPos( self, enemy )
+                local bestStandPos
 
-                if needsNewPathGoal then
-                    coroutine_yield()
-                    local myViewOffset = myTbl.GetViewOffset( self )
-                    local goodStandPositions = {}
-
-                    for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
-                        local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
-                        if roughConnectHeight > myTbl.JumpHeight then continue end
-
-                        coroutine_yield()
-                        local visible, visiblePos = area:IsVisible( enemysShoot )
-                        if not visible then continue end
-
-                        local myShootWhenImThere = area:GetRandomPoint() + myViewOffset
-                        if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then continue end
-
-                        if not terminator_Extras.PosCanSeeComplex( visiblePos + myViewOffset, enemysShoot, self ) then continue end
-                        goodStandPositions[#goodStandPositions + 1] = visiblePos
-
-                    end
+                for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
+                    local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
+                    if roughConnectHeight > myTbl.JumpHeight then continue end
 
                     coroutine_yield()
+                    local visible, visiblePos = area:IsVisible( enemysShoot )
+                    if not visible then continue end
 
-                    if #goodStandPositions > 0 then
-                        data.CurrentTaskGoalPos = goodStandPositions[math.random( #goodStandPositions )]
+                    if not terminator_Extras.PosCanSeeComplex( myShoot, visiblePos + myViewOffset, self ) then continue end
+                    bestStandPos = visiblePos
+                    break
 
-                    elseif not canSeeSpot then -- durr cant see em and nowhere to shuffle to, give up suppressing
-                        myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_suppress", "suppressspothidden" )
-                        return
-
-                    else -- durr nowhere new to go, just hold here and keep blasting
-                        data.CurrentTaskGoalPos = nil
-
-                    end
                 end
 
-                if data.CurrentTaskGoalPos then
-                    coroutine_yield()
+                coroutine_yield()
+
+                if bestStandPos then
+                    data.CurrentTaskGoalPos = bestStandPos
+
+                else
+                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_standandshoot", "nostandpos" )
+                    return
+
+                end
+            end
+            if data.CurrentTaskGoalPos then
+                coroutine_yield()
+                if self:GetRangeTo( data.CurrentTaskGoalPos ) < 15 then
+                    data.CurrentTaskGoalPos = nil
+
+                else
                     myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
 
                 end
-            end,
-            ShouldRun = function( self, data )
-                -- if we see enemy, override default behaviour
-                if not self.NothingOrBreakableBetweenEnemy then
-                    return false
+            end
 
-                end
+            coroutine_yield()
 
-            end,
-            ShouldWalk = function( self, data )
-                if not self.NothingOrBreakableBetweenEnemy then
-                    return true
-
-                end
-            end,
-        },
-
-        -- try and surprise/kill weak enemy
-        ["movement_rushsmartandshoot"] = {
-            OnStart = function( self, data )
-                data.CurrentTaskGoalPos = nil
-                data.StartedRush = CurTime()
-                data.TriesCrouchingAmbush = self:EntIndex() % 10 <= 4
-                data.NextCrowdCheck = 0
-
-            end,
-            OnDamaged = function( self, data ) -- break out of our trance!
-                local myTbl  = entMeta.GetTable( self )
-                if myTbl and myTbl.NothingOrBreakableBetweenEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.5 and myTbl.getLostHealth( self ) >= 5 then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "exposedhurt" )
-                    self:RestartMotionCoroutine()
-
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local goodEnemy
-                local enemy = myTbl.GetEnemy( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-                local scaryEnemy
-                local clearOrBreakable = myTbl.NothingOrBreakableBetweenEnemy
-                local enemysShoot = myTbl.LastEnemyShootPos
-                local enemysNav
-                local enemyIsReachable
-                local enemyIsSuppressed
-                local enemysBearingToMe
-                if IsValid( enemy ) then
-                    coroutine_yield()
-                    goodEnemy = entMeta.Health( enemy ) > 0
-                    scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
-                    enemysShoot = myTbl.EntShootPos( self, enemy )
-                    enemysNav = terminator_Extras.getNearestNav( enemysShoot )
-                    enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
-                    enemyIsSuppressed = myTbl.EnemyIsSuppressed( self, myTbl, enemy )
-                    enemysBearingToMe = myTbl.enemyBearingToMeAbs( self, enemy )
-
-                end
-
-                local wepRange = math.huge
-                local myWep = self:GetWeapon()
-                if IsValid( myWep ) then
-                    wepRange = myTbl.GetWeaponRange( self, myTbl )
-
-                end
-
-                local needsNewPathGoal = not data.CurrentTaskGoalPos or data.CurrentTaskGoalPos:Distance( enemysShoot ) > 250
-
-                coroutine_yield()
-                if needsNewPathGoal and enemyIsReachable and IsValid( enemysNav ) then
-                    local furthestGoal
-                    local furthestGoalDist = 0
-                    local potenialGoals = { enemysNav }
-                    local enemyNavsConnectedAreas = enemysNav:GetIncomingConnections()
-                    if #enemyNavsConnectedAreas > 0 then
-                        terminator_Extras.tableAdd( potenialGoals, enemyNavsConnectedAreas )
-
-                    end
-                    for _, area in ipairs( potenialGoals ) do
-                        if not myTbl.areaIsReachable( self, area ) then continue end
-                        local closestToEnemy = area:GetClosestPointOnArea( enemysShoot )
-                        local distToEnemy = closestToEnemy:Distance( enemysShoot )
-                        if distToEnemy > furthestGoalDist then
-                            furthestGoalDist = distToEnemy
-                            furthestGoal = closestToEnemy
-                            debugoverlay.Cross( furthestGoal, 10, 5, color_white, true )
-
-                        end
-                    end
-                    data.CurrentTaskGoalPos = furthestGoal
-
-                end
-                local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
-                if needsNewPath then
-                    coroutine_yield()
-                    myTbl.InvalidatePath( self, "new rushandshoot path" )
-                    if myTbl.HasBrains and math.random( 0, 100 ) < 50 then
-                        myTbl.AddAreasToAvoid( self, myTbl.hazardousAreas, 50 ) -- really strongly avoid areas we were damaged in
-                        local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                        local _, threatEnts = myTbl.GetNearbyThreats( self, myTbl, enemy, duelDist, 3 )
-                        avoidThreatAreas( self, myTbl, threatEnts, duelDist * 0.25 )
-
-                        -- build flanking path with avoidbubble between us and enemy
-                        -- so we try and take some weird route to surprise them
-                        myTbl.SetupFlankingPath( self, data.CurrentTaskGoalPos, enemysNav )
-
-                    else -- stupid bot, charge enemy
-                        myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
-
-                    end
-                    coroutine_yield()
-
-                end
-
-                local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
-                local lookAlongPath = sinceLastSpotted > math.Rand( 2, 3 ) and not seeEnemy and goodEnemy
-
-                coroutine_yield()
-                local result = myTbl.ControlPath2( self, lookAlongPath )
-
-                if not seeEnemy and not myTbl.primaryPathIsValid( self ) then
-                    self:justLookAt( myTbl.LastEnemyShootPos )
-                    myTbl.lastShootingType = "soldierrushsmart_aimwheretheywere"
-
-                elseif not seeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 4 then
-                    coroutine_yield()
-                    self:SimpleSearchNearbyAreas( entMeta.GetPos( self ), myTbl.GetShootPos( self ) )
-
-                end
-
-                local notFeelingSuppressed = ( enemysBearingToMe and enemysBearingToMe < 8 and clearOrBreakable ) or ( not enemyIsSuppressed and clearOrBreakable ) 
-                local sinceStartedRush = CurTime() - data.StartedRush
-
-                coroutine_yield()
-                local validPath = myTbl.primaryPathIsValid( self )
-
-                local crowded
-                if data.NextCrowdCheck < CurTime() then
-                    data.NextCrowdCheck = CurTime() + 0.5
-                    crowded = enemyIsCrowded( self, myTbl, enemy )
-
-                end
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_rushsmartandshoot", potentialWep ) then
+            if not IsValid( enemy ) or not myTbl.IsSeeEnemy then
+                if myTbl.LikesToSuppress( self, myTbl ) and myTbl.CanSuppress( self, myTbl ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "suppresschance" )
                     return
-
-                elseif crowded and goodEnemy then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_rushsmartandshoot", "crowded" )
-
-                elseif sinceStartedRush > 4 and myTbl.HasBrains and notFeelingSuppressed and myTbl.DistToEnemy < wepRange then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_rushsmartandshoot", "notsuppressed" )
-
-                elseif result == true then
-                    if not seeEnemy then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "arrivedenemygone" )
-
-                    elseif goodEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) then -- we got close enough
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "rushedclose" )
-
-                    end
-                elseif goodEnemy and myTbl.HasBrains and clearOrBreakable and ( scaryEnemy or myTbl.DistToEnemy < wepRange * 0.15 ) then -- fallback
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "tooclose" )
-
-                elseif not validPath and not goodEnemy and sinceLastSpotted > 6 then -- fallback
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "rushlostenemy" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-            ShouldCrouch = function( self, data )
-                if not data.TriesCrouchingAmbush then return end
-
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl.HasBrains then return end
-
-                local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
-
-            end,
-        },
-        -- stay put while the squad gets ready to push
-        ["movement_squadhold"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "holding for my squad" )
-                data.HoldUntil = CurTime() + math.Rand( 15, 20 ) -- squads push after PUSH_WAIT, this is for a push that never comes
-
-            end,
-            CanPickupWeapon = function() return false end, -- stay put
-            OnDamaged = function( self, data, dmg ) -- we're holding somewhere they can hit us
-                if dmg:GetDamage() <= 1 then return end
-                local myTbl = entMeta.GetTable( self )
-                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_squadhold", "holdhurt" )
-                self:RestartMotionCoroutine()
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                if myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_squadhold", "seeenemyagain" )
-                    return
-
-                end
-
-                if data.HoldUntil < CurTime() or not orderableSquad( self, myTbl ) then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_squadhold", "holdover" )
-                    return
-
-                end
-
-                self:justLookAt( myTbl.LastEnemyShootPos )
-                myTbl.lastShootingType = "soldiersquadhold_aimwheretheywere"
-
-            end,
-        },
-        -- after backing off, get close to a squadmate and wait out the fallback, see thinkFallback
-        ["movement_regroup"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "regrouping" )
-                data.NextNewPath = 0
-
-            end,
-            CanPickupWeapon = function() return false end, -- stay with the squad
-            BehaveUpdateMotion = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                local squad = orderableSquad( self, myTbl )
-                if not squad or not fallingBack( squad ) then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "fallbackover" )
-                    return
-
-                end
-
-                -- regrouped once one of them is close and we can see each other, a chain of us is fine
-                local myPos = entMeta.GetPos( self )
-                local myShoot = myTbl.GetShootPos( self )
-                local nearest
-                local nearestDistSqr = math.huge
-                for _, member in ipairs( squad.members ) do
-                    if member == self or not IsValid( member ) then continue end
-                    local distSqr = myPos:DistToSqr( entMeta.GetPos( member ) )
-                    if distSqr < myTbl.CloseEnemyDistance ^ 2 and terminator_Extras.PosCanSeeComplex( myShoot, member:GetShootPos(), self ) then
-                        nearest = nil
-                        break
-
-                    end
-                    if distSqr < nearestDistSqr then
-                        nearest = member
-                        nearestDistSqr = distSqr
-
-                    end
-                end
-
-                if nearest then
-                    if myTbl.IsSeeEnemy then -- ran into them on the way, back off again
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "fallback" )
-                        return
-
-                    end
-                    if walkTowards( self, myTbl, data, entMeta.GetPos( nearest ), myTbl.LastEnemyShootPos ) then return end
-
-                end
-
-                if myTbl.IsSeeEnemy then -- they followed us
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "seeenemyagain" )
-                    return
-
-                end
-                self:justLookAt( myTbl.LastEnemyShootPos )
-                myTbl.lastShootingType = "soldierregroup_aimwheretheywere"
-
-            end,
-            ShouldRun = function( self )
-                return self:canDoRun()
-
-            end,
-        },
-        -- go check out something the squad heard, see updateInvestigate
-        ["movement_investigate"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "investigating" )
-                data.NextNewPath = 0
-                data.GiveUpAt = CurTime() + INVESTIGATE_TIME
-
-            end,
-            OnDamaged = function( self, data, dmg ) -- shot by someone we can't see, don't wait for their noise to reach the squad
-                if dmg:GetDamage() <= 1 then return end
-                local myTbl = entMeta.GetTable( self )
-                if not IsValid( myTbl.GetEnemy( self ) ) then return end -- or decide just sends us back here
-                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_investigate" )
-                self:RestartMotionCoroutine()
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                if myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "spottedenemy" )
-                    return
-
-                end
-
-                -- someone actually saw them, that beats a noise
-                local leadWhy, leadData = allyLead( self, myTbl, 20 )
-                if leadWhy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", leadWhy, leadData )
-                    return
-
-                end
-
-                -- the squad only ever swaps in newer sounds, closer to where they are now
-                local heardPos = squadInvestigatePos( self, myTbl )
-                if heardPos and heardPos ~= data.Pos then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "heardsomething", heardPos )
-                    return
-
-                end
-
-                local arrived = entMeta.GetPos( self ):DistToSqr( data.Pos ) < INVESTIGATE_ARRIVED_DIST ^ 2
-                local gaveUp = not arrived and ( data.GiveUpAt < CurTime() or not walkTowards( self, myTbl, data, data.Pos ) )
-                if not arrived and not gaveUp then return end
-
-                -- done with it either way, or the squad keeps sending us back
-                local squad = myTbl.term_Squad
-                if squad and squad.investigatePos == data.Pos then
-                    squad.investigatePos = nil
-
-                end
-                if arrived then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "investigated" )
 
                 else
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_investigate", "investigatedud" )
+                    local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
+                    if sinceLastSpotted < 5 then return end
 
-                end
-            end,
-            ShouldRun = function( self )
-                return self:canDoRun()
-
-            end,
-        },
-        -- watch a killzone too deadly to push through, for whoever comes out of it
-        ["movement_contain"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "containing" )
-                data.ContainUntil = CurTime() + math.Rand( 20, 30 )
-                data.NextNewPath = 0
-
-            end,
-            CanPickupWeapon = function() return false end, -- stay on watch
-            OnDamaged = function( self, data, dmg )
-                if dmg:GetDamage() <= 1 then return end
-                local myTbl = entMeta.GetTable( self )
-                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_contain", "holdhurt" )
-                self:RestartMotionCoroutine()
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                if myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_contain", "seeenemyagain" )
-                    return
-
-                end
-                if data.ContainUntil < CurTime() then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_contain", "containover" )
-                    return
-
-                end
-
-                local myPos = entMeta.GetPos( self )
-                if not data.Spot then
-                    data.Spot = findContainSpot( self, myTbl, data.WatchPos ) or myPos
-
-                end
-                if myPos:DistToSqr( data.Spot ) > CONTAIN_SPOT_DIST ^ 2 then
-                    if not walkTowards( self, myTbl, data, data.Spot ) then
-                        data.Spot = myPos
+                    if data.LookAt then
+                        self:justLookAt( data.LookAt )
+                        self.lastShootingType = "soldierstandandshoot_aimwheretheywere"
 
                     end
+
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "noenemy" )
                     return
 
                 end
+            end
 
-                self:justLookAt( data.WatchPos )
-                myTbl.lastShootingType = "soldiercontain_watchkillzone"
-                myTbl.overrideCrouch = CurTime() + 0.25
+            if not data.CurrentTaskGoalPos then
+                myTbl.RunTask( self, "NotReallyStuck" )
 
-            end,
-            ShouldRun = function( self )
-                return self:canDoRun()
+            end
 
-            end,
-        },
-        ["movement_intercept"] = {
-            OnStart = function( self, data )
-                data.NextCheckIfSeeEnemy = CurTime() + 1
+            if data.NextReachableCheck < CurTime() then
+                data.NextReachableCheck = CurTime() + math.Rand( 2, 4 )
+                local enemysPos = entMeta.GetPos( enemy )
+                if math.abs( enemysPos.z - entMeta.GetPos( self ).z ) > myTbl.JumpHeight then return end
+
+                local enemysNav = terminator_Extras.getNearestNav( enemysPos )
+                local enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
+                if not enemyIsReachable then return end
+
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_standandshoot", "enemyreachable" )
+
+            end
+        end,
+    },
+
+    -- durr shoot at where we last saw the enemy and maintain LOS
+    ["movement_suppress"] = { -- durr
+        OnStart = function( self, data )
+            data.StopSuppressing = CurTime() + math.Rand( 6, 12 )
+            data.CurrentTaskGoalPos = nil
+            data.PausedUntil = 0
+            data.NextAllyCheck = CurTime() + 0.5
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local enemy = myTbl.GetEnemy( self )
+            local seeEnemy = myTbl.IsSeeEnemy
+            local enemysShoot = myTbl.LastEnemyShootPos
+
+            coroutine_yield()
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_suppress", potentialWep ) then
+                return
+
+            end
+
+            coroutine_yield()
+
+            local myShoot = myTbl.GetShootPos( self )
+            local canSeeSpot = myTbl.ClearOrBreakable( self, myShoot, enemysShoot, true )
+
+            -- durr just keep blasting where we last saw em
+            if canSeeSpot then
+                local aimPos = enemysShoot
+                local wep = myTbl.GetActiveLuaWeapon( self, myTbl )
+                if wep and wep.terminatorAimingFunc then
+                    aimPos = wep:terminatorAimingFunc()
+
+                end
+                local prevent = not canSeeSpot
+                self:shootAtEnemy( aimPos, prevent )
+                myTbl.lastShootingType = "soldiersuppress_aimwheretheywere"
+
+            end
+
+            if data.NextAllyCheck < CurTime() then
+                data.NextAllyCheck = CurTime() + math.Rand( 0.5, 1.5 )
+                local _, allyCheckResult = myTbl.ClearOrBreakable( self, myShoot, enemysShoot, nil, 0.5 )
+                if IsValid( allyCheckResult.Entity ) and allyCheckResult.Entity.isTerminatorHunterChummy == myTbl.isTerminatorHunterChummy then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "allyinway" )
+                    return
+
+                end
+            end
+
+            coroutine_yield()
+
+            if seeEnemy then -- i can see em again, go fight properly
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "seeenemyagain" )
+                return
+
+            elseif data.StopSuppressing < CurTime() then -- done blasting, figure out what to do
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "suppressdone" )
+                return
+
+            elseif not IsValid( enemy ) then -- durr i lost my enemy, go find em
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "noenemy" )
+                return
+
+            elseif myShoot:Distance( enemysShoot ) < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.25 then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_suppress", "tooclosetosuppress" )
+                return
+
+            end
+
+            coroutine_yield()
+
+            -- durr keep shuffling to a new spot that can still see where we last saw em
+            local myPos = entMeta.GetPos( self )
+
+            -- reached our goal? stop and catch our breath for a couple secs before pushing on
+            if data.CurrentTaskGoalPos and myPos:Distance( data.CurrentTaskGoalPos ) < 35 then
                 data.CurrentTaskGoalPos = nil
-                data.CheckIfWeCanJustSee = true
-                data.TriesCrouchingAmbush = self:EntIndex() % 10 <= 4
-                if self.HasBrains then
-                    data.StartTheTask = CurTime() + math.Rand( 0.1, 0.25 )
+                data.PausedUntil = CurTime() + math.Rand( 1.5, 2.5 )
 
-                else
-                    data.StartTheTask = CurTime() + math.Rand( 0.5, 1 )
+            end
+
+            if canSeeSpot and data.PausedUntil > CurTime() then return end -- holding still, just keep blasting
+
+            local myNav = myTbl.GetCurrentNavArea( self, myTbl )
+            local needsNewPathGoal = not data.CurrentTaskGoalPos
+
+            if needsNewPathGoal then
+                coroutine_yield()
+                local myViewOffset = myTbl.GetViewOffset( self )
+                local goodStandPositions = {}
+
+                for _, area in ipairs( myTbl.GetSimpleGoalAreas( myNav ) ) do
+                    local roughConnectHeight = area:GetCenter().z - myNav:GetCenter().z
+                    if roughConnectHeight > myTbl.JumpHeight then continue end
+
+                    coroutine_yield()
+                    local visible, visiblePos = area:IsVisible( enemysShoot )
+                    if not visible then continue end
+
+                    local myShootWhenImThere = area:GetRandomPoint() + myViewOffset
+                    if not terminator_Extras.PosCanSeeComplex( myShoot, myShootWhenImThere, self ) then continue end
+
+                    if not terminator_Extras.PosCanSeeComplex( visiblePos + myViewOffset, enemysShoot, self ) then continue end
+                    goodStandPositions[#goodStandPositions + 1] = visiblePos
 
                 end
-            end,
-            BehaveUpdatePriority = function( self, data ) -- break our trance
-                if data.NextCheckIfSeeEnemy > CurTime() then return end
-                data.NextCheckIfSeeEnemy = CurTime() + math.Rand( 0.9, 1.1 )
 
-                local myTbl  = entMeta.GetTable( self )
-                if not myTbl.IsSeeEnemy then return end
+                coroutine_yield()
 
-                myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "spottedenemy" )
+                if #goodStandPositions > 0 then
+                    data.CurrentTaskGoalPos = goodStandPositions[math.random( #goodStandPositions )]
+
+                elseif not canSeeSpot then -- durr cant see em and nowhere to shuffle to, give up suppressing
+                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_suppress", "suppressspothidden" )
+                    return
+
+                else -- durr nowhere new to go, just hold here and keep blasting
+                    data.CurrentTaskGoalPos = nil
+
+                end
+            end
+
+            if data.CurrentTaskGoalPos then
+                coroutine_yield()
+                myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            -- if we see enemy, override default behaviour
+            if not self.NothingOrBreakableBetweenEnemy then
+                return false
+
+            end
+
+        end,
+        ShouldWalk = function( self, data )
+            if not self.NothingOrBreakableBetweenEnemy then
+                return true
+
+            end
+        end,
+    },
+
+    -- try and surprise/kill weak enemy
+    ["movement_rushsmartandshoot"] = {
+        OnStart = function( self, data )
+            data.CurrentTaskGoalPos = nil
+            data.StartedRush = CurTime()
+            data.TriesCrouchingAmbush = self:EntIndex() % 10 <= 4
+            data.NextCrowdCheck = 0
+
+        end,
+        OnDamaged = function( self, data ) -- break out of our trance!
+            local myTbl  = entMeta.GetTable( self )
+            if myTbl and myTbl.NothingOrBreakableBetweenEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.5 and myTbl.getLostHealth( self ) >= 5 then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "exposedhurt" )
                 self:RestartMotionCoroutine()
 
-            end,
-            BehaveUpdateMotion = function( self, data )
-                while data.StartTheTask > CurTime() do
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local goodEnemy
+            local enemy = myTbl.GetEnemy( self )
+            local seeEnemy = myTbl.IsSeeEnemy
+            local scaryEnemy
+            local clearOrBreakable = myTbl.NothingOrBreakableBetweenEnemy
+            local enemysShoot = myTbl.LastEnemyShootPos
+            local enemysNav
+            local enemyIsReachable
+            local enemyIsSuppressed
+            local enemysBearingToMe
+            if IsValid( enemy ) then
+                coroutine_yield()
+                goodEnemy = entMeta.Health( enemy ) > 0
+                scaryEnemy = ( entMeta.Health( enemy ) > entMeta.Health( self ) * 5 ) or myTbl.EnemyIsLethalInMelee( self, enemy )
+                enemysShoot = myTbl.EntShootPos( self, enemy )
+                enemysNav = terminator_Extras.getNearestNav( enemysShoot )
+                enemyIsReachable = myTbl.areaIsReachable( self, enemysNav )
+                enemyIsSuppressed = myTbl.EnemyIsSuppressed( self, myTbl, enemy )
+                enemysBearingToMe = myTbl.enemyBearingToMeAbs( self, enemy )
+
+            end
+
+            local wepRange = math.huge
+            local myWep = self:GetWeapon()
+            if IsValid( myWep ) then
+                wepRange = myTbl.GetWeaponRange( self, myTbl )
+
+            end
+
+            local needsNewPathGoal = not data.CurrentTaskGoalPos or data.CurrentTaskGoalPos:Distance( enemysShoot ) > 250
+
+            coroutine_yield()
+            if needsNewPathGoal and enemyIsReachable and IsValid( enemysNav ) then
+                local furthestGoal
+                local furthestGoalDist = 0
+                local potenialGoals = { enemysNav }
+                local enemyNavsConnectedAreas = enemysNav:GetIncomingConnections()
+                if #enemyNavsConnectedAreas > 0 then
+                    terminator_Extras.tableAdd( potenialGoals, enemyNavsConnectedAreas )
 
                 end
-                local myTbl  = entMeta.GetTable( self )
-
-                local lastInterceptPos = data.InterceptPos or myTbl.lastInterceptPos -- squad contacts come in as data.InterceptPos
-                if lastInterceptPos and data.CheckIfWeCanJustSee then
-                    data.CheckIfWeCanJustSee = nil -- burn it
-                    local canJustSee = self:CanSeePosition( lastInterceptPos + self:GetViewOffset() )
-                    if canJustSee then
-                        myTbl.lastInterceptPos = nil
-                        data.InterceptPos = nil
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "interceptvisible", lastInterceptPos + self:GetViewOffset() )
-                        return
+                for _, area in ipairs( potenialGoals ) do
+                    if not myTbl.areaIsReachable( self, area ) then continue end
+                    local closestToEnemy = area:GetClosestPointOnArea( enemysShoot )
+                    local distToEnemy = closestToEnemy:Distance( enemysShoot )
+                    if distToEnemy > furthestGoalDist then
+                        furthestGoalDist = distToEnemy
+                        furthestGoal = closestToEnemy
+                        debugoverlay.Cross( furthestGoal, 10, 5, color_white, true )
 
                     end
                 end
+                data.CurrentTaskGoalPos = furthestGoal
 
-                local needNewGoal = not data.CurrentTaskGoalPos
-                local canDoNewGoal = lastInterceptPos
-                if needNewGoal and canDoNewGoal then
-                    local posOnNav = terminator_Extras.getNearestPosOnNav( lastInterceptPos )
-                    local reachable = myTbl.areaIsReachable( self, posOnNav.area )
-                    if not reachable then
-                        data.Unreachable = true
-                        return
+            end
+            local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
+            if needsNewPath then
+                coroutine_yield()
+                myTbl.InvalidatePath( self, "new rushandshoot path" )
+                if myTbl.HasBrains and math.random( 0, 100 ) < 50 then
+                    myTbl.AddAreasToAvoid( self, myTbl.hazardousAreas, 50 ) -- really strongly avoid areas we were damaged in
+                    local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+                    local _, threatEnts = myTbl.GetNearbyThreats( self, myTbl, enemy, duelDist, 3 )
+                    avoidThreatAreas( self, myTbl, threatEnts, duelDist * 0.25 )
 
-                    end
-                    self.LastEnemyShootPos = posOnNav.pos + self:GetViewOffset()
-                    data.CurrentTaskGoalPos = posOnNav.pos
+                    -- build flanking path with avoidbubble between us and enemy
+                    -- so we try and take some weird route to surprise them
+                    myTbl.SetupFlankingPath( self, data.CurrentTaskGoalPos, enemysNav )
+
+                else -- stupid bot, charge enemy
+                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
 
                 end
-                if data.Unreachable then
+                coroutine_yield()
+
+            end
+
+            local sinceLastSpotted = myTbl.TimeSinceEnemySpotted( self, myTbl )
+            local lookAlongPath = sinceLastSpotted > math.Rand( 2, 3 ) and not seeEnemy and goodEnemy
+
+            coroutine_yield()
+            local result = myTbl.ControlPath2( self, lookAlongPath )
+
+            if not seeEnemy and not myTbl.primaryPathIsValid( self ) then
+                self:justLookAt( myTbl.LastEnemyShootPos )
+                myTbl.lastShootingType = "soldierrushsmart_aimwheretheywere"
+
+            elseif not seeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 4 then
+                coroutine_yield()
+                self:SimpleSearchNearbyAreas( entMeta.GetPos( self ), myTbl.GetShootPos( self ) )
+
+            end
+
+            local notFeelingSuppressed = ( enemysBearingToMe and enemysBearingToMe < 8 and clearOrBreakable ) or ( not enemyIsSuppressed and clearOrBreakable ) 
+            local sinceStartedRush = CurTime() - data.StartedRush
+
+            coroutine_yield()
+            local validPath = myTbl.primaryPathIsValid( self )
+
+            local crowded
+            if data.NextCrowdCheck < CurTime() then
+                data.NextCrowdCheck = CurTime() + 0.5
+                crowded = enemyIsCrowded( self, myTbl, enemy )
+
+            end
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_rushsmartandshoot", potentialWep ) then
+                return
+
+            elseif crowded and goodEnemy then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_rushsmartandshoot", "crowded" )
+
+            elseif sinceStartedRush > 4 and myTbl.HasBrains and notFeelingSuppressed and myTbl.DistToEnemy < wepRange then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_rushsmartandshoot", "notsuppressed" )
+
+            elseif result == true then
+                if not seeEnemy then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "arrivedenemygone" )
+
+                elseif goodEnemy and myTbl.DistToEnemy < myTbl.GetRealDuelEnemyDist( self, myTbl ) then -- we got close enough
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "rushedclose" )
+
+                end
+            elseif goodEnemy and myTbl.HasBrains and clearOrBreakable and ( scaryEnemy or myTbl.DistToEnemy < wepRange * 0.15 ) then -- fallback
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "tooclose" )
+
+            elseif not validPath and not goodEnemy and sinceLastSpotted > 6 then -- fallback
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_rushsmartandshoot", "rushlostenemy" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+        ShouldCrouch = function( self, data )
+            if not data.TriesCrouchingAmbush then return end
+
+            local myTbl = entMeta.GetTable( self )
+            if not myTbl.HasBrains then return end
+
+            local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+            if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
+
+        end,
+    },
+    -- stay put while the squad gets ready to push
+    ["movement_squadhold"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "holding for my squad" )
+            data.HoldUntil = CurTime() + math.Rand( 15, 20 ) -- squads push after PUSH_WAIT, this is for a push that never comes
+
+        end,
+        CanPickupWeapon = function() return false end, -- stay put
+        OnDamaged = function( self, data, dmg ) -- we're holding somewhere they can hit us
+            if dmg:GetDamage() <= 1 then return end
+            local myTbl = entMeta.GetTable( self )
+            myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_squadhold", "holdhurt" )
+            self:RestartMotionCoroutine()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_squadhold", "seeenemyagain" )
+                return
+
+            end
+
+            if data.HoldUntil < CurTime() or not orderableSquad( self, myTbl ) then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_squadhold", "holdover" )
+                return
+
+            end
+
+            self:justLookAt( myTbl.LastEnemyShootPos )
+            myTbl.lastShootingType = "soldiersquadhold_aimwheretheywere"
+
+        end,
+    },
+    -- after backing off, get close to a squadmate and wait out the fallback, see thinkFallback
+    ["movement_regroup"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "regrouping" )
+            data.NextNewPath = 0
+
+        end,
+        CanPickupWeapon = function() return false end, -- stay with the squad
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            local squad = orderableSquad( self, myTbl )
+            if not squad or not fallingBack( squad ) then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "fallbackover" )
+                return
+
+            end
+
+            -- regrouped once one of them is close and we can see each other, a chain of us is fine
+            local myPos = entMeta.GetPos( self )
+            local myShoot = myTbl.GetShootPos( self )
+            local nearest
+            local nearestDistSqr = math.huge
+            for _, member in ipairs( squad.members ) do
+                if member == self or not IsValid( member ) then continue end
+                local distSqr = myPos:DistToSqr( entMeta.GetPos( member ) )
+                if distSqr < myTbl.CloseEnemyDistance ^ 2 and terminator_Extras.PosCanSeeComplex( myShoot, member:GetShootPos(), self ) then
+                    nearest = nil
+                    break
+
+                end
+                if distSqr < nearestDistSqr then
+                    nearest = member
+                    nearestDistSqr = distSqr
+
+                end
+            end
+
+            if nearest then
+                if myTbl.IsSeeEnemy then -- ran into them on the way, back off again
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "fallback" )
+                    return
+
+                end
+                if walkTowards( self, myTbl, data, entMeta.GetPos( nearest ), myTbl.LastEnemyShootPos ) then return end
+
+            end
+
+            if myTbl.IsSeeEnemy then -- they followed us
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_regroup", "seeenemyagain" )
+                return
+
+            end
+            self:justLookAt( myTbl.LastEnemyShootPos )
+            myTbl.lastShootingType = "soldierregroup_aimwheretheywere"
+
+        end,
+        ShouldRun = function( self )
+            return self:canDoRun()
+
+        end,
+    },
+    -- go check out something the squad heard, see updateInvestigate
+    ["movement_investigate"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "investigating" )
+            data.NextNewPath = 0
+            data.GiveUpAt = CurTime() + INVESTIGATE_TIME
+
+        end,
+        OnDamaged = function( self, data, dmg ) -- shot by someone we can't see, don't wait for their noise to reach the squad
+            if dmg:GetDamage() <= 1 then return end
+            local myTbl = entMeta.GetTable( self )
+            if not IsValid( myTbl.GetEnemy( self ) ) then return end -- or decide just sends us back here
+            myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_investigate" )
+            self:RestartMotionCoroutine()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "spottedenemy" )
+                return
+
+            end
+
+            -- someone actually saw them, that beats a noise
+            local leadWhy, leadData = allyLead( self, myTbl, 20 )
+            if leadWhy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", leadWhy, leadData )
+                return
+
+            end
+
+            -- the squad only ever swaps in newer sounds, closer to where they are now
+            local heardPos = squadInvestigatePos( self, myTbl )
+            if heardPos and heardPos ~= data.Pos then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "heardsomething", heardPos )
+                return
+
+            end
+
+            local arrived = entMeta.GetPos( self ):DistToSqr( data.Pos ) < INVESTIGATE_ARRIVED_DIST ^ 2
+            local gaveUp = not arrived and ( data.GiveUpAt < CurTime() or not walkTowards( self, myTbl, data, data.Pos ) )
+            if not arrived and not gaveUp then return end
+
+            -- done with it either way, or the squad keeps sending us back
+            local squad = myTbl.term_Squad
+            if squad and squad.investigatePos == data.Pos then
+                squad.investigatePos = nil
+
+            end
+            if arrived then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_investigate", "investigated" )
+
+            else
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_investigate", "investigatedud" )
+
+            end
+        end,
+        ShouldRun = function( self )
+            return self:canDoRun()
+
+        end,
+    },
+    -- watch a killzone too deadly to push through, for whoever comes out of it
+    ["movement_contain"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "containing" )
+            data.ContainUntil = CurTime() + math.Rand( 20, 30 )
+            data.NextNewPath = 0
+
+        end,
+        CanPickupWeapon = function() return false end, -- stay on watch
+        OnDamaged = function( self, data, dmg )
+            if dmg:GetDamage() <= 1 then return end
+            local myTbl = entMeta.GetTable( self )
+            myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_contain", "holdhurt" )
+            self:RestartMotionCoroutine()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_contain", "seeenemyagain" )
+                return
+
+            end
+            if data.ContainUntil < CurTime() then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_contain", "containover" )
+                return
+
+            end
+
+            local myPos = entMeta.GetPos( self )
+            if not data.Spot then
+                data.Spot = findContainSpot( self, myTbl, data.WatchPos ) or myPos
+
+            end
+            if myPos:DistToSqr( data.Spot ) > CONTAIN_SPOT_DIST ^ 2 then
+                if not walkTowards( self, myTbl, data, data.Spot ) then
+                    data.Spot = myPos
+
+                end
+                return
+
+            end
+
+            self:justLookAt( data.WatchPos )
+            myTbl.lastShootingType = "soldiercontain_watchkillzone"
+            myTbl.overrideCrouch = CurTime() + 0.25
+
+        end,
+        ShouldRun = function( self )
+            return self:canDoRun()
+
+        end,
+    },
+    ["movement_intercept"] = {
+        OnStart = function( self, data )
+            data.NextCheckIfSeeEnemy = CurTime() + 1
+            data.CurrentTaskGoalPos = nil
+            data.CheckIfWeCanJustSee = true
+            data.TriesCrouchingAmbush = self:EntIndex() % 10 <= 4
+            if self.HasBrains then
+                data.StartTheTask = CurTime() + math.Rand( 0.1, 0.25 )
+
+            else
+                data.StartTheTask = CurTime() + math.Rand( 0.5, 1 )
+
+            end
+        end,
+        BehaveUpdatePriority = function( self, data ) -- break our trance
+            if data.NextCheckIfSeeEnemy > CurTime() then return end
+            data.NextCheckIfSeeEnemy = CurTime() + math.Rand( 0.9, 1.1 )
+
+            local myTbl  = entMeta.GetTable( self )
+            if not myTbl.IsSeeEnemy then return end
+
+            myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "spottedenemy" )
+            self:RestartMotionCoroutine()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            while data.StartTheTask > CurTime() do
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+            end
+            local myTbl  = entMeta.GetTable( self )
+
+            local lastInterceptPos = data.InterceptPos or myTbl.lastInterceptPos -- squad contacts come in as data.InterceptPos
+            if lastInterceptPos and data.CheckIfWeCanJustSee then
+                data.CheckIfWeCanJustSee = nil -- burn it
+                local canJustSee = self:CanSeePosition( lastInterceptPos + self:GetViewOffset() )
+                if canJustSee then
                     myTbl.lastInterceptPos = nil
                     data.InterceptPos = nil
-                    data.CurrentTaskGoalPos = nil
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "interceptvisible", lastInterceptPos + self:GetViewOffset() )
+                    return
 
                 end
+            end
 
+            local needNewGoal = not data.CurrentTaskGoalPos
+            local canDoNewGoal = lastInterceptPos
+            if needNewGoal and canDoNewGoal then
+                local posOnNav = terminator_Extras.getNearestPosOnNav( lastInterceptPos )
+                local reachable = myTbl.areaIsReachable( self, posOnNav.area )
+                if not reachable then
+                    data.Unreachable = true
+                    return
+
+                end
+                self.LastEnemyShootPos = posOnNav.pos + self:GetViewOffset()
+                data.CurrentTaskGoalPos = posOnNav.pos
+
+            end
+            if data.Unreachable then
+                myTbl.lastInterceptPos = nil
+                data.InterceptPos = nil
+                data.CurrentTaskGoalPos = nil
+
+            end
+
+            coroutine_yield()
+
+            local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
+            if needsNewPath then
+                myTbl.InvalidatePath( self, "new intercept path" )
+                -- BOX IT IN
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+
+                -- only do this when sound is confirmed from something dangerous, and there is another hunter pathing
+                if otherHuntersHalfwayPoint then
+                    local result = terminator_Extras.getNearestPosOnNav( otherHuntersHalfwayPoint )
+                    if IsValid( result.area ) then
+                        local flankBubble = entMeta.GetPos( self ):Distance( otherHuntersHalfwayPoint ) * 0.7
+                        -- create path, avoid simplest path
+                        self:SetupFlankingPath( data.CurrentTaskGoalPos, result.area, flankBubble )
+
+                    end
+                end
+                if not myTbl.primaryPathIsValid( self ) then
+                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+
+                end
+                if not myTbl.primaryPathIsValid( self ) then
+                    data.Unreachable = true
+
+                end
+                myTbl.lastInterceptPos = nil -- burn this pos
+                data.InterceptPos = nil
+
+                if myTbl.HasBrains and not data.Unreachable and myTbl.PathCrossesKillzone( self, myTbl ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "killzoneahead" )
+                    return
+
+                end
+            end
+
+            coroutine_yield()
+
+            local result = myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
+
+            if result == true then
+                data.CurrentTaskGoalPos = nil
+
+            end
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_intercept", potentialWep ) then
+                return
+
+            elseif result == true then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "interceptdud" )
+
+            elseif not myTbl.primaryPathIsValid( self ) or ( data.Unreachable and not data.CurrentTaskGoalPos ) then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_intercept", "enemyunreachable" )
+
+            elseif myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "spottedenemy" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+        ShouldCrouch = function( self, data )
+            if not data.TriesCrouchingAmbush then return end
+
+            local myTbl = entMeta.GetTable( self )
+            if not myTbl.HasBrains then return end
+
+            local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+            if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
+
+        end,
+    },
+    ["movement_fanout"] = { -- spread out in straight paths to unoccupied areas, after we get to a spot with no enemy
+        OnStart = function( self, data )
+            data.CurrentTaskGoalPos = nil
+            data.Count = data.Count or math.random( 1, 2 )
+            data.FanDistance = nil
+            data.NextGoalGet = 0
+            data.GiveUpAt = CurTime() + ( data.Count + 1 ) * FANOUT_LEG_TIME -- it walks Count + 1 legs, or loops forever when it can't find or path to one
+
+            if self.HasBrains then
+                data.StartTheTask = CurTime() + math.Rand( 0.1, 0.25 )
+
+            else
+                data.StartTheTask = CurTime() + math.Rand( 0.5, 1 )
+
+            end
+        end,
+        EnemyFound = function( self, data ) -- break our trance
+            if not self.IsSeeEnemy then return end
+            self:TermSoldier_Decide( entMeta.GetTable( self ), "movement_fanout", "spottedenemy" )
+            self:RestartMotionCoroutine()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            while data.StartTheTask > CurTime() do
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+            end
+            local myTbl  = entMeta.GetTable( self )
+            local myPos = entMeta.GetPos( self )
+            local enemy = myTbl.GetEnemy( self )
+            local seeEnemy = myTbl.IsSeeEnemy
+            local goodEnemy
+            if IsValid( enemy ) then
+                goodEnemy = true
+
+            end
+
+            if not data.CurrentTaskGoalPos and data.NextGoalGet < CurTime() then
                 coroutine_yield()
+                data.NextGoalGet = CurTime() + math.Rand( 0.1, 0.25 )
+                local scoreData = {}
+                scoreData.blockRadiusEnd = nil -- stop if we hit the edge of the radius
+                scoreData.searchRadius = data.FanDistance or myTbl.GetRealDuelEnemyDist( self, myTbl ) * math.Rand( 1.5, 2.5 )
+                scoreData.canDoUnderWater = self:isUnderWater()
+                scoreData.increasingScores = {}
+                scoreData.lastMoveDir = myTbl.EnemyLastMoveDir
+                scoreData.self = self
+                scoreData.myTbl = myTbl
 
-                local needsNewPath = data.CurrentTaskGoalPos and myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
-                if needsNewPath then
-                    myTbl.InvalidatePath( self, "new intercept path" )
-                    -- BOX IT IN
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                local dirToPos = terminator_Extras.dirToPos
 
-                    -- only do this when sound is confirmed from something dangerous, and there is another hunter pathing
-                    if otherHuntersHalfwayPoint then
-                        local result = terminator_Extras.getNearestPosOnNav( otherHuntersHalfwayPoint )
-                        if IsValid( result.area ) then
-                            local flankBubble = entMeta.GetPos( self ):Distance( otherHuntersHalfwayPoint ) * 0.7
-                            -- create path, avoid simplest path
-                            self:SetupFlankingPath( data.CurrentTaskGoalPos, result.area, flankBubble )
+                scoreData.occupiedAreaCosts = {}
+                myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, scoreData.occupiedAreaCosts )
+
+                local scoreFunction = function( scoreData, area1, area2 )
+                    local selfLocal = scoreData.self
+                    if not scoreData.myTbl.areaIsReachable( selfLocal, area2 ) then return 0 end
+                    if area2:IsBlocked() then return 0 end
+                    coroutine_yield()
+
+                    local score = scoreData.increasingScores[area1:GetID()] or 1000
+                    local area2sId = area2:GetID()
+
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = 0
+
+                    end
+
+                    -- apply a bonus or penalty based on alignment with the last enemy move direction
+                    if scoreData.lastMoveDir then
+                        local moveDir = dirToPos( navMeta.GetCenter( area1 ), navMeta.GetCenter( area2 ) )
+                        local alignment = moveDir:Dot( scoreData.lastMoveDir )
+                        score = math.max( score + alignment * 50, 1 )
+
+                    end
+
+                    if scoreData.occupiedAreaCosts[area2sId] then
+                        local occupiedCount = scoreData.occupiedAreaCosts[area2sId]
+                        if occupiedCount and occupiedCount > 1 then
+                            score = math.max( score / occupiedCount, 1 )
 
                         end
                     end
-                    if not myTbl.primaryPathIsValid( self ) then
-                        myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
 
+                    if score >= 100 then
+                        local connectionHeight = area1:ComputeAdjacentConnectionHeightChange( area2 )
+                        if math.abs( connectionHeight ) > self.loco:GetStepHeight() then
+                            score = score / connectionHeight
+
+                        end
                     end
-                    if not myTbl.primaryPathIsValid( self ) then
-                        data.Unreachable = true
 
-                    end
-                    myTbl.lastInterceptPos = nil -- burn this pos
-                    data.InterceptPos = nil
+                    --debugoverlay.Text( area2:GetCenter(), tostring( score ), 5, true )
 
-                    if myTbl.HasBrains and not data.Unreachable and myTbl.PathCrossesKillzone( self, myTbl ) then
-                        myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "killzoneahead" )
-                        return
+                    scoreData.increasingScores[area2sId] = score + math.random( 5, 10 )
 
-                    end
+                    return score
+
                 end
-
                 coroutine_yield()
+                local finalFanoutCenter, finalFanoutArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
+                if IsValid( finalFanoutArea ) then
+                    data.CurrentTaskGoalPos = finalFanoutCenter
+                    --debugoverlay.Cross( data.CurrentTaskGoalPos, 5, 1, Color( 0, 255, 0 ), true )
 
-                local result = myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
-
-                if result == true then
+                else
+                    --debugoverlay.Cross( self:GetPos(), 50, 1, Color( 255, 0, 0 ), true )
                     data.CurrentTaskGoalPos = nil
 
                 end
+            end
 
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_intercept", potentialWep ) then
-                    return
+            coroutine_yield()
 
-                elseif result == true then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "interceptdud" )
+            local needsNewPath = myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
+            if needsNewPath then
+                coroutine_yield()
+                myTbl.InvalidatePath( self, "new fanout path" )
+                myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+                coroutine_yield()
 
-                elseif not myTbl.primaryPathIsValid( self ) or ( data.Unreachable and not data.CurrentTaskGoalPos ) then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_intercept", "enemyunreachable" )
+            end
 
-                elseif myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_intercept", "spottedenemy" )
+            local result = myTbl.ControlPath2( self, not seeEnemy )
 
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
+            if myTbl.HasBrains and not seeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 6 then
+                self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
+                coroutine_yield()
 
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
+            end
 
-            end,
-            ShouldCrouch = function( self, data )
-                if not data.TriesCrouchingAmbush then return end
+            local leadWhy, leadData = allyLead( self, myTbl, FANOUT_LEAD_AGE )
+            coroutine_yield()
 
-                local myTbl = entMeta.GetTable( self )
-                if not myTbl.HasBrains then return end
-
-                local duelDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                if self:PathIsValid() and self:GetPathDistanceToGoal() < duelDist / 4 then return true end -- no path reads as 0 left
-
-            end,
-        },
-        ["movement_fanout"] = { -- spread out in straight paths to unoccupied areas, after we get to a spot with no enemy
-            OnStart = function( self, data )
+            if result == true or ( data.CurrentTaskGoalPos and self:GetRangeTo( data.CurrentTaskGoalPos ) < 25 ) then
                 data.CurrentTaskGoalPos = nil
-                data.Count = data.Count or math.random( 1, 2 )
-                data.FanDistance = nil
-                data.NextGoalGet = 0
-                data.GiveUpAt = CurTime() + ( data.Count + 1 ) * FANOUT_LEG_TIME -- it walks Count + 1 legs, or loops forever when it can't find or path to one
-
-                if self.HasBrains then
-                    data.StartTheTask = CurTime() + math.Rand( 0.1, 0.25 )
+                if data.Count > 0 then
+                    data.Count = data.Count - 1
 
                 else
-                    data.StartTheTask = CurTime() + math.Rand( 0.5, 1 )
+                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_fanout", "fanoutdone" )
 
                 end
-            end,
-            EnemyFound = function( self, data ) -- break our trance
-                if not self.IsSeeEnemy then return end
-                self:TermSoldier_Decide( entMeta.GetTable( self ), "movement_fanout", "spottedenemy" )
+            elseif goodEnemy and myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_fanout", "spottedenemy" )
+
+            elseif leadWhy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_fanout", leadWhy, leadData )
+
+            elseif data.GiveUpAt < CurTime() then
+                myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_fanout", "fanoutdone" )
+
+            elseif not myTbl.primaryPathIsValid( self ) and data.CurrentTaskGoalPos then
+                data.CurrentTaskGoalPos = nil
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    ["movement_patrol"] = { -- wander the map, walking around, looking for enemies.
+        -- switch between following a leader for like 20s, then wandering to a random spot and looking in the distance.
+        OnStart = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            data.OverrideWanderOff = 0
+            data.NotSeeCount = 0
+            data.WatchFromAreaCount = 0
+            data.NotSeeToLookAround = 0
+            data.WanderingOffStarePos = self.EnemyLastPos
+            data.NextGoalGet = 0
+            data.NextNewPath = 0
+            data.AlreadyPatrolledAreas = {}
+            data.NextCheckIfSeeEnemy = CurTime() + 1
+
+        end,
+        BehaveUpdatePriority = function( self, data ) -- break our trance
+            if data.NextCheckIfSeeEnemy > CurTime() then return end
+            data.NextCheckIfSeeEnemy = CurTime() + math.Rand( 0.9, 1.1 )
+
+            local myTbl  = entMeta.GetTable( self )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "spottedenemy" )
                 self:RestartMotionCoroutine()
+                return
 
-            end,
-            BehaveUpdateMotion = function( self, data )
-                while data.StartTheTask > CurTime() do
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+            end
 
-                end
-                local myTbl  = entMeta.GetTable( self )
-                local myPos = entMeta.GetPos( self )
-                local enemy = myTbl.GetEnemy( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-                local goodEnemy
-                if IsValid( enemy ) then
-                    goodEnemy = true
+            if allyLead( self, myTbl, 20 ) then return end -- the motion picks that up, it beats a noise
+            local heardPos = squadInvestigatePos( self, myTbl )
+            if not heardPos then return end
+            myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "heardsomething", heardPos )
+            self:RestartMotionCoroutine()
 
-                end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local myPos = entMeta.GetPos( self )
+            local seeEnemy = myTbl.IsSeeEnemy
 
-                if not data.CurrentTaskGoalPos and data.NextGoalGet < CurTime() then
+            local cur = CurTime()
+            local followerCount = myTbl.TermSoldier_FollowerCount( self, myTbl )
+            local myClk = cur + entMeta.EntIndex( self )
+            local shouldWanderOff = followerCount >= 1 -- leaders always wander
+            if not shouldWanderOff then
+                shouldWanderOff = ( myClk % 20 ) < 10 -- follow leader for 10 seconds, then wander for 10 seconds
+                shouldWanderOff = shouldWanderOff or data.OverrideWanderOff > cur
+
+            end
+
+            local shouldFollowLeader = not shouldWanderOff
+
+            if data.NextGoalGet < cur then
+                data.NextGoalGet = cur + math.Rand( 0.25, 0.5 )
+                if shouldFollowLeader then -- follow leader
                     coroutine_yield()
-                    data.NextGoalGet = CurTime() + math.Rand( 0.1, 0.25 )
+                    --debugoverlay.Text( self:GetShootPos(), "getgoal1", 1, false )
+                    data.WatchFromArea = nil
+                    local leader = myTbl.TermSoldier_GetLeader( self, myTbl )
+                    if not IsValid( leader ) then
+                        data.OverrideWanderOff = cur + math.Rand( 20, 40 ) -- dont check again for a while
+                        shouldWanderOff = true -- no leader, wander off
+
+                    else
+                        local canSeeLeader = myTbl.CanSeePosition( self, leader, myTbl )
+                        if canSeeLeader and self:GetRangeTo( leader ) < myTbl.DuelEnemyDist then
+                            data.OverrideWanderOff = cur + math.Rand( 10, 20 ) -- we checked in, wander off
+
+                        elseif math.Rand( 0, 100 ) < 75 and leader:primaryPathIsValid() then
+                            data.CurrentTaskGoalPos = leader:GetPath():GetEnd() -- go where leader is going
+
+                        else
+                            data.CurrentTaskGoalPos = entMeta.GetPos( leader ) -- follow leader
+
+                        end
+                    end
+                end
+                if not data.CurrentTaskGoalPos and shouldWanderOff and IsValid( data.WatchFromArea ) then
+                    coroutine_yield()
+                    --debugoverlay.Text( self:GetShootPos(), "getgoal2", 1, false )
+                    data.NotSeeCount = data.NotSeeCount + 1
+                    local onTopOfTheArea = data.WatchFromArea:GetClosestPointOnArea( myPos ):Distance( myPos ) < 100
+                    local badWatch = followerCount >= 1 or not onTopOfTheArea or data.WatchFromAreaCount <= 0
+                    if badWatch then
+                        data.WatchFromArea = nil
+
+                    end
+                    local bite = 1
+                    local leader = myTbl.TermSoldier_GetLeader( self, myTbl )
+                    if IsValid( leader ) and not myTbl.CanSeePosition( self, leader, myTbl ) then -- far from leader, don't stick around
+                        bite = 2
+
+                    end
+                    data.WatchFromAreaCount = data.WatchFromAreaCount - bite
+                    if not data.WanderingOffStarePos or data.NotSeeCount > data.NotSeeToLookAround then -- look around for a bit
+                        local myShootPos = myTbl.GetShootPos( self )
+                        local didOne
+                        for _ = 1, 4 do
+                            coroutine_yield()
+                            local offset = VectorRand()
+                            offset.z = math.Clamp( offset.z, -0.1, 0.1 )
+                            offset:Normalize()
+                            offset = offset * 500
+                            local offsetted = myShootPos + offset
+                            if terminator_Extras.PosCanSeeComplex( myShootPos, offsetted, self ) then
+                                --debugoverlay.Line( myShootPos, offsetted, 10, color_white, true )
+                                data.WanderingOffStarePos = offsetted
+                                didOne = true
+                                break
+
+                            end
+                        end
+
+                        if myTbl.HasBrains then
+                            if not didOne then
+                                data.WatchFromArea = nil
+
+                            else
+                                data.NotSeeToLookAround = data.NotSeeToLookAround + math.random( 10, 15 )
+
+                            end
+                        else
+                            data.NotSeeToLookAround = data.NotSeeToLookAround + math.random( 5, 10 )
+
+                        end
+
+                    end
+                    if data.WanderingOffStarePos then
+                        self:justLookAt( data.WanderingOffStarePos )
+                        myTbl.lastShootingType = "soldierpatrol_ambientlook"
+
+                    end
+                end
+                if not data.CurrentTaskGoalPos and shouldWanderOff and not IsValid( data.WatchFromArea ) then
+                    coroutine_yield()
+                    --debugoverlay.Text( self:GetShootPos(), "getgoal3", 1, false )
                     local scoreData = {}
                     scoreData.blockRadiusEnd = nil -- stop if we hit the edge of the radius
-                    scoreData.searchRadius = data.FanDistance or myTbl.GetRealDuelEnemyDist( self, myTbl ) * math.Rand( 1.5, 2.5 )
+                    scoreData.searchRadius = myTbl.GetRealDuelEnemyDist( self, myTbl ) * math.Rand( 3, 6 )
                     scoreData.canDoUnderWater = self:isUnderWater()
                     scoreData.increasingScores = {}
-                    scoreData.lastMoveDir = myTbl.EnemyLastMoveDir
+                    scoreData.AlreadyPatrolledAreas = data.AlreadyPatrolledAreas
+                    scoreData.searchedHeat = term_Heat.GetHeatTable( "soldier_searched", myTbl.isTerminatorHunterChummy ) or noHeat
+                    scoreData.enemySeenHeat = term_Heat.GetHeatTable( "soldier_enemyseen", myTbl.isTerminatorHunterChummy ) or noHeat
                     scoreData.self = self
                     scoreData.myTbl = myTbl
-
-                    local dirToPos = terminator_Extras.dirToPos
 
                     scoreData.occupiedAreaCosts = {}
                     myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, scoreData.occupiedAreaCosts )
@@ -3142,6 +3405,7 @@ function ENT:DoCustomTasks( defaultTasks )
                         local selfLocal = scoreData.self
                         if not scoreData.myTbl.areaIsReachable( selfLocal, area2 ) then return 0 end
                         if area2:IsBlocked() then return 0 end
+
                         coroutine_yield()
 
                         local score = scoreData.increasingScores[area1:GetID()] or 1000
@@ -3152,18 +3416,26 @@ function ENT:DoCustomTasks( defaultTasks )
 
                         end
 
-                        -- apply a bonus or penalty based on alignment with the last enemy move direction
-                        if scoreData.lastMoveDir then
-                            local moveDir = dirToPos( navMeta.GetCenter( area1 ), navMeta.GetCenter( area2 ) )
-                            local alignment = moveDir:Dot( scoreData.lastMoveDir )
-                            score = math.max( score + alignment * 50, 1 )
+                        if scoreData.AlreadyPatrolledAreas[ area2sId ] then
+                            score = score / math.random( 2, 3 ) -- avoid already patrolled areas
+
+                        end
+
+                        local searched = scoreData.searchedHeat[area2sId]
+                        if searched then
+                            score = score / ( 1 + searched )
+
+                        end
+                        local enemySeen = scoreData.enemySeenHeat[area2sId]
+                        if enemySeen then
+                            score = score * ( 1 + enemySeen )
 
                         end
 
                         if scoreData.occupiedAreaCosts[area2sId] then
                             local occupiedCount = scoreData.occupiedAreaCosts[area2sId]
                             if occupiedCount and occupiedCount > 1 then
-                                score = math.max( score / occupiedCount, 1 )
+                                score = score / occupiedCount
 
                             end
                         end
@@ -3183,339 +3455,68 @@ function ENT:DoCustomTasks( defaultTasks )
                         return score
 
                     end
-                    coroutine_yield()
-                    local finalFanoutCenter, finalFanoutArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
-                    if IsValid( finalFanoutArea ) then
-                        data.CurrentTaskGoalPos = finalFanoutCenter
-                        --debugoverlay.Cross( data.CurrentTaskGoalPos, 5, 1, Color( 0, 255, 0 ), true )
+                    local finalPatrolCenter, finalPatrolArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
+                    if IsValid( finalPatrolArea ) then
+                        data.AlreadyPatrolledAreas[ finalPatrolArea:GetID() ] = true
+                        data.CurrentTaskGoalPos = finalPatrolCenter
+                        if followerCount <= 0 then
+                            data.WatchFromArea = finalPatrolArea -- im not a leader, so i'll watch from this area
+                            data.WatchFromAreaCount = myTbl.campingTolerance( self ) -- watch longer if this spot can see really far
+                            data.NotSeeToLookAround = math.random( 1, 4 ) -- look around as soon as we get there
 
-                    else
-                        --debugoverlay.Cross( self:GetPos(), 50, 1, Color( 255, 0, 0 ), true )
-                        data.CurrentTaskGoalPos = nil
+                        end
+                        --debugoverlay.Cross( finalPatrolCenter, 5, true )
 
                     end
                 end
+            end
 
+            coroutine_yield()
+
+            local needsNewPath = myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
+            if needsNewPath and data.NextNewPath < CurTime() then
+                --debugoverlay.Text( self:GetShootPos() + Vector( 0,0,10 ), "new path", 1, false )
+                --debugoverlay.Line( myPos, data.CurrentTaskGoalPos, 1, color_white, true )
+                data.NextNewPath = CurTime() + math.Rand( 0.25, 0.5 )
+                myTbl.InvalidatePath( self, "new patrol path" )
+                myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+
+            end
+
+            coroutine_yield()
+            local result = myTbl.ControlPath2( self, not seeEnemy )
+            coroutine_yield()
+
+            if myTbl.HasBrains and myTbl.IsAngry( self ) and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 6 then
                 coroutine_yield()
+                self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
 
-                local needsNewPath = myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
-                if needsNewPath then
-                    coroutine_yield()
-                    myTbl.InvalidatePath( self, "new fanout path" )
-                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
-                    coroutine_yield()
+            end
 
-                end
+            local leadWhy, leadData = allyLead( self, myTbl, 20 )
 
-                local result = myTbl.ControlPath2( self, not seeEnemy )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "spottedenemy" )
 
-                if myTbl.HasBrains and not seeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 6 then
-                    self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
-                    coroutine_yield()
+            elseif leadWhy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", leadWhy, leadData )
 
-                end
+            elseif result == true then
+                data.CurrentTaskGoalPos = nil
 
-                local leadWhy, leadData = allyLead( self, myTbl, FANOUT_LEAD_AGE )
-                coroutine_yield()
+            end
+        end,
+        ShouldRun = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local followerCount = myTbl.TermSoldier_FollowerCount( self, myTbl )
+            if followerCount >= 1 then return false end
 
-                if result == true or ( data.CurrentTaskGoalPos and self:GetRangeTo( data.CurrentTaskGoalPos ) < 25 ) then
-                    data.CurrentTaskGoalPos = nil
-                    if data.Count > 0 then
-                        data.Count = data.Count - 1
+            return self:canDoRun() and self:IsAngry()
 
-                    else
-                        myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_fanout", "fanoutdone" )
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
 
-                    end
-                elseif goodEnemy and myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_fanout", "spottedenemy" )
-
-                elseif leadWhy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_fanout", leadWhy, leadData )
-
-                elseif data.GiveUpAt < CurTime() then
-                    myTbl.TermSoldier_DecideFailed( self, myTbl, "movement_fanout", "fanoutdone" )
-
-                elseif not myTbl.primaryPathIsValid( self ) and data.CurrentTaskGoalPos then
-                    data.CurrentTaskGoalPos = nil
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        ["movement_patrol"] = { -- wander the map, walking around, looking for enemies.
-            -- switch between following a leader for like 20s, then wandering to a random spot and looking in the distance.
-            OnStart = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                data.OverrideWanderOff = 0
-                data.NotSeeCount = 0
-                data.WatchFromAreaCount = 0
-                data.NotSeeToLookAround = 0
-                data.WanderingOffStarePos = self.EnemyLastPos
-                data.NextGoalGet = 0
-                data.NextNewPath = 0
-                data.AlreadyPatrolledAreas = {}
-                data.NextCheckIfSeeEnemy = CurTime() + 1
-
-            end,
-            BehaveUpdatePriority = function( self, data ) -- break our trance
-                if data.NextCheckIfSeeEnemy > CurTime() then return end
-                data.NextCheckIfSeeEnemy = CurTime() + math.Rand( 0.9, 1.1 )
-
-                local myTbl  = entMeta.GetTable( self )
-                if myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "spottedenemy" )
-                    self:RestartMotionCoroutine()
-                    return
-
-                end
-
-                if allyLead( self, myTbl, 20 ) then return end -- the motion picks that up, it beats a noise
-                local heardPos = squadInvestigatePos( self, myTbl )
-                if not heardPos then return end
-                myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "heardsomething", heardPos )
-                self:RestartMotionCoroutine()
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local myPos = entMeta.GetPos( self )
-                local seeEnemy = myTbl.IsSeeEnemy
-
-                local cur = CurTime()
-                local followerCount = myTbl.TermSoldier_FollowerCount( self, myTbl )
-                local myClk = cur + entMeta.EntIndex( self )
-                local shouldWanderOff = followerCount >= 1 -- leaders always wander
-                if not shouldWanderOff then
-                    shouldWanderOff = ( myClk % 20 ) < 10 -- follow leader for 10 seconds, then wander for 10 seconds
-                    shouldWanderOff = shouldWanderOff or data.OverrideWanderOff > cur
-
-                end
-
-                local shouldFollowLeader = not shouldWanderOff
-
-                if data.NextGoalGet < cur then
-                    data.NextGoalGet = cur + math.Rand( 0.25, 0.5 )
-                    if shouldFollowLeader then -- follow leader
-                        coroutine_yield()
-                        --debugoverlay.Text( self:GetShootPos(), "getgoal1", 1, false )
-                        data.WatchFromArea = nil
-                        local leader = myTbl.TermSoldier_GetLeader( self, myTbl )
-                        if not IsValid( leader ) then
-                            data.OverrideWanderOff = cur + math.Rand( 20, 40 ) -- dont check again for a while
-                            shouldWanderOff = true -- no leader, wander off
-
-                        else
-                            local canSeeLeader = myTbl.CanSeePosition( self, leader, myTbl )
-                            if canSeeLeader and self:GetRangeTo( leader ) < myTbl.DuelEnemyDist then
-                                data.OverrideWanderOff = cur + math.Rand( 10, 20 ) -- we checked in, wander off
-
-                            elseif math.Rand( 0, 100 ) < 75 and leader:primaryPathIsValid() then
-                                data.CurrentTaskGoalPos = leader:GetPath():GetEnd() -- go where leader is going
-
-                            else
-                                data.CurrentTaskGoalPos = entMeta.GetPos( leader ) -- follow leader
-
-                            end
-                        end
-                    end
-                    if not data.CurrentTaskGoalPos and shouldWanderOff and IsValid( data.WatchFromArea ) then
-                        coroutine_yield()
-                        --debugoverlay.Text( self:GetShootPos(), "getgoal2", 1, false )
-                        data.NotSeeCount = data.NotSeeCount + 1
-                        local onTopOfTheArea = data.WatchFromArea:GetClosestPointOnArea( myPos ):Distance( myPos ) < 100
-                        local badWatch = followerCount >= 1 or not onTopOfTheArea or data.WatchFromAreaCount <= 0
-                        if badWatch then
-                            data.WatchFromArea = nil
-
-                        end
-                        local bite = 1
-                        local leader = myTbl.TermSoldier_GetLeader( self, myTbl )
-                        if IsValid( leader ) and not myTbl.CanSeePosition( self, leader, myTbl ) then -- far from leader, don't stick around
-                            bite = 2
-
-                        end
-                        data.WatchFromAreaCount = data.WatchFromAreaCount - bite
-                        if not data.WanderingOffStarePos or data.NotSeeCount > data.NotSeeToLookAround then -- look around for a bit
-                            local myShootPos = myTbl.GetShootPos( self )
-                            local didOne
-                            for _ = 1, 4 do
-                                coroutine_yield()
-                                local offset = VectorRand()
-                                offset.z = math.Clamp( offset.z, -0.1, 0.1 )
-                                offset:Normalize()
-                                offset = offset * 500
-                                local offsetted = myShootPos + offset
-                                if terminator_Extras.PosCanSeeComplex( myShootPos, offsetted, self ) then
-                                    --debugoverlay.Line( myShootPos, offsetted, 10, color_white, true )
-                                    data.WanderingOffStarePos = offsetted
-                                    didOne = true
-                                    break
-
-                                end
-                            end
-
-                            if myTbl.HasBrains then
-                                if not didOne then
-                                    data.WatchFromArea = nil
-
-                                else
-                                    data.NotSeeToLookAround = data.NotSeeToLookAround + math.random( 10, 15 )
-
-                                end
-                            else
-                                data.NotSeeToLookAround = data.NotSeeToLookAround + math.random( 5, 10 )
-
-                            end
-
-                        end
-                        if data.WanderingOffStarePos then
-                            self:justLookAt( data.WanderingOffStarePos )
-                            myTbl.lastShootingType = "soldierpatrol_ambientlook"
-
-                        end
-                    end
-                    if not data.CurrentTaskGoalPos and shouldWanderOff and not IsValid( data.WatchFromArea ) then
-                        coroutine_yield()
-                        --debugoverlay.Text( self:GetShootPos(), "getgoal3", 1, false )
-                        local scoreData = {}
-                        scoreData.blockRadiusEnd = nil -- stop if we hit the edge of the radius
-                        scoreData.searchRadius = myTbl.GetRealDuelEnemyDist( self, myTbl ) * math.Rand( 3, 6 )
-                        scoreData.canDoUnderWater = self:isUnderWater()
-                        scoreData.increasingScores = {}
-                        scoreData.AlreadyPatrolledAreas = data.AlreadyPatrolledAreas
-                        scoreData.searchedHeat = term_Heat.GetHeatTable( "soldier_searched", myTbl.isTerminatorHunterChummy ) or noHeat
-                        scoreData.enemySeenHeat = term_Heat.GetHeatTable( "soldier_enemyseen", myTbl.isTerminatorHunterChummy ) or noHeat
-                        scoreData.self = self
-                        scoreData.myTbl = myTbl
-
-                        scoreData.occupiedAreaCosts = {}
-                        myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, scoreData.occupiedAreaCosts )
-
-                        local scoreFunction = function( scoreData, area1, area2 )
-                            local selfLocal = scoreData.self
-                            if not scoreData.myTbl.areaIsReachable( selfLocal, area2 ) then return 0 end
-                            if area2:IsBlocked() then return 0 end
-
-                            coroutine_yield()
-
-                            local score = scoreData.increasingScores[area1:GetID()] or 1000
-                            local area2sId = area2:GetID()
-
-                            if not scoreData.canDoUnderWater and area2:IsUnderwater() then
-                                score = 0
-
-                            end
-
-                            if scoreData.AlreadyPatrolledAreas[ area2sId ] then
-                                score = score / math.random( 2, 3 ) -- avoid already patrolled areas
-
-                            end
-
-                            local searched = scoreData.searchedHeat[area2sId]
-                            if searched then
-                                score = score / ( 1 + searched )
-
-                            end
-                            local enemySeen = scoreData.enemySeenHeat[area2sId]
-                            if enemySeen then
-                                score = score * ( 1 + enemySeen )
-
-                            end
-
-                            if scoreData.occupiedAreaCosts[area2sId] then
-                                local occupiedCount = scoreData.occupiedAreaCosts[area2sId]
-                                if occupiedCount and occupiedCount > 1 then
-                                    score = score / occupiedCount
-
-                                end
-                            end
-
-                            if score >= 100 then
-                                local connectionHeight = area1:ComputeAdjacentConnectionHeightChange( area2 )
-                                if math.abs( connectionHeight ) > self.loco:GetStepHeight() then
-                                    score = score / connectionHeight
-
-                                end
-                            end
-
-                            --debugoverlay.Text( area2:GetCenter(), tostring( score ), 5, true )
-
-                            scoreData.increasingScores[area2sId] = score + math.random( 5, 10 )
-
-                            return score
-
-                        end
-                        local finalPatrolCenter, finalPatrolArea = myTbl.findValidNavResult( self, scoreData, myPos, scoreData.searchRadius, scoreFunction )
-                        if IsValid( finalPatrolArea ) then
-                            data.AlreadyPatrolledAreas[ finalPatrolArea:GetID() ] = true
-                            data.CurrentTaskGoalPos = finalPatrolCenter
-                            if followerCount <= 0 then
-                                data.WatchFromArea = finalPatrolArea -- im not a leader, so i'll watch from this area
-                                data.WatchFromAreaCount = myTbl.campingTolerance( self ) -- watch longer if this spot can see really far
-                                data.NotSeeToLookAround = math.random( 1, 4 ) -- look around as soon as we get there
-
-                            end
-                            --debugoverlay.Cross( finalPatrolCenter, 5, true )
-
-                        end
-                    end
-                end
-
-                coroutine_yield()
-
-                local needsNewPath = myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos )
-                if needsNewPath and data.NextNewPath < CurTime() then
-                    --debugoverlay.Text( self:GetShootPos() + Vector( 0,0,10 ), "new path", 1, false )
-                    --debugoverlay.Line( myPos, data.CurrentTaskGoalPos, 1, color_white, true )
-                    data.NextNewPath = CurTime() + math.Rand( 0.25, 0.5 )
-                    myTbl.InvalidatePath( self, "new patrol path" )
-                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
-
-                end
-
-                coroutine_yield()
-                local result = myTbl.ControlPath2( self, not seeEnemy )
-                coroutine_yield()
-
-                if myTbl.HasBrains and myTbl.IsAngry( self ) and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 6 then
-                    coroutine_yield()
-                    self:SimpleSearchNearbyAreas( myPos, myTbl.GetShootPos( self ) )
-
-                end
-
-                local leadWhy, leadData = allyLead( self, myTbl, 20 )
-
-                if myTbl.IsSeeEnemy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", "spottedenemy" )
-
-                elseif leadWhy then
-                    myTbl.TermSoldier_Decide( self, myTbl, "movement_patrol", leadWhy, leadData )
-
-                elseif result == true then
-                    data.CurrentTaskGoalPos = nil
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local followerCount = myTbl.TermSoldier_FollowerCount( self, myTbl )
-                if followerCount >= 1 then return false end
-
-                return self:canDoRun() and self:IsAngry()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-    }
-end
+        end,
+    },
+}

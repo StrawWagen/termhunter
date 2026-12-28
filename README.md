@@ -32,6 +32,7 @@ termhunter_dropuselessweapons 0/1 "Detect and drop useless weapons? Does not sto
 Bot debugging
 term_debugpath 0/1 "Debug terminator paths? Requires sv_cheats to be 1"
 term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on bot +use."
+term_debug_deprecated 0/1 "Throw a non-halting error, with its stack, every time a bot uses something deprecated?"
 term_debug_movealongpath 0/1 "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1"
 term_debug_ptwbutw 0/1 "Draw every PosThatWillBringUsTowards search, the likely ways round, the random samples, and what it picked. Needs developer 1"
 
@@ -95,7 +96,7 @@ Same idea, but it lets `.Category` and `.SubCategory` be inherited, so they just
 
 Which bot shows what:
 - [The example nextbot](lua/entities/terminator_nextbot_examplenextbot.lua) - every variable, a MyClassTask, MySpecialActions, custom animations.
-- [The soldier](lua/entities/terminator_nextbot_csoldier/shared.lua) - a whole custom brain, with `ENT:DoCustomTasks`.
+- [The soldier](lua/entities/terminator_nextbot_csoldier/shared.lua) - a whole custom brain, with `ENT.MyTasks`.
 - Brutal Combine Units' Combine soldiers, `terminator_nextbot_bc*` - variants of the soldier, most in under 50 lines. How little a variant needs.
 - [wraithcloaking.lua](lua/entities/terminator_nextbot/wraithcloaking.lua) - a special action, and `AddTaskLazy`, added to one bot mid-life.
 - [Nextbot Zambies](https://github.com/StrawWagen/nextbot_zambies) - a full custom brain with custom animations, in its own addon.
@@ -439,7 +440,7 @@ Simple way to add entity-class behaviour to your custom nextbot based on termhun
 Interacts uniquely with baseclassing, every single class in the baseclass hierarchy gets their MyClassTask and callbacks created.
 
 **Important:** This is NOT for adding advanced movement tasks.
-Use `ENT:DoCustomTasks` instead for complex movement behavior. (more info below)
+Use `ENT.MyTasks` instead for complex movement behavior. (more info below)
 
 ### Usage Example
 
@@ -798,7 +799,7 @@ Like `hook.Add`, the name is the identifier. Unlike `hook.Add`, adding the same 
 
 **Use something else when...**
 - Every bot of the class should have it from spawn. That's just a MyClassTask.
-- It's a movement task. Same as MyClassTask, use `ENT:DoCustomTasks` instead. (more info below)
+- It's a movement task. Same as MyClassTask, use `ENT.MyTasks` instead. (more info below)
 
 The task table takes all the same callbacks as a MyClassTask.
 
@@ -1023,11 +1024,12 @@ end
 ```
 
 <details>
-<summary><b>Deprecated</b> · <i>use MyClassTask callbacks instead</i></summary>
+<summary><b>Deprecated</b> · <i>mostly, use MyClassTask callbacks instead</i></summary>
 
 - `ENT:AdditionalInitialize( myTbl )` → `OnCreated` (runs just before `OnCreated`, after the model is set, before weapons and relationships)
 - `ENT:AdditionalThink( myTbl )` → `Think`
 - `ENT:AdditionalOnLandOnGround( ent, fallHeight )` → `OnLandOnGround`
+- `ENT:DoCustomTasks( defaultTasks )` → `ENT.MyTasks` (more info below)
 - `ENT:AdditionalFootstep( ... )` → check the `ENT.` variables in `footsteps.lua` first, use the `AdditionalFootstep` callback if your usecase is too complex
 
 </details>
@@ -1045,12 +1047,37 @@ They're written for changes to this base, but every lesson in them applies to a 
 
 If you go down this path,
 you'll need to make great use of...
-## ENT:DoCustomTasks( defaultTasks )
+## ENT.MyTasks
 
-This is the function that will house your custom NPC brain.
-It provides ample default tasks for you to browse.
+Every task your bot has, by name.  
+Your bot starts with everything its base has, and your list goes on top.
 
-The ones documented here are set up to be exposed, used in custom npcs.
+```lua
+ENT.Base = "terminator_nextbot"
+ENT.MyTasks = {
+    ["movement_camp"] = false, -- too brave to camp
+
+    ["movement_handler"] = { -- replaces the terminator's, all of it
+        StartsOnInitialize = true,
+        BehaveUpdateMotion = function( self, data )
+            -- decide where to go
+        end,
+    },
+}
+```
+
+- `name = { ... }` adds a task, or replaces your base's.
+- `name = false` drops your base's.
+- Saving your file reaches the bots already out, a running task keeps its `data`.
+- Every bot of the class shares the one table, keep what a bot remembers in `data`.
+
+### A brain of your own
+
+`ENT.MyTasksReplaceBase = true` and your list starts empty.  
+Nothing the terminator gains later ends up in your bot, only what you name.  
+`name = true` keeps one of your base's tasks. The ones documented below are set up to be kept like that.
+
+Bots built on yours get your list.
 
 ### "enemy_handler"
 Manages acquiring, finding, losing enemies.
@@ -1062,9 +1089,50 @@ Owns these variables
 - `self.EnemiesVehicle` Current enemy's vehicle if they are a player and inside a valid vehicle.
 - `self.LastEnemySpotTime` Last CurTime() we had a valid line of sight to an enemy.
 - `self.LastEnemyShootPos` The GetShootPos of the last enemy we saw.
+- `self.SpottedEnemy` Who that was, it can be fighting someone it hasn't seen yet.
 - `self.EnemyLastMoveDir` The direction of movement of the last enemy we saw.
 - `self.EnemyLastPos` The last position we saw any enemy at.
 - `self.EnemyLastPosOffsetted` Above, but offsetted 150u in the direction of EnemyLastMoveDir
+
+#### Changing who your bot fights
+
+Your bot can have its own ideas about who to fight, and still use everything here, cloaks, fog, hearing, remembering people.
+
+```lua
+-- veto someone
+function ENT:ShouldBeEnemy( ent, ... )
+    if ent == self.myBestFriend then return false end
+    return BaseClass.ShouldBeEnemy( self, ent, ... )
+
+end
+
+-- have a favorite, out of everyone it sees, the highest wins
+function ENT:ScoreEnemy( ent, priority )
+    return priority + ( self.grudges[ent] or 0 )
+
+end
+
+ENT.MyTasks = {
+    ["mybot_stalking_handler"] = {
+        StartsOnInitialize = true,
+        -- take over completely, seen or not. enemy is who it was going to fight, nil if nobody
+        -- return nil to leave it be, or false to fight nobody
+        PickEnemy = function( self, data, enemy )
+            return self.myMark
+
+        end,
+    },
+    -- your own tasks do the attacking? it'll still know its enemy, and leave the fighting to you
+    ["shooting_handler"] = false,
+}
+```
+
+- `self:GetLastEnemyPosition( ent )` where it last knew they were, and when.
+- `self:GetKnownEnemies()` everyone it remembers, and would fight.
+- `self:validSoundHint()` and `self.lastHeardSoundHint` the last thing it heard.
+
+Don't return false from every `ENT:ShouldBeEnemy` to keep the base out of your way.  
+You'll end up rebuilding all of the above.
 
 ### "shooting_handler"
 Manages...
@@ -1282,28 +1350,29 @@ Something changed, or no `areasFoundAt`? It does a real `IsValid`.
    See [terminator_navchanges.lua](lua/autorun/server/terminator_navchanges.lua).
 
 
-## Implimenting DoCustomTasks
+## Implimenting a custom brain
 
 Small snippet from the `terminator_nextbot_csoldier` NPC
 
 ```lua
-function ENT:DoCustomTasks( defaultTasks )
-    self.TaskList = {
-        ["enemy_handler"] = defaultTasks["enemy_handler"],
-        ["shooting_handler"] = defaultTasks["shooting_handler"],
-        ["awareness_handler"] = defaultTasks["awareness_handler"],
-        ["reallystuck_handler"] = defaultTasks["reallystuck_handler"],
+ENT.MyTasksReplaceBase = true
+ENT.MyTasks = {
+    -- the terminator's, true keeps them
+    ["enemy_handler"] = true,
+    ["shooting_handler"] = true,
+    ["awareness_handler"] = true,
+    ["reallystuck_handler"] = true,
 
-        ["inform_handler"] = defaultTasks["inform_handler"],
-        ["movement_wait"] = defaultTasks["movement_wait"],
-        ["movement_getweapon"] = defaultTasks["movement_getweapon"],
-        ["movement_followtarget"] = defaultTasks["movement_followtarget"],
-        ["movement_backthehellup"] = defaultTasks["movement_backthehellup"],
+    ["inform_handler"] = true,
+    ["movement_wait"] = true,
+    ["movement_getweapon"] = true,
+    ["movement_followtarget"] = true,
+    ["movement_backthehellup"] = true,
 
-        ["soldier_meleeattack_handler"] = { -- simple task that triggers the bot's TermSoldier_Melee special action
+    ["soldier_meleeattack_handler"] = { -- simple task that triggers the bot's TermSoldier_Melee special action
     --- brain continues below
 ```
-All the desired tasks are copied over into the bot's new self.TaskList, and the new brain continues below.
+The list starts empty, all the desired tasks are kept, and the new brain continues below.
 
 
 ## Examples and final custom brain thoughts

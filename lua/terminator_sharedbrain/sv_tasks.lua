@@ -2,12 +2,14 @@
 --
 -- terminator_Extras.SharedBrain.Include( ENT, "tasks" ) -- as a class's file loads, StartTask, RunTask, SetupTasks and the rest become its methods
 -- terminator_Extras.Tasks.Init( ent ) -- first thing when it spawns, readies the runner's tables, no callbacks run
--- ent:SetupTasks() -- fills them, DoDefaultTasks, then DoCustomTasks, then every class's MyClassTask
+-- ENT.MyTasks = { movement_handler = myTask } -- a class's own tasks, by name, it inherits its base's, see ENT:SetupTasks
+-- ent:SetupTasks() -- fills them, every class's MyTasks, then every class's MyClassTask
 -- terminator_Extras.Tasks.Startup( ent ) -- once it's ready for its tasks' OnStarts, starts every one marked StartsOnInitialize
 -- terminator_Extras.Tasks.Behave( ent ) -- every think, a body with no coroutines, its tasks straight through
 --
 -- a task is a table of callbacks, OnStart, OnEnd, OnComplete, OnFail, BehaveUpdateMotion, any event RunTask is asked to run
 -- each gets the entity and the task's own data, see StartTask, and whatever RunTask was handed
+-- saving a class's file reaches the tasks of every bot already out, a file of tasks that isn't a class's ends with Tasks.Refresh()
 -- term_debugtasks prints every start, and keeps a history of movement tasks, +use dumps it
 terminator_Extras = terminator_Extras or {}
 
@@ -257,6 +259,11 @@ function methods:StartTask( task, data, reason )
 
     end
 
+    if not myTbl.m_TaskList[task] then -- it goes active with nothing behind it, a movement task that never runs never hands over to the next
+        ErrorNoHaltWithStack( tostring( self ) .. " started a task it doesn't have, " .. tostring( task ) .. ", see ENT.MyTasks" )
+
+    end
+
     if not reason then -- This is an essential debugging tool, Use it. Errors, but still starts, a missing reason shouldn't break a bot
         ErrorNoHaltWithStack( "ENT:StartTask with NO reason! " .. task )
 
@@ -433,27 +440,68 @@ function methods:KillAllTasksWith( withStr )
 
 end
 
+local noTasks = {}
+
+-- taskList, what sentTbl's base handed down, with sentTbl's own MyTasks on top
+local function inheritTasks( sentTbl, taskList )
+    local inherited = taskList
+    if sentTbl.MyTasksReplaceBase then taskList = {} end
+
+    for name, task in pairs( sentTbl.MyTasks or noTasks ) do
+        if task == true then
+            if not inherited[name] then
+                ErrorNoHalt( tostring( sentTbl.ClassName ) .. "'s MyTasks keeps its base's " .. name .. ", its base doesn't have it\n" )
+
+            end
+            taskList[name] = inherited[name]
+
+        else
+            taskList[name] = task or nil -- false drops it
+
+        end
+    end
+    return taskList
+
+end
+
+-- the classes' stored tables, never the bot's own MyTasks
+-- GMod copies every table on ENT onto each bot, and merges a base's into its children's, a replaced task would get its base's callbacks back
+local function buildTaskList( self, myTbl )
+    local tree = terminator_Extras.GetAllBaseClasses( self, myTbl )
+    local withDoCustomTasks = myTbl.TasksWithDoCustomTasks -- only the terminators, see their deprecatedhelpers.lua
+
+    local taskList = {}
+    for i = #tree, 1, -1 do
+        taskList = inheritTasks( tree[i], taskList )
+        if withDoCustomTasks then taskList = withDoCustomTasks( self, myTbl, tree[i], taskList ) end
+
+    end
+    Tasks.AddClassTasks( taskList, tree )
+    return taskList
+
+end
+
 --[[------------------------------------
     Name: ENT:SetupTasks
-    Desc: Fills its task list, after Tasks.Init, before Tasks.Startup. The terminator's order, every base's.
-        DoDefaultTasks fills myTbl.TaskList, its base's tasks, DoCustomTasks edits or replaces it, a new brain, then every class's MyClassTask joins it.
-        A copy each, so saving a brain's task file reaches only the bots spawned after.
+    Desc: Fills its task list, after Tasks.Init, before Tasks.Startup.
+        Every class's MyTasks up its tree, root first, a more derived class's wins by name, then every class's MyClassTask.
+        name = task adds it, or replaces its base's, all of it. name = false drops its base's.
+        ENT.MyTasksReplaceBase = true and the class's list starts empty, a new brain, name = true keeps one of its base's.
     Arg1: table | myTbl | Optional, its GetTable().
 --]]------------------------------------
 function methods:SetupTasks( myTbl )
     myTbl = myTbl or entMeta.GetTable( self )
-    myTbl.DoDefaultTasks( self, myTbl )
-    myTbl.DoCustomTasks( self, myTbl.TaskList )
-    Tasks.AddClassTasks( myTbl.TaskList, terminator_Extras.GetAllBaseClasses( self, myTbl ) )
+    local taskList = buildTaskList( self, myTbl )
+    myTbl.TaskList = taskList
 
     local taskListStatic = myTbl.m_TaskList
-    for name, task in pairs( myTbl.TaskList ) do
+    for name, task in pairs( taskList ) do
         taskListStatic[name] = task
 
     end
 
     if not printTasks then return end
-    for name, task in pairs( myTbl.TaskList ) do
+    for name, task in pairs( taskList ) do
         if task.StopsWhenPlayerControlled and string.StartsWith( name, "movement_" ) then
             ErrorNoHaltWithStack( "movement task, " .. name .. " initialized with unnecessary taskDat.StopsWhenPlayerControlled" )
 
@@ -462,34 +510,94 @@ function methods:SetupTasks( myTbl )
 end
 
 --[[------------------------------------
+    Refreshing
+    every bot out holds the tasks it was set up with, so a save builds its list again, and swaps the new ones in under the running ones
+    a running task keeps its data, one that needs a field its new OnStart sets won't have it until it's started again
+--------------------------------------]]
+
+local function refreshTasks( ent, myTbl )
+    myTbl.term_BaseClassTree = nil -- cached this tick, maybe from before the save
+    local old = myTbl.TaskList
+    local new = buildTaskList( ent, myTbl )
+    -- what AddTask gave it isn't any class's, and one that's been dropped could still be running
+    for name, task in pairs( old ) do
+        if not new[name] then new[name] = task end
+
+    end
+    myTbl.TaskList = new
+    myTbl.m_HollowEventCache = nil
+
+    local taskListStatic = myTbl.m_TaskList
+    for name, task in pairs( new ) do
+        local isNew = not taskListStatic[name]
+        taskListStatic[name] = task
+        if isNew and task.StartsOnInitialize then myTbl.StartTask( ent, name, nil, "it's new, StartsOnInitialize" ) end
+
+    end
+end
+
+local refreshing
+
+--[[------------------------------------
+    Name: Tasks.Refresh
+    Desc: Next tick, gives every bot out its tasks as they are now. Saving a class's file does this on its own.
+        A file that fills a table of tasks for a class to use ends with this.
+--]]------------------------------------
+function Tasks.Refresh()
+    if refreshing then return end
+    refreshing = true
+    timer.Simple( 0, function()
+        refreshing = nil
+        for _, ent in ents.Iterator() do
+            local myTbl = entMeta.GetTable( ent )
+            if myTbl and myTbl.m_TaskList and myTbl.TaskList then refreshTasks( ent, myTbl ) end
+
+        end
+    end )
+end
+
+-- before the class is stored, so Refresh waiting a tick is what makes this work
+hook.Add( "PreRegisterSENT", "terminator_tasks_refresh", function() Tasks.Refresh() end )
+
+--[[------------------------------------
     Npc bodies
-    the NPC metatable has TaskComplete and TaskFail, the engine's, for Lua schedules, and Entity's __index looks in it before the entity's table
+    the NPC metatable has functions by some of our names, and Entity's __index looks in it before the entity's table
     so on an npc running tasks, the strider, the gunship, self:TaskComplete was the engine's, it did nothing, and a task switched from never ended
-    while any npc runs tasks, those two are wrapped, an npc running tasks gets the runner's, every other npc the engine's
+    while any npc runs tasks, those are wrapped, an npc running tasks gets its own, if it has one, every other npc the engine's
     the terminators' IsNPC hack's way, see terminator_nextbot_base/init.lua, the originals kept once, a set lookup, only while one's out
 --------------------------------------]]
 
-local npcMeta = FindMetaTable( "NPC" )
-npcMeta.term_Old_TaskComplete = npcMeta.term_Old_TaskComplete or npcMeta.TaskComplete
-npcMeta.term_Old_TaskFail = npcMeta.term_Old_TaskFail or npcMeta.TaskFail
--- any other name a hemisphere shares with the engine's metatables would lose to it the same way, unwrapped, see SharedBrain.Reattach
-SharedBrain.wrapped.TaskComplete = true
-SharedBrain.wrapped.TaskFail = true
+-- any other name a hemisphere shares with the engine's metatables would lose to it, unwrapped, see SharedBrain.Reattach
+for _, name in ipairs( {
+    "TaskComplete",
+    "TaskFail",
+    "UpdateEnemyMemory",
+    "ClearEnemyMemory",
+    "GetKnownEnemies",
+    "GetShootPos", -- a class's own, the engine's is where its body stands
+} ) do
+    SharedBrain.wrapped[name] = true
+
+end
 
 -- [npc] = true, every npc running tasks
 Tasks.npcBodies = Tasks.npcBodies or {}
 local npcBodies = Tasks.npcBodies
 
-local function npcTaskComplete( npc, ... )
-    if npcBodies[npc] then return entMeta.GetTable( npc ).TaskComplete( npc, ... ) end
-    return npcMeta.term_Old_TaskComplete( npc, ... )
+local npcMeta = FindMetaTable( "NPC" )
+local engines = {} -- [name] = the engine's
+local ours = {} -- [name] = its own if it has one, the engine's if not
+for name in pairs( SharedBrain.wrapped ) do
+    local oldName = "term_Old_" .. name
+    npcMeta[oldName] = npcMeta[oldName] or npcMeta[name]
+    local engineFunc = npcMeta[oldName]
+    engines[name] = engineFunc
+    ours[name] = function( npc, ... )
+        local own = npcBodies[npc] and entMeta.GetTable( npc )[name]
+        if own then return own( npc, ... ) end
+        return engineFunc( npc, ... )
 
-end
-
-local function npcTaskFail( npc, ... )
-    if npcBodies[npc] then return entMeta.GetTable( npc ).TaskFail( npc, ... ) end
-    return npcMeta.term_Old_TaskFail( npc, ... )
-
+    end
 end
 
 local wrapping
@@ -498,8 +606,7 @@ local function onNpcBodiesUpdate()
     local any = next( npcBodies ) ~= nil
     if any == ( wrapping or false ) then return end
     wrapping = any
-    npcMeta.TaskComplete = any and npcTaskComplete or npcMeta.term_Old_TaskComplete
-    npcMeta.TaskFail = any and npcTaskFail or npcMeta.term_Old_TaskFail
+    for name, func in pairs( any and ours or engines ) do npcMeta[name] = func end
 
 end
 
@@ -652,7 +759,7 @@ end
 
 --[[------------------------------------
     Name: Tasks.PrintHistory
-    Desc: Prints ent's movement task history and the tasks it's running, for a +use dump. Only kept while term_debugtasks is on.
+    Desc: Prints ent's movement task history, the tasks it's running, and every task it has, for a +use dump. The history's only kept while term_debugtasks is on.
     Arg1: Entity | ent |
 --]]------------------------------------
 function Tasks.PrintHistory( ent )
@@ -663,6 +770,11 @@ function Tasks.PrintHistory( ent )
     end
     permaPrint( "activetasks", ent )
     for taskName in pairs( ent.m_ActiveTasks ) do
+        permaPrint( "    " .. taskName )
+
+    end
+    permaPrint( "alltasks", ent )
+    for taskName in SortedPairs( ent.m_TaskList ) do
         permaPrint( "    " .. taskName )
 
     end

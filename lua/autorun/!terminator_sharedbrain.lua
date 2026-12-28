@@ -134,4 +134,6 @@ include( "terminator_sharedbrain/sv_tasks.lua" )
 include( "terminator_sharedbrain/sv_thinking.lua" )
 include( "terminator_sharedbrain/sv_hearing.lua" )
 include( "terminator_sharedbrain/sv_allies.lua" )
-include( "terminator_sharedbrain/sv_inform.lua" ) -- needs allies
+include( "terminator_sharedbrain/sv_breaking.lua" )
+include( "terminator_sharedbrain/sv_enemies.lua" ) -- needs hearing and breaking
+include( "terminator_sharedbrain/sv_inform.lua" ) -- needs allies and enemies

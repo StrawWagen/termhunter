@@ -1,7 +1,7 @@
 -- the inform hemisphere, telling allies where the enemy is, and hearing it from them, the terminator's inform_handler, every bot's
 --
--- terminator_Extras.SharedBrain.Include( ENT, "inform" ) -- needs allies, and IsSeeEnemy, GetEnemy, EntShootPos as the terminator has them
--- taskList["inform_handler"] = terminator_Extras.SharedBrain.InformHandler
+-- terminator_Extras.SharedBrain.Include( ENT, "inform" ) -- needs allies and enemies
+-- ENT.MyTasks = { inform_handler = terminator_Extras.SharedBrain.InformHandler }
 -- function ENT:ReceiveInform( informData ) end -- what this bot does when it's told, its base's own, informData's fields below
 --
 -- informData = { enemy, pos, shootPos, senderPos, sender }, pos and shootPos where the sender sees them, senderPos where it stood
@@ -65,7 +65,7 @@ end
 informHandler.OnKilled = function( self, data, attacker, inflictor )
     -- always inform when we die
     local myTbl = entMeta.GetTable( self )
-    local enemy = self:GetEnemy()
+    local enemy = self:GetBrainEnemy()
     if not ( attacker == enemy or inflictor == enemy ) then -- stealth kill, don't tell enemy, just play a sound
         sound.EmitHint( SOUND_COMBAT, self:GetPos(), 120, 1, self )
 
@@ -86,7 +86,7 @@ informHandler.BehaveUpdatePriority = function( self, data )
     local myTbl = entMeta.GetTable( self )
     if not myTbl.IsSeeEnemy then return end
 
-    local enemy = self:GetEnemy()
+    local enemy = self:GetBrainEnemy()
     if not IsValid( enemy ) then return end
 
     coroutine_yield()
@@ -126,4 +126,5 @@ informHandler.GaveGarboInform = function( _self, data, _whoWeInformed )
 
 end
 
+terminator_Extras.Tasks.Refresh() -- bots with an old DoCustomTasks hold copies of the task
 SharedBrain.Reattach( "inform" )

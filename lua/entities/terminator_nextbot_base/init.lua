@@ -154,7 +154,6 @@ function ENT:Initialize()
 	myTbl.m_Capabilities = 0
 	myTbl.m_ClassRelationships = {}
 	myTbl.m_EntityRelationships = {}
-	myTbl.m_EnemiesMemory = {}
 	myTbl.m_FootstepFoot = false
 	myTbl.m_FootstepTime = ct
 	myTbl.m_LastMoveTime = ct

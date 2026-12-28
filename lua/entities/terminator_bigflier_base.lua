@@ -10,6 +10,7 @@ ENT.Spawnable = false
 if CLIENT then return end
 
 local navigator = terminator_Extras.bigFliersNavigator
+local heavyTargets = terminator_Extras.bigFliersHeavyTargets
 
 -- no feuds with players, a player's is 1000, a flier's feuds stay under its heavy targets', see terminator_bigfliers/sv_heavytargets.lua
 function ENT:FeudStarting( enemy )
@@ -26,3 +27,11 @@ function ENT:BigVehicleThink()
     navigator.UpdateVelocity( self )
 
 end
+
+-- every flier's, whatever its brain, its class's own is beside it
+ENT.MyClassTask = {
+    BehaveUpdatePriority = function( self )
+        heavyTargets.PrioritizeKnownHeavies( self )
+
+    end,
+}

@@ -11,4 +11,3 @@ include( "terminator_bigfliers/sv_heavytargets.lua" )
 
 -- shared between fliers, after the navigator
 include( "terminator_bigfliers/behaviours/sv_wander.lua" )
-include( "terminator_bigfliers/sv_enemyhandler.lua" ) -- tasks a flier's brain takes by name, needs the heavy targets

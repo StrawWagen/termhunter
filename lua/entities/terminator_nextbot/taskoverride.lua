@@ -3,7 +3,7 @@ local entMeta = FindMetaTable( "Entity" )
 local Tasks = terminator_Extras.Tasks
 
 -- the runner, StartTask, RunTask, SetupTasks and the rest, shared with anything that has tasks, see terminator_sharedbrain/sv_tasks.lua
--- everything below is the terminator's own fit for it, its default tasks are DoDefaultTasks in shared.lua
+-- everything below is the terminator's own fit for it, its tasks are ENT.MyTasks in shared.lua
 terminator_Extras.SharedBrain.Include( ENT, "tasks" )
 
 -- dump task info on +use
@@ -33,69 +33,65 @@ end
 
 
 --[[------------------------------------
-    Name: NEXTBOT:DoCustomTasks
-    Desc: stub for entities based on this.
-        Passes terminator tasks, so you can add new functionality/ai and just copy over the base reallystuck handler, enemy handler, etc
-    Arg1: table | defaultTasks | Base terminator tasks
-    Ret1: table | defaultTasks | 
+    ENT.MyTasks
+    Desc: The bot's tasks, by name, on top of its base's. The terminator's own are at the bottom of shared.lua.
+        A more derived class's wins, a task that's replaced is replaced whole, false drops one.
+    ENT.MyTasksReplaceBase
+    Desc: true, and the list starts empty, for a brain of its own. Nothing its base gains later ends up in it.
+        true in MyTasks keeps one of the base's.
 --]]------------------------------------
-function ENT:DoCustomTasks( _defaultTasks )
-end
 
 --[[
---DoCustomTasks example!
---keep all the default tasks, and add a custom movement task
-function ENT:DoCustomTasks( defaultTasks )
-    self.TaskList = {
-        -- the important ones
-        -- keep enemy handler, manages current enemy, finds new enemies, etc
-        ["enemy_handler"] = defaultTasks["enemy_handler"],
-        -- keep shooting handler, aiming
-        ["shooting_handler"] = defaultTasks["shooting_handler"],
-        -- keep awareness handler, keeps track of props nearby to the bot
-        ["awareness_handler"] = defaultTasks["awareness_handler"],
-        -- keep really stuck handler, fixes bots in task loops by restarting all movement tasks, and forcing bot to walk to a nearby navarea
-        ["reallystuck_handler"] = defaultTasks["reallystuck_handler"],
+--MyTasks example!
+--keep the important tasks, and make a custom movement brain
+ENT.MyTasksReplaceBase = true
+ENT.MyTasks = {
+    -- the important ones
+    -- keep enemy handler, manages current enemy, finds new enemies, etc
+    ["enemy_handler"] = true,
+    -- keep shooting handler, aiming
+    ["shooting_handler"] = true,
+    -- keep awareness handler, keeps track of props nearby to the bot
+    ["awareness_handler"] = true,
+    -- keep really stuck handler, fixes bots in task loops by restarting all movement tasks, and forcing bot to walk to a nearby navarea
+    ["reallystuck_handler"] = true,
 
-        -- these ones are less important
-        -- keep inform handler, used for informing other bots about current enemy
-        ["inform_handler"] = defaultTasks["inform_handler"],
-        -- handles player controlling
-        ["playercontrol_handler"] = defaultTasks["playercontrol_handler"],
-        -- generic movement task, makes bot wait a second then starts movement_handler
-        ["movement_wait"] = defaultTasks["movement_wait"],
+    -- these ones are less important
+    -- keep inform handler, used for informing other bots about current enemy
+    ["inform_handler"] = true,
+    -- generic movement task, makes bot wait a second then starts movement_handler
+    ["movement_wait"] = true,
 
-        -- custom movement starter
-        ["movement_handler"] = {
-            StartsOnInitialize = true, -- makes this task start on spawn
-            OnStart = function( self, data )
-                -- when this tasks starts
-                -- maybe start movement_mycustomtask?
-            end,
-        },
+    -- custom movement starter
+    ["movement_handler"] = {
+        StartsOnInitialize = true, -- makes this task start on spawn
+        OnStart = function( self, data )
+            -- when this tasks starts
+            -- maybe start movement_mycustomtask?
+        end,
+    },
 
-        -- the actual CUSTOM TASK!
-        ["movement_mycustomtask"] = {
-            OnStart = function( self, data )
-                -- when this tasks starts
-            end,
-            BehaveUpdateMotion = function( self, data )
-                -- do something in the motion coroutine
-            end,
-            OnEnd = function( self, data )
-                -- when this task ends
-                -- maybe go back to movement_handler?
-            end,
-        },
-    }
-end
+    -- the actual CUSTOM TASK!
+    ["movement_mycustomtask"] = {
+        OnStart = function( self, data )
+            -- when this tasks starts
+        end,
+        BehaveUpdateMotion = function( self, data )
+            -- do something in the motion coroutine
+        end,
+        OnEnd = function( self, data )
+            -- when this task ends
+            -- maybe go back to movement_handler?
+        end,
+    },
+}
 --]]
 
 --[[------------------------------------
     ENT.MyClassTask
     Desc: Simple way to add class-specific behaviour to a bot.
     Fully compatible with baseclassing. ( the class tasks, of base classes, will also be added )
-    NOT FOR ADDING MOVEMENT TASKS, USE DoCustomTasks INSTEAD. ( they're much more complex to get right )
+    NOT FOR ADDING MOVEMENT TASKS, USE ENT.MyTasks INSTEAD. ( they're much more complex to get right )
 --]]------------------------------------
 ENT.MyClassTask = nil
 

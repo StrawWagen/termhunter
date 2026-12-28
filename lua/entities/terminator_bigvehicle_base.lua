@@ -3,7 +3,7 @@ AddCSLuaFile()
 -- what a big vehicle with a brain of tasks is built on, as terminator_nextbot_base is for the terminators, brutal_combine_units' strider is one
 -- two ways to make one, nothing in between
 --   a variant, ENT.Base its class, a PrintName, a MyClassTask, and overrides of the methods its brain asks, eg brutal_combine_units' terminator_bcstrider_calm.lua
---   a new brain, its own ENT.DefaultTasks, or DoCustomTasks keeping some of them by name, see the terminator's in terminator_nextbot/taskoverride.lua
+--   a new brain, its own movement_ tasks in ENT.MyTasks, this base's handlers are already in it, see ENT:SetupTasks in terminator_sharedbrain/sv_tasks.lua
 -- the class gives it a body in BigVehicleSetup, its own scripted one, or an engine npc's, see Engine bodies at the bottom
 -- it thinks in the terminator's coroutines, resumed every tick by AiCore.ThinkThreads, see autorun/server/terminator_aicore.lua
 --   priorityCor runs its tasks' BehaveUpdatePriority and Think, motionCor their BehaveUpdateMotion, the terminator's two, made as its BehaveUpdate makes them
@@ -24,31 +24,16 @@ local coroutine_yield = coroutine.yield
 
 -- StartTask, RunTask, SetupTasks and the rest, the terminator's task runner, see terminator_sharedbrain/sv_tasks.lua
 SharedBrain.Include( ENT, "tasks" )
--- [name] = task, the brain's tasks, its class sets them, a variant inherits them
-ENT.DefaultTasks = nil
+-- [name] = task, on top of its base's, what every big vehicle has, a class adds its brain's, a variant inherits them, see ENT:SetupTasks
+ENT.MyTasks = {
+    -- finds and manages its enemy, see Who it fights below
+    ["enemy_handler"] = SharedBrain.EnemyHandler,
+    -- tells allies where its enemy is, and hears it from them, see terminator_sharedbrain/sv_inform.lua
+    ["inform_handler"] = SharedBrain.InformHandler,
+}
 -- a variant's own task, it starts with the rest, every class in the tree gets its own, as <class>_handler, see Tasks.AddClassTasks
 ENT.MyClassTask = nil
 ENT.MyBlockedClassTasks = nil
-
---[[------------------------------------
-    Name: ENT:DoDefaultTasks
-    Desc: Its task list starts as a copy of its class's DefaultTasks, see ENT:SetupTasks.
-    Arg1: table | myTbl |
---]]------------------------------------
-function ENT:DoDefaultTasks( myTbl )
-    local taskList = {}
-    for name, task in pairs( myTbl.DefaultTasks or {} ) do taskList[name] = task end
-    myTbl.TaskList = taskList
-
-end
-
---[[---
-    ENT:DoCustomTasks
-    @desc A stub, a new brain overrides it, editing taskList, a copy of DefaultTasks, keeping what it wants by name.
-    @param taskList table
----]]
-function ENT:DoCustomTasks( _taskList )
-end
 
 -- DisabledThinking and IgnoringPlayers, the engine's ai convars, see terminator_sharedbrain/sv_thinking.lua
 SharedBrain.Include( ENT, "thinking" )
@@ -63,7 +48,6 @@ SharedBrain.Include( ENT, "allies" )
 ENT.InformRadius = 20000 -- the terminator's
 
 -- inform_handler, telling allies where the enemy is, see terminator_sharedbrain/sv_inform.lua
--- a class puts terminator_Extras.SharedBrain.InformHandler in its tasks as inform_handler
 SharedBrain.Include( ENT, "inform" )
 ENT.InterceptSeconds = 15 -- what an ally saw this long ago is no lead
 
@@ -89,11 +73,105 @@ end
 SharedBrain.Include( ENT, "actions" )
 ENT.MySpecialActions = nil
 
+-- ClearOrBreakable, what it could go through, or shoot through, see terminator_sharedbrain/sv_breaking.lua
+SharedBrain.Include( ENT, "breaking" )
+ENT.BreaksThroughMass = 100 -- the terminator's, something that rams wants far more
+
+-- the hull it checks with, its own box, a terminator's is squashed down for ducking under things
+function ENT:BoundsAdjusted( hullMul )
+    local mins, maxs = self:GetSafeCollisionBounds()
+    hullMul = hullMul or 1
+    mins:Mul( hullMul )
+    maxs:Mul( hullMul )
+    return mins, maxs
+
+end
+
 --[[------------------------------------
-    Who it's fighting
-    in the terminator's fields, IsSeeEnemy, LastEnemySpotTime, LastEnemyShootPos, EnemyLastPos, so every bot reads a big vehicle as it reads a terminator
-    its brain's enemy can be one the engine isn't after, a gunship's rage picks its own, so the fields say who they're about, SpottedEnemy
+    Who it fights
+    finding them, cloaks, fog, remembering them, picking one, all of it's in terminator_sharedbrain/sv_enemies.lua, every bot's
+    this is a big vehicle's fit for it, the numbers first, a class sets its own
 --------------------------------------]]
+
+SharedBrain.Include( ENT, "enemies" )
+ENT.MaxSeeEnemyDistance = 8000 -- it never picks a fight further off, players too, one it's already in can go further
+ENT.ForgetEnemyTime = 37 -- seconds since it last saw them
+ENT.GivesUpOnEnemies = true
+ENT.CloseEnemyDistance = 0 -- someone close is no better than someone it'd rather fight
+ENT.DuelEnemyDist = 0
+ENT.Term_FOV = 180 -- it notices all around it
+
+-- how it feels about ent, the terminator's TERM_GetRelationship, the engine's relationships, feuds write those too
+-- a bot on another team is an enemy, whatever the engine thinks
+function ENT:TERM_GetRelationship( _myTbl, ent )
+    local disposition, priority = self:Disposition( ent )
+    priority = priority or 0
+    if ent.isTerminatorHunterChummy and self.isTerminatorHunterChummy then return SharedBrain.Pals( self, ent ) and D_LI or D_HT, priority end
+    return disposition, priority
+
+end
+
+-- someone new to it hates it back, how much it hates them stays as it was, a hit that did nothing makes a feud it barely cares about
+function ENT:MakeFeud( enemy )
+    terminator_Extras.MakeFeud( self, enemy, false )
+
+end
+
+-- every npc and nextbot, so looking around never sifts through every prop within 8000
+-- kept across autorefresh, and filled from what's already out when this file loads
+SharedBrain.npcsOut = SharedBrain.npcsOut or {}
+local npcsOut = SharedBrain.npcsOut
+local npcMeta = FindMetaTable( "NPC" )
+local nextbotMeta = FindMetaTable( "NextBot" )
+
+-- by metatable, the engine's IsNPC says false for a strider that's still spawning
+local function noteNpc( thing )
+    local meta = getmetatable( thing )
+    if meta == npcMeta or meta == nextbotMeta then npcsOut[thing] = true end
+
+end
+
+for _, thing in ents.Iterator() do noteNpc( thing ) end
+hook.Add( "OnEntityCreated", "terminator_bigvehicle_npcsout", noteNpc )
+
+hook.Add( "EntityRemoved", "terminator_bigvehicle_npcsout", function( thing )
+    npcsOut[thing] = nil
+
+end )
+
+--[[------------------------------------
+    Name: ENT:EveryoneWithin
+    Desc: Every player, npc and nextbot within radius of center, by where they stand, whoever's side they're on, itself left out.
+    Arg1: Vector | center |
+    Arg2: number | radius |
+    Ret1: table | sequential, players first
+--]]------------------------------------
+function ENT:EveryoneWithin( center, radius )
+    local within = {}
+    local radiusSqr = radius ^ 2
+    for _, ply in player.Iterator() do
+        if ply:GetPos():DistToSqr( center ) <= radiusSqr then within[#within + 1] = ply end
+
+    end
+    for thing in pairs( npcsOut ) do
+        if thing ~= self and IsValid( thing ) and thing:GetPos():DistToSqr( center ) <= radiusSqr then within[#within + 1] = thing end
+
+    end
+    return within
+
+end
+ENT.EveryoneWithin = terminator_Extras.bigVehicleTiming.Wrap( "enemies EveryoneWithin", ENT.EveryoneWithin )
+
+function ENT:EnemyCandidates( myTbl )
+    return myTbl.EveryoneWithin( self, self:GetPos(), myTbl.MaxSeeEnemyDistance )
+
+end
+
+-- where it looks from, a class with a head has its own
+function ENT:GetShootPos()
+    return self:WorldSpaceCenter()
+
+end
 
 -- where it aims at ent, the terminator's EntShootPos, a big vehicle aims at the middle of them
 function ENT:EntShootPos( ent )
@@ -101,60 +179,38 @@ function ENT:EntShootPos( ent )
 
 end
 
---[[------------------------------------
-    Name: ENT:NoteEnemy
-    Desc: Who its brain's fighting, every time it reads it. While it sees them it notes where, LastEnemySpotTime, LastEnemyShootPos, EnemyLastPos, about SpottedEnemy.
-        Someone new is the engine's enemy too, its own guns go for them, and fires the terminator's EnemyFound, EnemyChanged or EnemyLost, for its tasks.
-        The engine's enemy is never cleared, a gunship's engine watches the rockets coming at it there.
-    Arg1: Entity or nil | enemy |
-    Arg2: bool | seen |
---]]------------------------------------
-function ENT:NoteEnemy( enemy, seen )
+-- who its brain's fighting, kept apart from the engine's enemy
+-- an engine npc's engine picks its own, a gunship's watches the rockets coming at it there, so it's only ever told about someone new, never cleared
+-- told, its own guns go for them
+function ENT:GetBrainEnemy()
+    return entMeta.GetTable( self ).m_BrainEnemy or NULL
+
+end
+
+function ENT:SetBrainEnemy( enemy )
     local myTbl = entMeta.GetTable( self )
-    local cur = CurTime()
-    if not IsValid( enemy ) or enemy:Health() <= 0 then enemy = nil end
-    seen = seen and enemy ~= nil or false
-    myTbl.IsSeeEnemy = seen
-    if seen then
-        myTbl.SpottedEnemy = enemy
-        myTbl.LastEnemySpotTime = cur
-        myTbl.LastEnemyShootPos = myTbl.EntShootPos( self, enemy )
-        myTbl.EnemyLastPos = enemy:GetPos()
+    local isNew = enemy ~= myTbl.m_BrainEnemy
+    myTbl.m_BrainEnemy = enemy
+    if isNew and IsValid( enemy ) then self:SetEnemy( enemy ) end
 
-    end
-
-    local prev = myTbl.NotedEnemy
-    if not IsValid( prev ) then prev = nil end
-    if enemy == prev then return end
-    myTbl.NotedEnemy = enemy
-    if not enemy then
-        myTbl.LostEnemyAt = cur
-        self:RunTask( "EnemyLost", prev )
-        return
-
-    end
-    self:SetEnemy( enemy )
-    if prev then
-        self:RunTask( "EnemyChanged", enemy, prev )
-
-    else
-        self:RunTask( "EnemyFound", enemy, cur - ( myTbl.LostEnemyAt or 0 ) )
-
-    end
 end
 
 --[[------------------------------------
     Name: ENT:LastSawEnemy
-    Desc: Where and when it last saw target, nil if it never has, it's seen someone else since, or they're dead, a respawn isn't shelled where they died.
+    Desc: Where and when it last saw target, or was sure they were, if it's seen someone else since, or never saw them, someone cloaked, or whoever hurt it.
+        nil if it's got no idea, or they're dead, a respawn isn't shelled where they died.
     Arg1: Entity or nil | target |
-    Ret1: Vector or nil | LastEnemyShootPos
-    Ret2: number or nil | LastEnemySpotTime
+    Ret1: Vector or nil | The middle of them.
+    Ret2: number or nil | CurTime
 --]]------------------------------------
 function ENT:LastSawEnemy( target )
-    local myTbl = entMeta.GetTable( self )
-    if not target or myTbl.SpottedEnemy ~= target then return end
     if not IsValid( target ) or target:Health() <= 0 then return end
-    return myTbl.LastEnemyShootPos, myTbl.LastEnemySpotTime
+    local myTbl = entMeta.GetTable( self )
+    if myTbl.SpottedEnemy == target then return myTbl.LastEnemyShootPos, myTbl.LastEnemySpotTime end
+
+    local pos, knownAt = myTbl.GetLastEnemyPosition( self, target )
+    if not pos then return end
+    return pos + ( target:WorldSpaceCenter() - target:GetPos() ), knownAt
 
 end
 
@@ -278,8 +334,10 @@ end
 ---]]
 function ENT:StartBrain( args )
     Tasks.Init( self )
-    self:SetupTasks()
     local myTbl = entMeta.GetTable( self )
+    self:InitializeEnemies( myTbl )
+    myTbl.awarenessMemory = {} -- see the breaking hemisphere, nothing teaches it about props yet
+    self:SetupTasks( myTbl )
     self:InitializeListening( myTbl )
     self:SetupSpecialActions( myTbl )
     self:SetNPCClass( self.Term_NPCCLASS )

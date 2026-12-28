@@ -2,7 +2,7 @@
 
 How to work in this codebase, for AI agents.
 Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first.
-Building your own bot on the base, not changing it? "AI-written PRs", "Naming bots", "Extra models" and "Hot loops" still apply to you, the rest is mostly about PRs here.
+Building your own bot on the base, not changing it? "AI-written PRs", "Naming bots", "Tuning and variants", "Extra models", "Tasks", "Taking over who it fights" and "Hot loops" still apply to you, the rest is mostly about PRs here.
 
 Most slop isn't bad code.
 It's confident code built on a guess, and changes nobody asked for.
@@ -57,6 +57,8 @@ Questions only the maintainer can answer, like whether an idea fits, are what a 
 - **A tuning table other files hold is made with `terminator_Extras.TuningTable`.** Built fresh, saving its file makes a new table, and every file holding the old one keeps reading it. Changing the dropship's hang height did nothing until it was.
 - **What a variant tweaks is an `ENT.` variable on the base class, read off the entity, no fallback.** `ENT.RunSpeed = 650` on the base, `ent.RunSpeed` where it's used, the variant sets its own. See What a variant tweaks in Brutal Combine's `terminator_bcstrider.lua`.
   Not `ent.RunSpeed or cfg.runSpeed`, two homes for one number. Everything else stays in the body's tuning tables, every one of the class's.
+- **A table on `ENT` is copied onto every bot, and merged into child classes, key by key, all the way down.** Neither the bot nor the child has the table you wrote. A child that replaced a task would get its parent's callbacks back.
+  To share one table, keep it off `ENT`, or read it from the class's stored table with `terminator_Extras.GetAllBaseClasses`, like `MyTasks`, `MyClassTask` and `MySpecialActions` are.
 - **An `ENT.` variable is the class's, never written on one bot.** Saving the class's file merges `ENT` over every bot already out. Hunter's Glee's infernal skeleton rolls its speeds in `Initialize`, and an autorefresh resets them. What changes on one bot lives in its own state table.
 
 ---
@@ -93,6 +95,23 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   - The infernal skeleton, Hunter's Glee's `lua/entities/terminator_nextbot_infernalskeleton.lua`. Small, the whole shape in one file.
   - The zambie, the zambies addon's `lua/entities/terminator_nextbot_zambie/shared.lua`. Its `MyClassTask` tells the other tasks things with `:RunTask`, `ZambOnGrumpy` and the like.
   - The combine soldier, `terminator_nextbot_csoldier`. The same shape, bent where squads needed it.
+- **A bot's tasks are `ENT.MyTasks`, by name,** on top of its base's, see the README. You can read what a bot runs, keep it that way.
+  A hemisphere's task goes in by name too, `["inform_handler"] = terminator_Extras.SharedBrain.InformHandler`, it doesn't slip in from the include. "Added unless the brain has its own" hides what a bot runs.
+- **A brain of its own sets `MyTasksReplaceBase`,** and names what it keeps. Otherwise every task the terminator gains later has to be turned off in it.
+- **`MyClassTask` isn't for movement.** It's for adding to what a class does without `BaseClass.Method` chains.
+- **`DoCustomTasks` is deprecated.** It still runs, for other people's bots, see `deprecatedhelpers.lua`. Every task built inside one function shares Lua's limit of 60 outside locals, a third party bot had to move code around to fit.
+- **Only start tasks the bot has.** Starting one it doesn't errors, it'd go active with nothing behind it, and a movement task that never runs never hands over to the next.
+
+---
+
+## Taking over who it fights
+
+- **Weigh it with `ENT:ScoreEnemy`, or take it over with a task's `PickEnemy`.** Your own tasks do the attacking? `["shooting_handler"] = false`. The README has all three.
+- **Never a `ShouldBeEnemy` that's always false, with a memory of your own beside it.** The imposter nextbot did that to keep the base from fighting its tasks.
+  It rebuilt sight, sightings, target picking, `ai_ignoreplayers` and hearing footsteps, and got none of what the base has learned, it sees through cloaks.
+- **The alerter hears for every bot,** footsteps too. Read `validSoundHint` and `lastHeardSoundHint`, don't poll for sounds.
+- **Everything shared asks `GetBrainEnemy`, not `GetEnemy`.** On an engine npc, `GetEnemy` is who its engine picked, a gunship's can be a rocket.
+- **`ShouldBeEnemy` is the gate.** Bots override it to veto someone, so finding or keeping an enemy always goes through it. `CouldBeEnemy` skips whether it's noticed them, it's only for what doesn't care, like a strider's feet.
 
 ---
 
@@ -104,7 +123,7 @@ SharedBrain.Include( ENT, "allies" )
 ENT.InformRadius = 20000
 ```
 
-- **Every bot behaviour the terminators and the big vehicles both have is a hemisphere of `terminator_Extras.SharedBrain`,** one file each in [terminator_sharedbrain/](lua/terminator_sharedbrain/). Tasks, the ai convars, hearing, allies, informing, special actions.
+- **Every bot behaviour the terminators and the big vehicles both have is a hemisphere of `terminator_Extras.SharedBrain`,** one file each in [terminator_sharedbrain/](lua/terminator_sharedbrain/). Tasks, the ai convars, hearing, allies, informing, what it can break through, enemies, special actions.
 - **A base includes each hemisphere it uses, and everything it does to fit that hemisphere sits directly under that include.** Its numbers, its overrides, its tasks. Reading a base top to bottom says which hemispheres it has, and how each one's wired in.
 - **A new shared behaviour is a new hemisphere, not a new autorun file.** A world system stays a library of its own, state every bot shares, or hooks on the world, eg the alerter, the heat map, footholds, routes, paths.
 - **A class's own method wins.** Include copies the hemisphere's methods onto the class, but never over one the class defines itself. Moving a method into a hemisphere means deleting the class's copy, or the old one keeps running.

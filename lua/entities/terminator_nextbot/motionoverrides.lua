@@ -2,13 +2,11 @@ local entMeta = FindMetaTable( "Entity" )
 local vecMeta = FindMetaTable( "Vector" )
 local pathMeta = FindMetaTable( "PathFollower" )
 local locoMeta = FindMetaTable( "CLuaLocomotion" )
-local physMeta = FindMetaTable( "PhysObj" )
 
 local coroutine_yield = coroutine.yield
 local coroutine_running = coroutine.running
 
 local Vector = Vector
-local table_insert = table.insert
 local util_IsInWorld = util.IsInWorld
 
 local MDLSCALE_LARGE = terminator_Extras.MDLSCALE_LARGE
@@ -28,40 +26,11 @@ local CurTime = CurTime
 local math = math
 local math_Rand = math.Rand
 
-local cachedFilters = nil
-
-local function TrFilterNoSelf( me )
-    if not cachedFilters then
-        cachedFilters = {}
-        timer.Simple( 1, function()
-            cachedFilters = nil
-
-        end )
-    end
-    local filterTbl = cachedFilters[me]
-    if not filterTbl then
-        filterTbl = { me }
-        for _, child in ipairs( entMeta.GetChildren( me ) ) do
-            table_insert( filterTbl, child )
-
-        end
-        cachedFilters[me] = filterTbl
-
-    end
-
-    return filterTbl
-
-end
-
-terminator_Extras.TrFilterNoSelf = TrFilterNoSelf
-
-function ENT:GetSafeCollisionBounds() -- collision bounds that can be messed with safely
-    local mins, maxs = entMeta.GetCollisionBounds( self )
-    local b1 = Vector( mins.x, mins.y, mins.z )
-    local b2 = Vector( maxs.x, maxs.y, maxs.z )
-    return b1, b2
-
-end
+-- ClearOrBreakable, hitBreakable, GetSafeCollisionBounds and what it remembers about props, see terminator_sharedbrain/sv_breaking.lua
+terminator_Extras.SharedBrain.Include( ENT, "breaking" )
+ENT.BreaksThroughMass = 100 -- loose props this heavy or lighter won't stop it, its traces and paths go through them
+-- the hull it checks with is its BoundsAdjusted, below
+local TrFilterNoSelf = terminator_Extras.TrFilterNoSelf
 
 local singleplayer = game.SinglePlayer()
 
@@ -69,127 +38,6 @@ function ENT:SetPosNoTeleport( pos )
     if not singleplayer then self:PhysicsDestroy() end -- HACK to fix stupid buggy movement that's plauged the bots for years, literally just CTRL-V'ed it from drgbase
     self:SetPos( pos )
     if not singleplayer then self:SetupCollisionBounds() end
-
-end
-
-local smallHull = Vector( 2, 2, 2 )
-
-function ENT:ClearOrBreakable( start, endpos, doSmallHull, hullMul )
-    local b1
-    local b2
-    if doSmallHull then
-        b1 = -smallHull
-        b2 = smallHull
-
-    else
-        hullMul = hullMul or 0.5
-        b1, b2 = self:BoundsAdjusted( hullMul )
-
-    end
-    local traceStruct = {
-        start = start,
-        endpos = endpos,
-        mask = MASK_SOLID,
-        filter = TrFilterNoSelf( self ),
-        mins = b1,
-        maxs = b2,
-    }
-
-    local traceRes = util.TraceHull( traceStruct )
-
-    local hitNothingOrHitBreakable = true
-    local hitNothing = true
-    local hitEnt = traceRes.Entity
-    if traceRes.Hit or traceRes.StartSolid then
-        hitNothing = nil
-        hitNothingOrHitBreakable = nil
-
-    end
-    if self.EnemiesVehicle and traceRes.HitPos:Distance( endpos ) < 500 then
-        hitNothingOrHitBreakable = true
-
-    end
-    if IsValid( hitEnt ) then
-        local enemy = self:GetEnemy()
-        if self:hitBreakable( traceStruct, traceRes ) then
-            hitNothingOrHitBreakable = true
-
-        elseif enemy == hitEnt then
-            hitNothingOrHitBreakable = true
-            hitNothing = true
-
-        end
-    end
-
-    return hitNothingOrHitBreakable, traceRes, hitNothing
-
-end
-
--- should we assume that we will break this upon doing our path?
-function ENT:hitBreakable( traceStruct, traceResult, skipDistCheck, yieldable )
-    if not traceResult.Hit then return end
-
-    local hitEnt = traceResult.Entity
-    if not IsValid( hitEnt ) then return end -- we cant break it if its not an entity!
-
-    local hitEntsTbl = entMeta.GetTable( hitEnt )
-    local cached = hitEntsTbl.term_CachedAsBreakable
-    if cached ~= nil then return cached end
-
-    if traceResult.MatType == MAT_GLASS and ( skipDistCheck or vecMeta.DistToSqr( traceResult.HitPos, traceStruct.endpos ) < 55^2 ) then -- got to the end or its glass
-        local class = entMeta.GetClass( hitEnt )
-        local isSurf = class == "func_breakable_surf"
-        local hasHealth = isnumber( entMeta.Health( hitEnt ) ) and entMeta.Health( hitEnt ) < 2000
-
-        local hpOrBreakableSurf = isSurf or hasHealth
-
-        if hpOrBreakableSurf then
-            return true
-
-        else
-            return false
-
-        end
-    end
-
-    if yieldable then coroutine_yield() end
-
-    -- didnt hit close to end, or hit glass
-    local myTbl = entMeta.GetTable( self )
-    local class = entMeta.GetClass( hitEnt )
-    local isDoor = string.find( class, "door" ) and entMeta.IsSolid( hitEnt )
-    local enemy = myTbl.GetEnemy( self )
-    if hitEnt == enemy then
-        hitEntsTbl.term_CachedAsBreakable = true
-        return true
-
-    elseif myTbl.memorizedAsBreakable( self, myTbl, hitEnt ) or myTbl.IsNextbotOrNpcEnt( hitEnt ) or myTbl.IsPlyNoIndex( self, hitEnt ) or isDoor then
-        if isDoor and class == "prop_door_rotating" and not terminator_Extras.CanBashDoor( hitEnt ) then
-            return nil
-
-        elseif hitEnt.isTerminatorHunterChummy == myTbl.isTerminatorHunterChummy then
-            return nil
-
-        else
-            return true
-
-        end
-    elseif hitEnt.GetDriver and IsValid( hitEnt:GetDriver() ) and hitEnt:GetDriver() == enemy then
-        hitEntsTbl.term_CachedAsBreakable = true
-        return true
-
-    else
-        local obj = entMeta.GetPhysicsObject( hitEnt )
-        if IsValid( obj ) and physMeta.IsMoveable( obj ) and physMeta.IsMotionEnabled( obj ) and physMeta.GetMass( obj ) <= 100 then
-            hitEntsTbl.term_CachedAsBreakable = true
-            return true
-
-        else
-            return nil
-
-        end
-    end
-    return nil
 
 end
 

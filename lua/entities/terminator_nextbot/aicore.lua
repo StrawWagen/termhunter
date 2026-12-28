@@ -250,7 +250,7 @@ function ENT:Think()
     elseif myTbl.ThreshMulIfDueling then -- think fast when next to an enemy, even faster when next to player enemy
         local distFullBoost = math.max( myTbl.DuelEnemyDist, 500 )
         local distHalfBoost = math.max( myTbl.DuelEnemyDist * 3, 1500 )
-        if distToEnem <= distFullBoost and myTbl.IsPlyNoIndex( enem ) then
+        if distToEnem <= distFullBoost and myTbl.IsPlyNoIndex( self, enem ) then
             thresh = thresh * myTbl.ThreshMulIfDueling
             dueling = true
 

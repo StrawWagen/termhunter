@@ -555,28 +555,12 @@ end
 
 do
     local IsValid2 = IsValid
-    local isstring = isstring
-    local isentity = isentity
-    local isfunction = isfunction
     local table = table
     local string_find = string.find
 
-    -- i love overoptimisation
-    terminator_Extras.shared_notInterestingCache = {}
+    -- [ent] = true, things nobody needs to look at twice, every bot's, see terminator_sharedbrain/sv_breaking.lua
+    -- what it remembers about each kind of prop is there too
     local notInterestingCache = terminator_Extras.shared_notInterestingCache
-    hook.Add( "terminator_nextbot_oneterm_exists", "setup_notinterestingcache", function() -- crowdsource this between all the bots
-        timer.Create( "term_cache_isnotinteresting", 30, 0, function()
-            terminator_Extras.shared_notInterestingCache = {}
-            notInterestingCache = terminator_Extras.shared_notInterestingCache
-
-        end )
-    end )
-    hook.Add( "terminator_nextbot_noterms_exist", "teardown_notinterestingcache", function()
-        timer.Remove( "term_cache_isnotinteresting" )
-        terminator_Extras.shared_notInterestingCache = {}
-        notInterestingCache = terminator_Extras.shared_notInterestingCache
-
-    end )
 
     local function boring( ent )
         if not ent then return end
@@ -602,51 +586,6 @@ do
         if entMeta.IsFlagSet( ent, FL_STATICPROP ) then boring( ent ) return end
         return true
 
-    end
-
-    function ENT:getAwarenessKey( ent )
-        if notInterestingCache[ent] then return end
-
-        if not IsValidAwareness( ent ) then boring( ent ) return end
-        local model = entMeta.GetModel( ent )
-        local class = entMeta.GetClass( ent )
-        if not isstring( class ) or not isstring( model ) then boring( ent ) return end
-        return class .. " " .. model
-
-    end
-
-    function ENT:memorizeEntAs( dat1, memory )
-        local key = nil
-        if isentity( dat1 ) then
-            key = self:getAwarenessKey( dat1 )
-        elseif isstring( dat1 ) then
-            key = dat1
-        end
-        if not key then return end
-        self.awarenessMemory[key] = memory
-    end
-
-    function ENT:getMemoryOfObject( myTbl, ent )
-        if not ent then ErrorNoHaltWithStack() end
-        local key = myTbl.getAwarenessKey( self, ent )
-        local memory = nil
-        local overrideResponse = ent.terminatorHunterInnateReaction
-        if overrideResponse and isfunction( overrideResponse ) then
-            memory = overrideResponse( ent, self )
-        else
-            memory = myTbl.awarenessMemory[key]
-        end
-        return memory, key
-
-    end
-
-    function ENT:memorizedAsBreakable( myTbl, ent )
-        local memory, _ = myTbl.getMemoryOfObject( self, myTbl, ent )
-
-        if isnumber( memory ) and memory == MEMORY_BREAKABLE then
-            return true
-
-        end
     end
 
     function ENT:understandObject( myTbl, ent )
@@ -1379,7 +1318,7 @@ function ENT:tryToOpen( myTbl, blocker, blockerTrace )
             if isFists then
                 attack = "toOpen_angryAndStopped"
 
-            elseif hasFists then
+            elseif myTbl.TERM_FISTS then
                 myTbl.DoFists( self )
 
             end
@@ -1756,7 +1695,7 @@ function ENT:EnemyAcquired( currentTask )
     local stillInFirstWatch = enemy and ( enemy.terminator_endFirstWatch or 0 ) > CurTime() and not reallyAngry and not tooDangerousToApproach
     local doNormalWatch = veryHighHealth and enemyIsNotClose and not self.boredOfWatching and not reallyAngry and not tooDangerousToApproach
     local doBaitWatch = not reallyAngry and enemyIsNotVeryClose and self:AnotherHunterIsHeadingToEnemy() and enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching < 1
-    local doCamp = SqrDistGreaterThan( distToEnemySqr, 1400 ) and ( not doWatch ) and campIsGood and withinWeapRange and notMelee
+    local doCamp = SqrDistGreaterThan( distToEnemySqr, 1400 ) and campIsGood and withinWeapRange and notMelee
     local canRushKiller = enemy.isTerminatorHunterKiller and myHp > ( maxHp * 0.80 ) and not tooDangerousToApproach
     local isBeingFooled = IsValid( enemy.terminator_crouchingbaited ) and enemy.terminator_crouchingbaited ~= self and enemy.terminator_crouchingbaited.IsSeeEnemy and not enemy.terminator_CantConvinceImFriendly
     local campDangerousEnemy = tooDangerousToApproach and enemyIsFar and withinWeapRange
@@ -1785,7 +1724,7 @@ function ENT:EnemyAcquired( currentTask )
     elseif doNormalWatch or beginFirstWatch or stillInFirstWatch then
         if beginFirstWatch then
             self.PreventShooting = true
-            enemy.endFirstWatch = CurTime() + 75
+            enemy.terminator_endFirstWatch = CurTime() + 30 -- about two watches, every terminator that sees them joins in
 
         end
         self:TaskComplete( currentTask )
@@ -2075,6 +2014,7 @@ function ENT:Initialize()
 
     -- before the base class, so anything running or adding tasks early finds the runner's tables, SetupTasks fills them and Tasks.Startup starts them, below
     terminator_Extras.Tasks.Init( self )
+    myTbl.InitializeEnemies( self, myTbl )
 
     BaseClass.Initialize( self )
 
@@ -2111,11 +2051,6 @@ function ENT:Initialize()
 
     -- used for jumping fall damage/effects
     myTbl.lastGroundLeavingPos = myPos
-
-    -- just here so these are never nil
-    myTbl.EnemyLastPos = myPos
-    myTbl.LastEnemyShootPos = myPos
-    myTbl.EnemyLastPosOffsetted = myPos
 
     myTbl.LineOfSightMask = myTbl.LineOfSightMask or LineOfSightMask
 
@@ -2654,3617 +2589,2949 @@ function ENT:ReceiveInform( informData )
     end
 end
 
-function ENT:DoDefaultTasks()
-    self.TaskList = {
-        -- find, lose, manage enemies. 
-        ["enemy_handler"] = {
-            StartsOnInitialize = true,
-            StopsWhenPlayerControlled = true,
-            OnKillEnemy = function( self, data ) -- do an enemy search NOW if we're not fodder!
-                if self.IsFodder then return end
-                data.UpdateEnemies = CurTime()
+-- the terminator's own tasks, every bot built on it inherits them by name, see ENT.MyTasks in the README
+-- one list for every bot out, a task never keeps anything on itself, what it remembers goes in its data
+ENT.MyTasks = {
+    -- find, lose, manage enemies. 
+    ["enemy_handler"] = terminator_Extras.SharedBrain.EnemyHandler, -- see terminator_sharedbrain/sv_enemies.lua
+    -- look at enemies, barrels next to them, and shoot!
+    -- manage TERM_FISTS state
+    ["shooting_handler"] = {
+        StartsOnInitialize = true,
+        StopsWhenPlayerControlled = true,
+        BehaveUpdatePriority = function( self, data, interval )
+            local myTbl  = entMeta.GetTable( self )
+            local enemy = myTbl.GetEnemy( self )
 
-            end,
-            OnInstantKillEnemy = function( self, data ) -- ditto
-                if self.IsFodder then return end
-                data.UpdateEnemies = CurTime()
-
-            end,
-            OnStart = function( self, data )
-                data.UpdateEnemies = CurTime()
-                data.HasEnemy = false
-                data.playerCheckIndex = 0
-                data.blockSwitchingEnemies = 0
-                data.nextCheck = 0
-                data.EnemyPosCheatsLeft = 0
-                data.WasSeeEnemy = false
-
-                local myTbl  = entMeta.GetTable( self )
-                myTbl.IsSeeEnemy = false
-                myTbl.NothingOrBreakableBetweenEnemy = false
-                myTbl.DistToEnemy = 0
-                myTbl.LastEnemySpotTime = 0
-                myTbl.EnemyLastMoveDir = Vector( 0, 0, 0 )
-                myTbl.SetEnemy( self, NULL )
-                function data.ResetVisVariables()
-                    myTbl.IsSeeEnemy = false -- assume false
-                    myTbl.NothingOrBreakableBetweenEnemy = false
-                    myTbl.EnemiesVehicle = false
-
-                end
-            end,
-            BehaveUpdatePriority = function( self, data )
-                local cur = CurTime()
-                if data.nextCheck > cur then return end
+            if myTbl.IsFodder then
                 coroutine_yield()
 
-                local myTbl  = entMeta.GetTable( self )
-                local fodder = myTbl.IsFodder
-
-                local checkAdd
-                if fodder then
-                    checkAdd = 0.25
-
-                else
-                    checkAdd = 0.1
-
-                end
-                data.nextCheck = cur + checkAdd
-
-                local prevEnemy = myTbl.GetEnemy( self )
-                local newEnemy
-                local myShoot = myTbl.GetShootPos( self )
-                local myPos = entMeta.GetPos( self )
-
-                if ( not data.UpdateEnemies ) or ( cur > data.UpdateEnemies ) or ( not fodder and data.HasEnemy and not IsValid( prevEnemy ) ) then
-                    local updateAdd = 0.5
-                    if fodder then
-                        updateAdd = math.Rand( 1.5, 3 )
-
-                    end
-                    data.UpdateEnemies = cur + updateAdd
-
-                    coroutine_yield()
-
-                    myTbl.FindEnemies( self, myTbl )
-
-                    coroutine_yield()
-
-                    myTbl.ForgetOldEnemies( self, myTbl )
-
-                    coroutine_yield()
-
-                    local potentialNewEnemy = myTbl.FindPriorityEnemy( self, myTbl )
-                    local validPotentialNew = IsValid( potentialNewEnemy )
-                    local toPotentialNew
-
-                    local pickedPlayer
-
-                    if validPotentialNew then
-                        toPotentialNew = vecMeta.Distance( myPos, entMeta.GetPos( potentialNewEnemy ) )
-
-                    elseif not fodder and not validPotentialNew and not myTbl.IgnoringPlayers( self ) then -- cheap infinite view distance
-                        -- only run this code if no enemies, go thru player table one-by-one and check los to see if they can be enemy
-                        local allPlayers = player.GetAll()
-                        -- check only one ply per run
-                        pickedPlayer = allPlayers[data.playerCheckIndex]
-
-                        local new = data.playerCheckIndex + 1
-                        if new > #allPlayers then
-                            data.playerCheckIndex = 1
-
-                        else
-                            data.playerCheckIndex = new
-
-                        end
-
-                        coroutine_yield()
-                        local alive = pickedPlayer and entMeta.Health( pickedPlayer ) > 0
-
-                        if alive and myTbl.ShouldBeEnemy( self, pickedPlayer ) and myTbl.IsInMyFov( self, pickedPlayer ) then
-                            local theirShoot = myTbl.EntShootPos( self, pickedPlayer )
-                            local canSee = terminator_Extras.PosCanSee( myShoot, theirShoot )
-                            local clearOrBreakable = canSee and myTbl.ClearOrBreakable( self, myShoot, theirShoot )
-                            local isLinkedPlayer = pickedPlayer == myTbl.linkedPlayer -- GLEE
-                            if clearOrBreakable then -- perfect visibility
-                                myTbl.UpdateEnemyMemory( self, pickedPlayer, entMeta.GetPos( pickedPlayer ) )
-
-                            elseif canSee then -- they are obscured by a prop
-                                myTbl.RegisterForcedEnemyCheckPos( self, pickedPlayer )
-
-                            elseif isLinkedPlayer and alive then -- GLEE HACK
-                                myTbl.SaveSoundHint( self, entMeta.GetPos( pickedPlayer ), true )
-
-                            end
-                        end
-                    end
-
-                    local decentOldEnemy = IsValid( potentialNewEnemy ) and IsValid( prevEnemy ) and potentialNewEnemy ~= prevEnemy and entMeta.Health( prevEnemy ) > 0
-                    local friction
-
-                    -- conditional friction for switching enemies.
-                    -- fixes bot jumping between two enemies that get obscured as it paths, and doing a little dance
-
-                    if decentOldEnemy and myTbl.PrefersVehicleEnemies then -- .PrefersVehicleEnemies, always stick to enemies in vehicles, good for big boss npcs
-                        local oldInVehicle = myTbl.EnemiesVehicle
-                        local newEnemyInVehicle = entMeta.GetClass( potentialNewEnemy ) == "player" and IsValid( potentialNewEnemy:GetVehicle() )
-                        if oldInVehicle and not newEnemyInVehicle and myTbl.DistToEnemy < ( toPotentialNew + -3000 ) then -- block switching away from vehicle enemy until they get really far away from the new enemy
-                            friction = true
-                            data.blockSwitchingEnemies = 80 -- REALLY STICK ON THIS ENEMY!
-
-                        end
-                    end
-                    if decentOldEnemy and not friction then
-                        if not myTbl.IsSeeEnemy then -- cant see old enemy, switch now!
-                            friction = false
-
-                        else -- stick to the old enemy for a second, unless they're more obscured than the old one!
-                            local stillGoodFrictionCount = data.blockSwitchingEnemies > 0
-                            local moreObscured = ( myTbl.NothingOrBreakableBetweenEnemy and not myTbl.ClearOrBreakable( self, myShoot, myTbl.EntShootPos( self, potentialNewEnemy ) ) )
-                            friction = stillGoodFrictionCount and not moreObscured
-
-                        end
-                    end
-
-                    if friction and toPotentialNew < myTbl.CloseEnemyDistance then -- new enemy is too far, dont switch
-                        friction = true
-
-                    end
-
-                    if friction then
-                        local removed = 1
-                        if not myTbl.NothingOrBreakableBetweenEnemy then -- our current enemy is crap
-                            removed = removed + 4
-
-                        end
-                        if vecMeta.Distance( myPos, entMeta.GetPos( potentialNewEnemy ) ) < myTbl.DuelEnemyDist then -- new enemy is too close
-                            removed = removed * 4
-
-                        end
-                        data.blockSwitchingEnemies = math.max( data.blockSwitchingEnemies - removed, 0 )
-                        potentialNewEnemy = prevEnemy
-
-                    elseif IsValid( potentialNewEnemy ) then -- no friction blocking us, new enemy!
-                        newEnemy = potentialNewEnemy
-
-                    elseif myTbl.forcedCheckPositions and table.Count( myTbl.forcedCheckPositions ) >= 1 then -- nuke these
-                        for positionKey, position in pairs( myTbl.forcedCheckPositions ) do
-                            if SqrDistLessThan( distToSqr( position, myPos ), 200 ) then
-                                myTbl.forcedCheckPositions[ positionKey ] = nil
-                                break
-
-                            end
-                        end
-                    end
-                end
-
-                coroutine_yield()
-
-                if not IsValid( newEnemy ) and IsValid( prevEnemy ) and myTbl.ShouldBeEnemy( self, prevEnemy, false, myTbl, entMeta.GetTable( prevEnemy ) ) then
-                    newEnemy = prevEnemy
-
-                end
-
-                if IsValid( newEnemy ) then
-                    local newEnemysTbl = entMeta.GetTable( newEnemy )
-                    local newEnemsHealth = entMeta.Health( newEnemy )
-                    local enemyPos = entMeta.GetPos( newEnemy )
-                    local enemIsPlayer = entMeta.GetClass( newEnemy ) == "player"
-                    local theirCar = enemIsPlayer and newEnemy:GetVehicle()
-                    if IsValid( theirCar ) then
-                        local carsParent = entMeta.GetParent( theirCar )
-                        if IsValid( carsParent ) and carsParent:IsVehicle() then -- sim fphys ( or glide... )....
-                            theirCar = carsParent
-
-                        end
-                    end
-
-                    coroutine_yield()
-                    if not IsValid( newEnemy ) then return end
-
-                    data.ResetVisVariables() -- reset right before we figure this out
-
-                    local newEnemsShoot = myTbl.EntShootPos( self, newEnemy, newEnemysTbl )
-                    local isSeeEnemy = myTbl.CanSeePosition( self, newEnemy, myTbl )
-
-                    myTbl.DistToEnemy = vecMeta.Distance( myPos, enemyPos )
-                    myTbl.IsSeeEnemy = isSeeEnemy
-                    myTbl.EnemiesVehicle = IsValid( theirCar ) and theirCar
-
-                    coroutine_yield()
-
-                    if isSeeEnemy then
-                        local nothinOrBreakable, _, hitNothing = myTbl.ClearOrBreakable( self, myShoot, newEnemsShoot, true )
-                        if not hitNothing and myTbl.DontShootThroughProps then
-                            local shotTr = util.TraceLine( {
-                                start = myShoot,
-                                endpos = newEnemsShoot,
-                                filter = { self, newEnemy },
-                                mask = MASK_SHOT,
-                            } )
-                            nothinOrBreakable = nothinOrBreakable or not shotTr.Hit
-
-                        end
-                        myTbl.NothingOrBreakableBetweenEnemy = nothinOrBreakable
-
-                    end
-
-                    coroutine_yield()
-
-                    if isSeeEnemy and not data.WasSeeEnemy then
-                        local added = math.Rand( 0.4, 0.7 )
-                        if myTbl.DistToEnemy > 2500 then
-                            added = math.Rand( 0.9, 1.5 )
-
-                        end
-                        myTbl.terminator_BlockAttacksUntil = math.max( cur + added, myTbl.terminator_BlockAttacksUntil )
-
-                    end
-
-                    data.WasSeeEnemy = isSeeEnemy
-
-                    if myTbl.EnemiesVehicle and isSeeEnemy then
-                        myTbl.term_VehicleIHateAlot = myTbl.EnemiesVehicle
-
-                    end
-
-                    -- we cheatily store the enemy's stuff for a second to make bot feel smarter
-                    -- people can intuit where someone ran off to after 1 second, so bot can too
-                    local posCheatsLeft = data.EnemyPosCheatsLeft or 0
-                    if isSeeEnemy then
-                        myTbl.LastEnemySpotTime = cur
-                        posCheatsLeft = 5
-                        myTbl.LastEnemyShootPos = newEnemsShoot -- EnemyLastShootPos
-
-                    elseif myTbl.DistToEnemy < 500 and posCheatsLeft >= 1 then -- doesn't time out if we are too close to them
-                        --debugoverlay.Line( enemyPos, self:GetPos(), 0.3, Color( 255,255,255 ), true )
-                        posCheatsLeft = math.max( 1, posCheatsLeft )
-
-                    end
-
-                    if ( isSeeEnemy or posCheatsLeft > 0 ) and newEnemsHealth > 0 then -- health check fixed some silly problems
-                        if fodder then
-                            coroutine_yield()
-
-                        end
-                        local enemyLastMoveDir = terminator_Extras.dirToPos( myTbl.EnemyLastPos, enemyPos )
-                        myTbl.EnemyLastMoveDir = enemyLastMoveDir -- enemy's last move direction
-                        myTbl.EnemyLastPosOffsetted = enemyPos + enemyLastMoveDir * 150
-                        myTbl.EnemyLastPos = enemyPos
-
-                        -- if we have task movement_approachforcedcheckposition, add a forced check pos
-                        myTbl.RegisterForcedEnemyCheckPos( self, newEnemy )
-                        myTbl.UpdateEnemyMemory( self, newEnemy, enemyPos )
-
-                        --debugoverlay.Line( enemyPos, enemyPos + ( myTbl.EnemyLastDir * 100 ), 5, Color( 255, 255, 255 ), true )
-
-                    end
-
-                    myTbl.SetEnemy( self, newEnemy )
-
-                    if newEnemy and newEnemy.Alive and newEnemsHealth > 0 then
-                        data.EnemyPosCheatsLeft = posCheatsLeft + -1
-
-                    else -- they died, cheating stops here
-                        data.EnemyPosCheatsLeft = nil
-
-                    end
-
-                    if not data.HasEnemy then
-                        local secondsSinceLastEnemy = cur - myTbl.LastEnemySpotTime
-
-                        -- override enemy's relations to me
-                        myTbl.MakeFeud( self, newEnemy )
-                        myTbl.RunTask( self, "EnemyFound", newEnemy, secondsSinceLastEnemy )
-                        hook.Run( "terminator_spotenemy", self, newEnemy )
-
-                    elseif prevEnemy ~= newEnemy then
-                        -- anger clouds bot's judgement, stops it from switching enemies as fast
-                        local blockSwitch = math.random( 2, 4 )
-                        if myTbl.IsReallyAngry( self ) then
-                            blockSwitch = blockSwitch + math.random( 5, 8 )
-
-                        elseif myTbl.IsAngry( self ) then
-                            blockSwitch = blockSwitch + 3
-
-                        end
-                        data.blockSwitchingEnemies = blockSwitch
-                        -- override enemy's relations to me
-                        myTbl.MakeFeud( self, newEnemy )
-                        myTbl.RunTask( self, "EnemyChanged", newEnemy, prevEnemy )
-                        hook.Run( "terminator_enemychanged", self, newEnemy, prevEnemy )
-
-                    elseif prevEnemy == newEnemy then
-                        hook.Run( "terminator_enemythink", self, newEnemy )
-
-                    end
-
-                    data.HasEnemy = true
-
-                else
-                    data.ResetVisVariables()
-
-                    myTbl.SetEnemy( self, NULL )
-
-                    coroutine_yield()
-                    if data.HasEnemy then
-                        local memory, _ = myTbl.getMemoryOfObject( self, myTbl, prevEnemy )
-
-                        if prevEnemy:IsPlayer() --[[ leaving this index, its rare ]] or memory == MEMORY_WEAPONIZEDNPC then
-                            -- reset searching progress!
-                            myTbl.SearchCheckedNavs = myTbl.SearchBadNavAreas
-                            myTbl.SearchCheckedNavsCount = 0
-
-                        end
-                        myTbl.RunTask( self, "EnemyLost", prevEnemy )
-                        hook.Run( "terminator_loseenemy", self, prevEnemy )
-
-                    end
-
-                    data.HasEnemy = false
-
-                end
-                local decayTime = myTbl.VisibilityStartingHealthDecay or 0
-
-                coroutine_yield()
-
-                -- manager for self:getLostHealth
-                if myTbl.IsSeeEnemy then
-                    -- save old health
-                    local myHealth = entMeta.Health( self )
-                    local oldHealth = myTbl.VisibilityStartingHealth
-                    local ratio = myHealth / entMeta.GetMaxHealth( self )
-
-                    myTbl.VisibilityStartingHealthDecay = cur + ratio * 5
-
-                    if not isnumber( oldHealth ) then
-                        myTbl.VisibilityStartingHealth = myHealth
-
-                    end
-
-                elseif myTbl.VisibilityStartingHealth ~= nil and decayTime and decayTime < CurTime() then
-                    --print( myTbl.VisibilityStartingHealth, "a" )
-                    myTbl.VisibilityStartingHealth = nil
-
-                end
-                coroutine_yield()
-
-            end,
-            StartControlByPlayer = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                myTbl.IsSeeEnemy = true -- for stuff that relies on this being true, eg weapons
-                myTbl.NothingOrBreakableBetweenEnemy = true -- try disabling this, and using the hl2 rpg override, it checks it!
-
-            end,
-        },
-        -- look at enemies, barrels next to them, and shoot!
-        -- manage TERM_FISTS state
-        ["shooting_handler"] = {
-            StartsOnInitialize = true,
-            StopsWhenPlayerControlled = true,
-            BehaveUpdatePriority = function( self, data, interval )
-                local myTbl  = entMeta.GetTable( self )
-                local enemy = myTbl.GetEnemy( self )
-
-                if myTbl.IsFodder then
-                    coroutine_yield()
-
-                end
-
-                local wep = myTbl.GetActiveLuaWeapon( self, myTbl ) or myTbl.GetActiveWeapon( self )
-                -- edge case
-                if not IsValid( wep ) then
-                    if myTbl.TERM_FISTS then
-                        self:DoFists()
-                        return
-
-                    elseif IsValid( enemy ) and not ( myTbl.blockAimingAtEnemy and myTbl.blockAimingAtEnemy > CurTime() ) then
-                        myTbl.justLookAt( self, myTbl.LastEnemyShootPos )
-                        myTbl.lastShootingType = "noWeapon"
-
-                        return
-
-                    else
-                        return
-
-                    end
-                end
-
-                if myTbl.IsFodder then
-                    coroutine_yield()
-
-                end
-
-                -- held by a trap, break out
-                if myTbl.terminatorStucker and myTbl.BreakOutOfTrap( self, myTbl, wep ) then return end
-
-                -- handle looking around while pathing, with and without an enemy
-                local forcedToLook = myTbl.Term_LookAround( self, myTbl )
-                if forcedToLook then return end
-
-                local doShootingPrevent = myTbl.PreventShooting
-
-                coroutine_yield()
-                -- drop crap wep
-                if wep.terminatorCrappyWeapon == true and myTbl.TERM_FISTS then
-                    myTbl.DoFists( self )
-
-                elseif wepMeta.Clip1( wep ) <= 0 and wepMeta.GetMaxClip1( wep ) > 0 and not myTbl.IsReloadingWeapon then
-                    myTbl.WeaponReload( self )
-
-                -- allow us to not stop shooting at the witness player, glee
-                elseif IsValid( myTbl.OverrideShootAtThing ) and entMeta.Health( myTbl.OverrideShootAtThing ) > 0 then
-                    myTbl.shootAtEnemy( self, self:EntShootPos( myTbl.OverrideShootAtThing ) )
-                    myTbl.lastShootingType = "witnessPlayer"
+            end
+
+            local wep = myTbl.GetActiveLuaWeapon( self, myTbl ) or myTbl.GetActiveWeapon( self )
+            -- edge case
+            if not IsValid( wep ) then
+                if myTbl.TERM_FISTS then
+                    self:DoFists()
+                    return
 
                 elseif IsValid( enemy ) and not ( myTbl.blockAimingAtEnemy and myTbl.blockAimingAtEnemy > CurTime() ) then
+                    myTbl.justLookAt( self, myTbl.LastEnemyShootPos )
+                    myTbl.lastShootingType = "noWeapon"
+
+                    return
+
+                else
+                    return
+
+                end
+            end
+
+            if myTbl.IsFodder then
+                coroutine_yield()
+
+            end
+
+            -- held by a trap, break out
+            if myTbl.terminatorStucker and myTbl.BreakOutOfTrap( self, myTbl, wep ) then return end
+
+            -- handle looking around while pathing, with and without an enemy
+            local forcedToLook = myTbl.Term_LookAround( self, myTbl )
+            if forcedToLook then return end
+
+            local doShootingPrevent = myTbl.PreventShooting
+
+            coroutine_yield()
+            -- drop crap wep
+            if wep.terminatorCrappyWeapon == true and myTbl.TERM_FISTS then
+                myTbl.DoFists( self )
+
+            elseif wepMeta.Clip1( wep ) <= 0 and wepMeta.GetMaxClip1( wep ) > 0 and not myTbl.IsReloadingWeapon then
+                myTbl.WeaponReload( self )
+
+            -- allow us to not stop shooting at the witness player, glee
+            elseif IsValid( myTbl.OverrideShootAtThing ) and entMeta.Health( myTbl.OverrideShootAtThing ) > 0 then
+                myTbl.shootAtEnemy( self, self:EntShootPos( myTbl.OverrideShootAtThing ) )
+                myTbl.lastShootingType = "witnessPlayer"
+
+            elseif IsValid( enemy ) and not ( myTbl.blockAimingAtEnemy and myTbl.blockAimingAtEnemy > CurTime() ) then
+                coroutine_yield()
+                if not IsValid( enemy ) then return end
+
+                local wepRange = myTbl.GetWeaponRange( self, myTbl, wep )
+                local seeOrWeaponDoesntCare = wep.worksWithoutSightline
+                if myTbl.DontShootThroughProps then
+                    seeOrWeaponDoesntCare = myTbl.NothingOrBreakableBetweenEnemy
+
+                elseif not seeOrWeaponDoesntCare then
+                    seeOrWeaponDoesntCare = myTbl.IsSeeEnemy
+
+                end
+                if wep and myTbl.IsRangedWeapon( self, wep ) then
                     coroutine_yield()
                     if not IsValid( enemy ) then return end
 
-                    local wepRange = myTbl.GetWeaponRange( self, myTbl, wep )
-                    local seeOrWeaponDoesntCare = wep.worksWithoutSightline
-                    if myTbl.DontShootThroughProps then
-                        seeOrWeaponDoesntCare = myTbl.NothingOrBreakableBetweenEnemy
-
-                    elseif not seeOrWeaponDoesntCare then
-                        seeOrWeaponDoesntCare = myTbl.IsSeeEnemy
+                    local shootableVolatile
+                    if not doShootingPrevent and ( not myTbl.IsFodder and myTbl.HasBrains ) then
+                        shootableVolatile = myTbl.getShootableVolatile( self, myTbl, enemy )
 
                     end
-                    if wep and myTbl.IsRangedWeapon( self, wep ) then
-                        coroutine_yield()
-                        if not IsValid( enemy ) then return end
 
-                        local shootableVolatile
-                        if not doShootingPrevent and ( not myTbl.IsFodder and myTbl.HasBrains ) then
-                            shootableVolatile = myTbl.getShootableVolatile( self, myTbl, enemy )
+                    -- does the weapon know better than us?
+                    if wep.terminatorAimingFunc then
+                        if wep.worksWithoutSightline then
+                            doShootingPrevent = nil
 
                         end
+                        myTbl.shootAt( self, wep:terminatorAimingFunc(), doShootingPrevent )
+                        myTbl.lastShootingType = "aimingFuncRanged"
 
-                        -- does the weapon know better than us?
-                        if wep.terminatorAimingFunc then
-                            if wep.worksWithoutSightline then
-                                doShootingPrevent = nil
-
-                            end
-                            myTbl.shootAt( self, wep:terminatorAimingFunc(), doShootingPrevent )
-                            myTbl.lastShootingType = "aimingFuncRanged"
-
-                        elseif shootableVolatile and IsValid( shootableVolatile ) then
-                            myTbl.shootAt( self, myTbl.getBestPos( self, shootableVolatile ) )
-                            myTbl.lastShootingType = "shootVolatile"
-
-                        else
-                            local distToEnemy = myTbl.DistToEnemy
-                            if distToEnemy > wepRange and not myTbl.IsReallyAngry( self ) then -- too far, dont shoot
-                                doShootingPrevent = true
-
-                            end
-                            if myTbl.MaxRunningGunningDist and distToEnemy > myTbl.MaxRunningGunningDist and myTbl.m_Speed > myTbl.WalkSpeed + 5 then
-                                doShootingPrevent = true
-
-                            end
-                            if not seeOrWeaponDoesntCare then
-                                doShootingPrevent = true
-
-                            end
-                            local shootAtPos = myTbl.LastEnemyShootPos
-                            if myTbl.DistToEnemy < myTbl.CloseEnemyDistance then
-                                shootAtPos = myTbl.EntShootPos( self, enemy )
-
-                            end
-                            myTbl.shootAtEnemy( self, shootAtPos, doShootingPrevent )
-                            myTbl.lastShootingType = "normalRanged - " .. tostring( doShootingPrevent )
-
-                        end
-                    --melee
-                    elseif wep and myTbl.IsMeleeWeapon( self, wep ) then
-                        coroutine_yield()
-                        if not IsValid( enemy ) then return end
-
-                        local blockShoot = doShootingPrevent or true
-                        local meleeAtPos = myTbl.LastEnemyShootPos
-
-                        -- only swing if we see em and we're closeish
-                        if myTbl.DistToEnemy < wepRange * 1.5 and myTbl.IsSeeEnemy then
-                            blockShoot = nil
-                            meleeAtPos = myTbl.EntShootPos( self, enemy ) -- dont swing at the outdated LastEnemyShootPos
-
-                        -- if we're close, just swing
-                        elseif myTbl.DistToEnemy < wepRange * 0.9 then
-                            blockShoot = nil
-                            meleeAtPos = myTbl.EntShootPos( self, enemy )
-
-                        end
-
-                        myTbl.shootAtEnemy( self, meleeAtPos, blockShoot )
-                        myTbl.lastShootingType = "melee"
-
-                    end
-                else
-                    if not myTbl.IsReloadingWeapon and ( wepMeta.GetMaxClip1( wep ) > 0 ) and ( wepMeta.Clip1( wep ) < wepMeta.GetMaxClip1( wep ) / 2 ) then
-                        myTbl.WeaponReload( self )
-
-                    end
-                end
-                coroutine_yield()
-
-            end,
-            StartControlByPlayer = function( self, data )
-                self.PreventShooting = nil
-
-            end,
-        },
-        -- manage a cache of entities around us
-        -- very ratelimited on fodder enemies ( 12-24s between caches )
-        -- but an extremely useful cache to dip into, overall
-        ["awareness_handler"] = {
-            StartsOnInitialize = true,
-            BehaveUpdatePriority = function( self, data, interval )
-                local myTbl  = entMeta.GetTable( self )
-                local nextAware = myTbl.term_NextAwareness or 0
-                if nextAware > CurTime() then return end
-
-                myTbl.understandSurroundings( self, myTbl )
-
-            end,
-        },
-        -- it's really stuck!!!!!!!
-        -- background stuck check
-        -- tracks bot's position, if it's under a displacement
-        -- resets all motion tasks if necessary!
-        -- a task that stands still on purpose says so with RunTask( self, "NotReallyStuck" ), see NotReallyStuck below
-        ["reallystuck_handler"] = {
-            StartsOnInitialize = true,
-            OnStart = function( self, data )
-                data.historicPositions = {}
-                data.historicNavs = {}
-                data.historicStucks = {}
-                data.maybeUnderCount = 0
-                data.extremeUnstuckingUntil = 0
-                data.nextUnstuckGotoEscape = 0
-                data.freedomGotoPosSimple = nil
-                data.nextUnderDisplacementCheck = 0
-                data.quelledUntil = 0
-                data.quelledTime = 0
-
-            end,
-            -- "all is well, i want to be here"
-            -- say it every loop, on the line where you stand still
-            -- true if you might stand there forever, otherwise it stops working after notReallyStuckLimit in one spot
-            NotReallyStuck = function( self, data, forever )
-                -- a task that errors always comes back on a new coroutine
-                -- so hearing it twice from the same one means the task is really looping, not breaking right after
-                local thread = coroutine_running()
-                if not thread then return end
-                if thread ~= data.quellThread then
-                    data.quellThread = thread
-                    return
-
-                end
-                data.quelledUntil = CurTime() + 3 -- has to outlast a slow bot's loop
-                data.quelledForever = forever
-
-            end,
-            BehaveUpdatePriority = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local fodder = myTbl.IsFodder
-                if data.freedomGotoPosSimple and data.extremeUnstuckingUntil > CurTime() then -- try and unstuck without teleporting!
-                    local dist = self:GetPos():Distance2D( data.freedomGotoPosSimple )
-                    if dist < 150 then
-                        data.freedomGotoPosSimple = nil
-                        myTbl.KillAllTasksWith( self, "movement" )
-                        myTbl.StartTask( self, "movement_handler", nil, "reallystuck SUCCESS" )
-                        myTbl.RestartMotionCoroutine( self )
-                        return
+                    elseif shootableVolatile and IsValid( shootableVolatile ) then
+                        myTbl.shootAt( self, myTbl.getBestPos( self, shootableVolatile ) )
+                        myTbl.lastShootingType = "shootVolatile"
 
                     else
-                        if data.oldNavArea and data.oldNavArea ~= myTbl.GetCurrentNavArea( self, myTbl ) then -- we're doing something!
-                            myTbl.overrideVeryStuck = nil
-                            data.oldNavArea = nil
+                        local distToEnemy = myTbl.DistToEnemy
+                        if distToEnemy > wepRange and not myTbl.IsReallyAngry( self ) then -- too far, dont shoot
+                            doShootingPrevent = true
 
                         end
+                        if myTbl.MaxRunningGunningDist and distToEnemy > myTbl.MaxRunningGunningDist and myTbl.m_Speed > myTbl.WalkSpeed + 5 then
+                            doShootingPrevent = true
 
-                        myTbl.GotoPosSimple( self, myTbl, data.freedomGotoPosSimple, 0 )
-                        self.nextNewPath = CurTime() + 0.5
+                        end
+                        if not seeOrWeaponDoesntCare then
+                            doShootingPrevent = true
+
+                        end
+                        local shootAtPos = myTbl.LastEnemyShootPos
+                        if myTbl.DistToEnemy < myTbl.CloseEnemyDistance then
+                            shootAtPos = myTbl.EntShootPos( self, enemy )
+
+                        end
+                        myTbl.shootAtEnemy( self, shootAtPos, doShootingPrevent )
+                        myTbl.lastShootingType = "normalRanged - " .. tostring( doShootingPrevent )
 
                     end
-                elseif data.freedomGotoPosSimple then
+                --melee
+                elseif wep and myTbl.IsMeleeWeapon( self, wep ) then
+                    coroutine_yield()
+                    if not IsValid( enemy ) then return end
+
+                    local blockShoot = doShootingPrevent or true
+                    local meleeAtPos = myTbl.LastEnemyShootPos
+
+                    -- only swing if we see em and we're closeish
+                    if myTbl.DistToEnemy < wepRange * 1.5 and myTbl.IsSeeEnemy then
+                        blockShoot = nil
+                        meleeAtPos = myTbl.EntShootPos( self, enemy ) -- dont swing at the outdated LastEnemyShootPos
+
+                    -- if we're close, just swing
+                    elseif myTbl.DistToEnemy < wepRange * 0.9 then
+                        blockShoot = nil
+                        meleeAtPos = myTbl.EntShootPos( self, enemy )
+
+                    end
+
+                    myTbl.shootAtEnemy( self, meleeAtPos, blockShoot )
+                    myTbl.lastShootingType = "melee"
+
+                end
+            else
+                if not myTbl.IsReloadingWeapon and ( wepMeta.GetMaxClip1( wep ) > 0 ) and ( wepMeta.Clip1( wep ) < wepMeta.GetMaxClip1( wep ) / 2 ) then
+                    myTbl.WeaponReload( self )
+
+                end
+            end
+            coroutine_yield()
+
+        end,
+        StartControlByPlayer = function( self, data )
+            self.PreventShooting = nil
+
+        end,
+    },
+    -- manage a cache of entities around us
+    -- very ratelimited on fodder enemies ( 12-24s between caches )
+    -- but an extremely useful cache to dip into, overall
+    ["awareness_handler"] = {
+        StartsOnInitialize = true,
+        BehaveUpdatePriority = function( self, data, interval )
+            local myTbl  = entMeta.GetTable( self )
+            local nextAware = myTbl.term_NextAwareness or 0
+            if nextAware > CurTime() then return end
+
+            myTbl.understandSurroundings( self, myTbl )
+
+        end,
+    },
+    -- it's really stuck!!!!!!!
+    -- background stuck check
+    -- tracks bot's position, if it's under a displacement
+    -- resets all motion tasks if necessary!
+    -- a task that stands still on purpose says so with RunTask( self, "NotReallyStuck" ), see NotReallyStuck below
+    ["reallystuck_handler"] = {
+        StartsOnInitialize = true,
+        OnStart = function( self, data )
+            data.historicPositions = {}
+            data.historicNavs = {}
+            data.historicStucks = {}
+            data.maybeUnderCount = 0
+            data.extremeUnstuckingUntil = 0
+            data.nextUnstuckGotoEscape = 0
+            data.freedomGotoPosSimple = nil
+            data.nextUnderDisplacementCheck = 0
+            data.quelledUntil = 0
+            data.quelledTime = 0
+
+        end,
+        -- "all is well, i want to be here"
+        -- say it every loop, on the line where you stand still
+        -- true if you might stand there forever, otherwise it stops working after notReallyStuckLimit in one spot
+        NotReallyStuck = function( self, data, forever )
+            -- a task that errors always comes back on a new coroutine
+            -- so hearing it twice from the same one means the task is really looping, not breaking right after
+            local thread = coroutine_running()
+            if not thread then return end
+            if thread ~= data.quellThread then
+                data.quellThread = thread
+                return
+
+            end
+            data.quelledUntil = CurTime() + 3 -- has to outlast a slow bot's loop
+            data.quelledForever = forever
+
+        end,
+        BehaveUpdatePriority = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local fodder = myTbl.IsFodder
+            if data.freedomGotoPosSimple and data.extremeUnstuckingUntil > CurTime() then -- try and unstuck without teleporting!
+                local dist = self:GetPos():Distance2D( data.freedomGotoPosSimple )
+                if dist < 150 then
                     data.freedomGotoPosSimple = nil
                     myTbl.KillAllTasksWith( self, "movement" )
-                    myTbl.StartTask( self, "movement_handler", nil, "reallystuck partial FAIL" )
+                    myTbl.StartTask( self, "movement_handler", nil, "reallystuck SUCCESS" )
                     myTbl.RestartMotionCoroutine( self )
+                    return
+
+                else
+                    if data.oldNavArea and data.oldNavArea ~= myTbl.GetCurrentNavArea( self, myTbl ) then -- we're doing something!
+                        myTbl.overrideVeryStuck = nil
+                        data.oldNavArea = nil
+
+                    end
+
+                    myTbl.GotoPosSimple( self, myTbl, data.freedomGotoPosSimple, 0 )
+                    self.nextNewPath = CurTime() + 0.5
+
+                end
+            elseif data.freedomGotoPosSimple then
+                data.freedomGotoPosSimple = nil
+                myTbl.KillAllTasksWith( self, "movement" )
+                myTbl.StartTask( self, "movement_handler", nil, "reallystuck partial FAIL" )
+                myTbl.RestartMotionCoroutine( self )
+
+            end
+
+            -- bots that can't move are never stuck, and don't pay for the checks
+            if myTbl.ReallyStuckDisable or myTbl.MoveSpeed <= 0 or myTbl.AccelerationSpeed <= 0 then return end
+
+            -- a trap caught us, that hurts even if it did no damage
+            local trap = myTbl.terminatorStucker
+            if trap ~= data.caughtByTrap then
+                data.caughtByTrap = trap
+                if IsValid( trap ) then
+                    myTbl.MarkHazardousAreas( self, 100 )
+
+                end
+            end
+
+            coroutine_yield()
+
+            local nextCache = data.nextCache or 0
+            if nextCache < CurTime() then -- heavy staggered checks
+                data.nextCache = CurTime() + 1
+
+                local myPos = self:GetPos()
+                local currentNav = navmesh.GetNearestNavArea( myPos, false, 50, false, false, -2 ) -- pretty tight criteria
+                local size = 80
+
+                --debugoverlay.Cross( myPos, 10, 10, Color( 255,255,255 ), true )
+
+                local noNav = myTbl.loco:IsOnGround() and ( not IsValid( currentNav ) or #currentNav:GetAdjacentAreas() <= 0 )
+                local doAddCount = 1
+
+                if noNav then -- more likely to be stuck!
+                    doAddCount = doAddCount * 4 -- 20s to fill up, not 80
+                    if not terminator_Extras.IsLivePatching then
+                        self:TryGeneratingAreas()
+
+                    end
+                end
+                if myTbl.isUnstucking then
+                    doAddCount = doAddCount * 2
 
                 end
 
-                -- bots that can't move are never stuck, and don't pay for the checks
-                if myTbl.ReallyStuckDisable or myTbl.MoveSpeed <= 0 or myTbl.AccelerationSpeed <= 0 then return end
+                local quelled = isQuelled( self, myTbl, data, myPos, currentNav )
 
-                -- a trap caught us, that hurts even if it did no damage
-                local trap = myTbl.terminatorStucker
-                if trap ~= data.caughtByTrap then
-                    data.caughtByTrap = trap
-                    if IsValid( trap ) then
-                        myTbl.MarkHazardousAreas( self, 100 )
+                if myPos and not quelled then
+                    for _ = 1, doAddCount do
+                        table.insert( data.historicPositions, 1, myPos )
+
+                    end
+                end
+                if currentNav and not quelled then
+                    for _ = 1, doAddCount do
+                        table.insert( data.historicNavs, 1, currentNav )
 
                     end
                 end
 
                 coroutine_yield()
 
-                local nextCache = data.nextCache or 0
-                if nextCache < CurTime() then -- heavy staggered checks
-                    data.nextCache = CurTime() + 1
+                local stuck = nil
+                local sortaStuck = nil
+                local overrideStuck = myTbl.overrideVeryStuck
 
-                    local myPos = self:GetPos()
-                    local currentNav = navmesh.GetNearestNavArea( myPos, false, 50, false, false, -2 ) -- pretty tight criteria
-                    local size = 80
+                local nextDisplacementCheck = data.nextUnderDisplacementCheck
+                if nextDisplacementCheck < CurTime() then
+                    local checkInterval = fodder and 15 or 5
+                    data.nextUnderDisplacementCheck = CurTime() + checkInterval
+                    local isUnderDisplacement, maybeUnderDisplacement = self:IsUnderDisplacement()
 
-                    --debugoverlay.Cross( myPos, 10, 10, Color( 255,255,255 ), true )
+                    if isUnderDisplacement then
+                        data.maybeUnderCount = data.maybeUnderCount + 3
 
-                    local noNav = myTbl.loco:IsOnGround() and ( not IsValid( currentNav ) or #currentNav:GetAdjacentAreas() <= 0 )
-                    local doAddCount = 1
+                    elseif maybeUnderDisplacement then
+                        data.maybeUnderCount = data.maybeUnderCount + 1
 
-                    if noNav then -- more likely to be stuck!
-                        doAddCount = doAddCount * 4 -- 20s to fill up, not 80
-                        if not terminator_Extras.IsLivePatching then
-                            self:TryGeneratingAreas()
-
-                        end
-                    end
-                    if myTbl.isUnstucking then
-                        doAddCount = doAddCount * 2
+                    else
+                        data.maybeUnderCount = 0
 
                     end
+                end
 
-                    local quelled = isQuelled( self, myTbl, data, myPos, currentNav )
+                local underDisplacementThresh = fodder and 3 or 6
 
-                    if myPos and not quelled then
-                        for _ = 1, doAddCount do
-                            table.insert( data.historicPositions, 1, myPos )
+                local underDisplacement = data.maybeUnderCount >= underDisplacementThresh
 
-                        end
-                    end
-                    if currentNav and not quelled then
-                        for _ = 1, doAddCount do
-                            table.insert( data.historicNavs, 1, currentNav )
-
-                        end
-                    end
-
+                if not quelled and #data.historicPositions > size then -- we built up a stack of historic positions, use them to determine if we're stuck!
                     coroutine_yield()
 
-                    local stuck = nil
-                    local sortaStuck = nil
-                    local overrideStuck = myTbl.overrideVeryStuck
+                    -- newest is first, drop the oldest
+                    while #data.historicPositions > size do
+                        table.remove( data.historicPositions )
 
-                    local nextDisplacementCheck = data.nextUnderDisplacementCheck
-                    if nextDisplacementCheck < CurTime() then
-                        local checkInterval = fodder and 15 or 5
-                        data.nextUnderDisplacementCheck = CurTime() + checkInterval
-                        local isUnderDisplacement, maybeUnderDisplacement = self:IsUnderDisplacement()
-
-                        if isUnderDisplacement then
-                            data.maybeUnderCount = data.maybeUnderCount + 3
-
-                        elseif maybeUnderDisplacement then
-                            data.maybeUnderCount = data.maybeUnderCount + 1
-
-                        else
-                            data.maybeUnderCount = 0
-
-                        end
                     end
-
-                    local underDisplacementThresh = fodder and 3 or 6
-
-                    local underDisplacement = data.maybeUnderCount >= underDisplacementThresh
-
-                    if not quelled and #data.historicPositions > size then -- we built up a stack of historic positions, use them to determine if we're stuck!
-                        coroutine_yield()
-
-                        -- newest is first, drop the oldest
-                        while #data.historicPositions > size do
-                            table.remove( data.historicPositions )
-
-                        end
-                        while #data.historicNavs > size do
-                            table.remove( data.historicNavs )
-
-                        end
-
-                        -- start with assuming its true
-                        stuck = true
-                        sortaStuck = #data.historicNavs >= size or nil -- off the navmesh there's nothing to compare
-
-                        for _, historicPos in ipairs( data.historicPositions ) do
-                            local distSqr = myPos:DistToSqr( historicPos )
-                            --debugoverlay.Line( myPos, historicPos, 1, color_white, true )
-                            if SqrDistGreaterThan( distSqr, 15 ) then
-                                stuck = nil
-                                break
-
-                            end
-                        end
-                        -- false if we haven't been here for x long
-                        for _, historicNav in ipairs( data.historicNavs ) do
-                            if historicNav ~= currentNav then
-                                sortaStuck = nil
-                                break
-
-                            end
-                        end
-                    end
-
-                    -- instant unstuck check if we're REALLY off the navmesh, wanting to be here is no excuse
-                    -- 10 samples, so walking to freedom gets a few seconds before this fires again
-                    if noNav and not stuck and ( quelled or #data.historicPositions > 10 ) and not self:PathIsValid() and not navmesh.GetNearestNavArea( myPos, false, 200, false, false, -2 ) then
-                        stuck = true
+                    while #data.historicNavs > size do
+                        table.remove( data.historicNavs )
 
                     end
 
-                    coroutine_yield()
-
-                    -- i have been in the same EXACT spot for S I Z E seconds
-                    if stuck or sortaStuck or underDisplacement or overrideStuck then
-                        self:ReallyAnger( 60 )
-
-                        myTbl.overrideVeryStuck = nil
-                        local distToEnemy = 0
-                        local enemyPos = self:GetPos()
-                        if IsValid( self:GetEnemy() ) then
-                            distToEnemy = myTbl.DistToEnemy
-                            enemyPos = myTbl.EnemyLastPos or self:GetEnemy():GetPos()
-
-                        end
-
-                        local freedomPos
-
-                        local nearestNavArea = navmesh.GetNearestNavArea( self:GetPos(), false, 10000, false, true, 2 )
-
-                        local myShootPos = self:GetShootPos()
-                        local maxs = Vector( 3000, 3000, 3000 )
-                        local bestDist = math.huge
-                        local wasVisible
-                        local areasFoundAt = SysTime()
-                        for _, area in ipairs( navmesh.FindInBox( myPos + maxs, myPos + -maxs ) ) do -- try and find a good freedomPos
-                            if area == nearestNavArea then continue end -- TOO CLOSE, won't unstuck us
-                            coroutine_yield() -- TODO; heavy yield
-                            if not terminator_Extras.fastAreaIsValid( area, areasFoundAt ) then continue end
-
-                            local areasCenter = area:GetCenter()
-
-                            if areasCenter:Distance( enemyPos ) < distToEnemy then continue end -- dont unstuck us closer to the enemy
-                            local distToMe = areasCenter:Distance( myPos )
-
-                            if not freedomPos then -- always pick some area
-                                freedomPos = areasCenter
-
-                            elseif not wasVisible and distToMe < bestDist then
-                                bestDist = distToMe
-                                freedomPos = areasCenter
-
-                            elseif distToMe < bestDist and area:IsVisible( myShootPos ) then -- perfect candidate, pick this one!
-                                wasVisible = true
-                                bestDist = distToMe
-                                freedomPos = areasCenter
-
-                            end
-                        end
-
-                        --debugoverlay.Cross( freedomPos, 100, 20, Color( 255, 0, 0 ), true )
-                        --print( self:GetCreationID(), "bigunstuck ", stuck, sortastuck, underDisplacement, overrideStuck, noNavAndNotStaring )
-
-                        local extremeStuck = underDisplacement or not freedomPos
-                        local canGotoEscape = data.nextUnstuckGotoEscape < CurTime() and data.extremeUnstuckingUntil < CurTime()
-
-                        -- teleports us to the unstuck position if we dont see an enemy and we've tried walking there
-                        if not myTbl.IsSeeEnemy and extremeUnstucking:GetBool() and ( extremeStuck or not canGotoEscape ) then
-                            data.extremeUnstuckingUntil = 0
-                            data.freedomGotoPosSimple = nil
-                            data.oldNavArea = nil
-                            if freedomPos then -- teleport us there
-                                coroutine_yield()
-
-                                terminator_Extras.TeleportTermTo( self, freedomPos )
-                                self:InvalidatePath( "i was hard unstucked! bailing path. 1" )
-                                myTbl.loco:SetVelocity( vec_zero )
-                                myTbl.loco:ClearStuck()
-
-                            end
-
-                            self:KillAllTasksWith( "movement" )
-                            myTbl.StartTask( self, "movement_handler", nil, "reallystuck AFTER TELEPORT" )
-
-                        -- walk to the freedomPos instead
-                        elseif data.extremeUnstuckingUntil < CurTime() then
-                            coroutine_yield()
-
-                            if not freedomPos then -- fallback
-                                local offset = VectorRand()
-                                offset = offset * Vector( 1, 1, 0.5 ) -- flatten the vec
-                                offset:Normalize()
-
-                                freedomPos = self:GetPos() + offset * math.random( 300, 600 )
-
-                            end
-
-                            data.nextUnstuckGotoEscape = CurTime() + 80 -- if the walk to freedomPos finishes, but we're still stuck, do the teleporting
-                            data.freedomGotoPosSimple = freedomPos
-                            data.extremeUnstuckingUntil = CurTime() + 10 -- try and walk to the freedomPos for this long
-                            data.oldNavArea = currentNav
-                            data.nextCache = CurTime() + 5
-
-                            self:KillAllTasksWith( "movement" ) -- jump us out of any infinite loops
-
-                        end
-
-                        data.nextUnderDisplacementCheck = 0 -- CHECK NOW!
-
-                        data.historicPositions = {}
-                        data.historicNavs = {}
-
-                    end
-                end
-            end,
-        },
-        -- tell our buddies on the same .isTerminatorHunterChummy "team", in a radius of .InformRadius, about our shared enemies!
-        -- see terminator_sharedbrain/sv_inform.lua, what it does when it's told is ENT:ReceiveInform
-        ["inform_handler"] = terminator_Extras.SharedBrain.InformHandler,
-        ["trancebreaking_handler"] = {
-            StartsOnInitialize = true,
-            OnStart = function( self, data )
-                data.nextBreak = CurTime() + 15
-
-            end,
-            OnDamaged = function( self, data, dmg )
-                if dmg:GetDamage() <= 1 then return end
-                if self:IsControlledByPlayer() then return end
-
-                local cur = CurTime()
-                if data.nextBreak > cur then return end
-
-                local myTbl = entMeta.GetTable( self )
-                local busy, busyFor = myTbl.IsBusyBuildingPath( self, myTbl )
-                if not busy then return end
-                if busyFor <= 3 then return end
-
-                data.nextBreak = cur + 8
-
-                myTbl.KillAllTasksWith( self, "movement" )
-                if self:HasTask( "movement_backthehellup" ) then
-                    local quitDist = myTbl.DistToEnemy + ( myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.5 )
-                    myTbl.StartTask( self, "movement_backthehellup", { DistToQuit = quitDist }, "i was in a trance, im gonna back up!" )
-
-                else
-                    myTbl.StartTask( self, "movement_handler", nil, "i was in a trance, overthinking a path!" )
-
-                end
-                myTbl.RestartMotionCoroutine( self )
-
-            end,
-        },
-        -- generic "idle" state task
-        -- tasks will shunt the brain here if they don't have any specific behaviour they want the bot to do next
-        ["movement_handler"] = {
-            StartsOnInitialize = true,
-            BehaveUpdateMotion = function( self, data, interval )
-                local myTbl  = entMeta.GetTable( self )
-                if not myTbl.nextNewPathIsGood( self ) then
-                    local enem = myTbl.GetEnemy( self )
-                    if IsValid( enem ) and self:EnemyIsLethalInMelee() then
-                        myTbl.TaskComplete( self, "movement_handler" )
-                        myTbl.StartTask( self, "movement_backthehellup", "wait, but im SCARED!" )
-
-                    else
-                        myTbl.TaskComplete( self, "movement_handler" )
-                        myTbl.StartTask( self, "movement_wait", { time = math.abs( myTbl.nextNewPath - CurTime() ) }, "wait..." )
-
-                    end
-                    return
-
-                elseif IsValid( myTbl.Target ) then
-                    myTbl.TaskComplete( self, "movement_handler" )
-                    myTbl.StartTask( self, "movement_followtarget", "something wants me to follow a target!" )
-
-                elseif myTbl.term_WaitingForEnemy then
-                    myTbl.TaskComplete( self, "movement_handler" )
-                    myTbl.StartTask( self, "movement_waitforenemy", nil, "wait... ( for enemy )" )
-                    return
-
-                else
-                    local canWep, potentialWep = myTbl.canGetWeapon( self )
-                    if IsValid( myTbl.GetEnemy( self ) ) and myTbl.EnemyAcquired( self, "movement_handler" ) then
-                        return
-
-                    elseif myTbl.forcedCheckPositions and table.Count( myTbl.forcedCheckPositions ) >= 1 then
-                        myTbl.TaskComplete( self, "movement_handler" )
-                        myTbl.StartTask( self, "movement_approachforcedcheckposition", nil, "i should check that spot" )
-                        return
-
-                    elseif canWep and myTbl.getTheWeapon( self, "movement_handler", potentialWep ) then
-                        return
-
-                    else
-                        local wep = myTbl.GetWeapon( self )
-                        if myTbl.WeaponIsPlacable( self, wep ) then
-                            myTbl.TaskComplete( self, "movement_handler" )
-                            myTbl.StartTask( self, "movement_placeweapon", nil, "i can place this" )
-                            return
-
-                        elseif myTbl.CanBashLockedDoor( self, entMeta.GetPos( self ), 500 ) then
-                            if not myTbl.BashLockedDoor( self, "movement_handler" ) then
-                                myTbl.TaskComplete( self, "movement_handler" )
-                                myTbl.StartTask( self, "movement_inertia", { Want = math.random( 1, 3 ) }, "failed to bash door" )
-
-                            end
-                            return
-
-                        elseif myTbl.beatupVehicleIfWeCan( self, "movement_handler" ) then
-                            return
-
-                        elseif IsValid( myTbl.awarenessUnknown[1] ) then
-                            if math.random( 0, 100 ) > 15 then
-                                myTbl.TaskComplete( self, "movement_handler" )
-                                myTbl.StartTask( self, "movement_understandobject", nil, "im curious" )
-                                return
-
-                            else
-                                myTbl.TaskComplete( self, "movement_handler" )
-                                myTbl.StartTask( self, "movement_biginertia", { Want = math.random( 2, 4 ), blockUnderstanding = true }, "i was curious, but i want to go somewhere else" )
-                                return
-
-                            end
-                        else
-                            myTbl.TaskComplete( self, "movement_handler" )
-                            myTbl.StartTask( self, "movement_inertia", { Want = math.random( 1, 3 ) }, "nothing better to do" )
-                            return
-
-                        end
-                    end
-                end
-            end,
-        },
-        -- wait in one spot for a set amount of time!
-        ["movement_wait"] = {
-            OnStart = function( self, data )
-                data.time = CurTime() + ( data.time or math.Rand( 0.1, 0.2 ) )
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or nil
-
-            end,
-            BehaveUpdateMotion = function( self, data, interval )
-                if CurTime() >= data.time then
-                    self:TaskComplete( "movement_wait" )
-                    self:StartTask( data.AfterwardsTask, data.AfterwardsTaskData, "all done waiting" )
-
-                end
-            end,
-        },
-        -- do nothing at all until we see an enemy!
-        -- basically an ambush task
-        ["movement_waitforenemy"] = {
-            OnStart = function( self, data )
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or nil
-
-            end,
-            BehaveUpdateMotion = function( self, data, interval )
-                if not self.IsSeeEnemy then
-                    self:RunTask( "NotReallyStuck", true ) -- ambushes wait as long as it takes
-                    return
-
-                end
-
-                self.term_WaitingForEnemy = nil
-                self:StartTask( data.AfterwardsTask, data.AfterwardsTaskData, "spotted enemy!" )
-
-            end,
-        },
-        -- follow behind self.Target, if it's a valid entity
-        -- tries to get within self.TargetFollowDist distance of it
-        ["movement_followtarget"] = {
-            OnStart = function( self, data )
-                data.CurrentTaskGoalPos = nil
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local target = myTbl.Target
-                local targetFollowDist = myTbl.TargetFollowDist or 75
-
-                if not IsValid( target ) then
-                    myTbl.TaskFail( self, "movement_followtarget" )
-                    myTbl.StartTask( self, "movement_handler", "the target is no more :(" )
-                    return
-
-                end
-
-                local farEnoughToFollow = self:GetRangeTo( target ) > targetFollowDist
-
-                if farEnoughToFollow then
-                    data.CurrentTaskGoalPos = entMeta.GetPos( target )
-
-                end
-
-                if myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos ) then
-                    myTbl.InvalidatePath( self, "new followtarget path" )
-                    myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
-
-                    if not myTbl.primaryPathIsValid( self ) then
-                        myTbl.TaskFail( self, "movement_followtarget" )
-                        myTbl.StartTask( self, "movement_handler", "the target is unreachable" )
-                        return
-
-                    end
-                end
-
-                if farEnoughToFollow then
-                    myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local targetFollowDist = myTbl.TargetFollowDist or 75
-                local length = self:MyPathLength() or 0
-                return length > targetFollowDist and self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- gotopossimple to some position on a nearby area that's farther away from the enemy
-        -- a cheap, reliable, no A* way to get the hell out of there!
-        ["movement_backthehellup"] = {
-            OnStart = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local distToEnemy = myTbl.DistToEnemy
-                local duelEnemyDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
-                data.DistToQuit = data.DistToQuit or math.max( duelEnemyDist, distToEnemy + duelEnemyDist * 0.5 )
-                data.BackupUntil = data.BackupUntil or CurTime() + 2
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or nil
-
-                data.CurrentTaskGoalPos = nil
-                data.OldDistToEnemy = distToEnemy
-                data.LastSawFrom = myTbl.GetShootPos( self )
-                data.BackedUpAreaCounts = {}
-                myTbl.InvalidatePath( self, "we gotta back the hell up" )
-
-                data.KeepMoving = keepBackingUp( data, function( meTbl ) return meTbl.LastEnemyShootPos end )
-
-                data.StartingEnemy = nil
-                data.StartingEnemyHealth = 0
-
-                local enemy = myTbl.GetEnemy( self )
-                if not IsValid( enemy ) then return end
-
-                data.StartingEnemy = enemy
-                data.StartingEnemyHealth = enemy:Health()
-
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                if not IsValid( myNav ) then
-                    myTbl.overrideVeryStuck = true
-                    self:TaskComplete( "movement_backthehellup" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i dont know where i am!" )
-
-                    return
-
-                end
-                local myPos = entMeta.GetPos( self )
-                local myShoot = myTbl.GetShootPos( self )
-                local goodEnemy
-                local enemy = myTbl.GetEnemy( self )
-                local distToEnemy = myTbl.DistToEnemy
-                local enemysShoot = myTbl.LastEnemyShootPos
-                local lastSawFrom = data.LastSawFrom
-                local backupFrom = myTbl.IsSeeEnemy and enemysShoot or lastSawFrom
-                local currEnemysHealth
-                local awayFromScaryEnemy
-
-                if IsValid( enemy ) then
-                    currEnemysHealth = entMeta.Health( enemy )
-                    goodEnemy = currEnemysHealth > 0
-                    enemysShoot = myTbl.EntShootPos( self, enemy )
-
-                    if myTbl.IsSeeEnemy then
-                        data.LastSawFrom = myShoot
-
-                    end
-
-                    awayFromScaryEnemy = ( currEnemysHealth < data.StartingEnemyHealth / 2 )
-                    if awayFromScaryEnemy then
-                        awayFromScaryEnemy = not IsValid( data.StartingEnemy ) or myPos:Distance( data.StartingEnemy:GetPos() ) > data.DistToQuit
-
-                    end
-                end
-
-                local tooCloseToThem
-                if myTbl.HasBrains then
-                    tooCloseToThem = distToEnemy < data.OldDistToEnemy * 0.9
-                    data.OldDistToEnemy = distToEnemy
-
-                end
-
-                local needsNewBackupPos = tooCloseToThem or not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
-                if goodEnemy and needsNewBackupPos then
-                    local picked = pickBackupGoal( self, myTbl, {
-                        data = data,
-                        myNav = myNav,
-                        backupFrom = backupFrom,
-                        threats = myTbl.GetNearbyThreats( self, myTbl, enemy, data.DistToQuit ),
-                        breakLOSPast = myTbl.HasBrains and distToEnemy or nil,
-                    } )
-                    if not picked then
-                        myTbl.TaskFail( self, "movement_backthehellup" )
-                        myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
-                        return
-
-                    end
-                end
-
-                if data.CurrentTaskGoalPos then
-                    coroutine_yield()
-                    myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
-
-                end
-
-                -- if we have a holstered weapon, consider pulling it out!
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_backthehellup", potentialWep ) then
-                    return
-
-                end
-
-                if data.BackupUntil > CurTime() then return end
-
-                if not myTbl.IsSeeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 3 then
-                    self:TaskComplete( "movement_backthehellup" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "no more enemy to backup from" )
-
-                elseif distToEnemy > data.DistToQuit then
-                    self:TaskComplete( "movement_backthehellup" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got far enough from my enemy!" )
-
-                elseif awayFromScaryEnemy then
-                    self:TaskComplete( "movement_backthehellup" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "current enemy has less than half health of the starting enemy" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-        },
-        -- like movement_backthehellup, but backs away from data.BackupFromPos instead of the current enemy
-        -- caller supplies data.BackupFromPos ( vector ), and usually data.DistToQuit
-        ["movement_backthehellup_frompos"] = {
-            OnStart = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                data.BackupFromPos = data.BackupFromPos or nil
-                data.BackupFromEnt = data.BackupFromEnt or nil 
-                data.DistToQuit = data.DistToQuit or 1000
-                data.BackupUntil = data.BackupUntil or CurTime() + 2
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or nil
-                if data.NormalBackupIfEnemy == nil then data.NormalBackupIfEnemy = true end
-
-                data.WasValidEnt = IsValid( data.BackupFromEnt )
-                data.CurrentTaskGoalPos = nil
-                data.BackedUpAreaCounts = {}
-                myTbl.InvalidatePath( self, "we gotta back the hell up" )
-
-                data.KeepMoving = keepBackingUp( data, function() return data.BackupFromPos end )
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl  = entMeta.GetTable( self )
-                local backupFrom = data.BackupFromPos
-                if not backupFrom then
-                    ErrorNoHalt( "movement_backthehellup_frompos: data.BackupFromPos is nil\n" )
-                    self:TaskComplete( "movement_backthehellup_frompos" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "no position to back up from" )
-
-                    return
-
-                end
-
-                if data.WasValidEnt and not IsValid( data.BackupFromEnt ) then
-                    self:TaskComplete( "movement_backthehellup_frompos" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "nothing to back up from anymore" )
-                    return
-
-                end
-
-                if myTbl.IsSeeEnemy and data.NormalBackupIfEnemy then
-                    self:TaskComplete( "movement_backthehellup_frompos" )
-                    myTbl.StartTask( self, "movement_backthehellup", {
-                        DistToQuit = data.DistToQuit,
-                        AfterwardsTask = data.AfterwardsTask,
-                        AfterwardsTaskData = data.AfterwardsTaskData,
-                    }, "i can see the enemy, back up from them instead" )
-
-                    return
-
-                end
-
-                local myNav = myTbl.GetCurrentNavArea( self, myTbl )
-                if not IsValid( myNav ) then
-                    myTbl.overrideVeryStuck = true
-                    self:TaskComplete( "movement_backthehellup_frompos" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i dont know where i am!" )
-
-                    return
-
-                end
-                local myPos = entMeta.GetPos( self )
-                local myShoot = myTbl.GetShootPos( self )
-
-                local needsNewBackupPos = not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
-                if needsNewBackupPos then
-                    local picked = pickBackupGoal( self, myTbl, {
-                        data = data,
-                        myNav = myNav,
-                        backupFrom = backupFrom,
-                        threats = myTbl.GetNearbyThreats( self, myTbl, data.BackupFromEnt, data.DistToQuit ),
-                        breakLOSPast = 0,
-                    } )
-                    if not picked then
-                        myTbl.TaskFail( self, "movement_backthehellup_frompos" )
-                        myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
-                        return
-
-                    end
-                end
-
-                if data.CurrentTaskGoalPos then
-                    coroutine_yield()
-                    myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
-
-                end
-
-                -- if we have a holstered weapon, consider pulling it out!
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_backthehellup_frompos", potentialWep ) then
-                    return
-
-                end
-
-                if data.BackupUntil > CurTime() then return end
-
-                if myShoot:Distance( backupFrom ) > data.DistToQuit then
-                    self:TaskComplete( "movement_backthehellup_frompos" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got far enough from the position!" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-        },
-        -- path to an area, then start data.AfterwardsTask
-        -- self:StartTask( "movement_gotoarea", { Area = someArea, GiveUpAfter = 5 }, "i want to go there" )
-        -- caller supplies data.Area ( CNavArea ), or data.Pos ( vector ) for a spot that isn't the area's center
-        -- check self:areaIsReachable( area ) before starting this, it errors on areas we already know we can't reach
-        -- optional data.OnFailTask, started if anything other than arriving happens, falls back to data.AfterwardsTask
-        -- optional data.LookAhead, face along the path even while we can see our enemy
-        -- optional data.LeapAlongPath, .Term_Leaps bots leap ahead down the path when they can, for getting away fast
-        ["movement_gotoarea"] = {
-            OnStart = function( self, data )
-                data.GiveUpTime = CurTime() + ( data.GiveUpAfter or 15 )
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or nil
-
-                if not data.OnFailTask then
-                    data.OnFailTask = data.AfterwardsTask
-                    data.OnFailTaskData = data.AfterwardsTaskData
-
-                end
-
-                if IsValid( data.Area ) then
-                    data.Pos = data.Pos or data.Area:GetCenter()
-
-                elseif data.Pos then
-                    data.Area = terminator_Extras.getNearestPosOnNav( data.Pos ).area
-
-                end
-
-                if IsValid( data.Area ) and not self:areaIsReachable( data.Area ) then
-                    error( "movement_gotoarea: started towards an area this bot already remembers as unreachable. Check self:areaIsReachable( area ) before starting this task!" )
-
-                end
-
-                if not self.isUnstucking then
-                    self:InvalidatePath( "new gotoarea path" )
-
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local myTbl = entMeta.GetTable( self )
-                local goal = data.Pos
-                if not goal then
-                    ErrorNoHaltWithStack( "movement_gotoarea: needs data.Area or data.Pos\n" )
-                    myTbl.TaskFail( self, "movement_gotoarea" )
-                    myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "i had nowhere to go" )
-                    return
-
-                end
-
-                -- navmesh can be edited/regenerated under us
-                if data.Area and not IsValid( data.Area ) then
-                    myTbl.TaskFail( self, "movement_gotoarea" )
-                    myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "the area i was going to is gone" )
-                    return
-
-                end
-
-                if data.GiveUpTime < CurTime() then
-                    myTbl.TaskFail( self, "movement_gotoarea" )
-                    myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "ive spent too long trying to get there" )
-                    return
-
-                end
-
-                if myTbl.primaryPathInvalidOrOutdated( self, goal ) then
-                    myTbl.InvalidatePath( self, "gotoarea repath" )
-                    myTbl.SetupPathShell( self, goal )
-
-                    if not myTbl.primaryPathIsValid( self ) then
-                        myTbl.TaskFail( self, "movement_gotoarea" )
-                        myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "my path there failed" )
-                        return
-
-                    end
-                end
-
-                if data.LeapAlongPath and myTbl.TryLeapAlongPath( self, myTbl, data ) then return end
-
-                local result = myTbl.ControlPath2( self, data.LookAhead or not myTbl.IsSeeEnemy )
-                if data.LookAhead then
-                    myTbl.blockAimingAtEnemy = CurTime() + 0.25 -- the aim handler turns us back to the enemy otherwise
-
-                end
-                if result == true then
-                    myTbl.TaskComplete( self, "movement_gotoarea" )
-                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got there" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- go to, and pick up a specific weapon
-        ["movement_getweapon"] = {
-            OnStart = function( self, data )
-                data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
-                data.AfterwardsTaskData = data.AfterwardsTaskData or {}
-
-                -- data.Wep is the one weapon we go for, if it's gone we finish and whatever's next finds another
-                data.GiveUpAt = CurTime() + 5
-                self:InvalidatePath( "getting weapon, killing old path" )
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local wep = data.Wep
-                if not IsValid( wep ) or not self:CanPickupWeapon( wep ) then
-                    finishGetWeapon( self, data, "it's gone, or i dont want it anymore" )
-                    return
-
-                end
-                if tryPickupWeapon( self, data, wep ) then return end
-
-                -- the enemy's too close, or we've been at this a while, unless it's the best one we know of
-                -- any sight of the enemy beats a crate, killing them gets us more weapons than a crate ever will
-                -- the handler, not AfterwardsTask, it decides what to do about the enemy
-                local isCrate = wep:GetClass() == "item_item_crate"
-                local giveUp = data.GiveUpAt < CurTime() and wep ~= self.terminator_BestWeaponIEverFound
-                if self.IsSeeEnemy and ( isCrate or self.DistToEnemy < self.CloseEnemyDistance or giveUp ) then
-                    finishGetWeapon( self, data, "my enemy's right there", false, "movement_handler" )
-                    return
-
-                end
-
-                local canBash = self:HasTask( "movement_bashobject" )
-                local myPos = self:GetPos()
-                local wepsPos = wep:GetPos()
-                if canBash and wep:GetClass() == "item_item_crate" and SqrDistLessThan( wepsPos:DistToSqr( myPos ), 200 ) then
-                    self:TaskFail( "movement_getweapon" )
-                    self:StartTask( "movement_bashobject", { ToBash = wep, weaponSearchNow = true }, "the gun was right there" )
-                    return
-
-                end
-                if canBash and self:CanBashLockedDoor( myPos, 500 ) and self:BashLockedDoor( "movement_getweapon" ) then return end
-
-                local wepsNav = terminator_Extras.getNearestPosOnNav( wepsPos )
-                if not IsValid( wepsNav.area ) or not self:areaIsReachable( wepsNav.area ) then
-                    markCrapWeapon( self, wep )
-                    finishGetWeapon( self, data, "it's somewhere unreachable" )
-                    return
-
-                end
-
-                if self:primaryPathInvalidOrOutdated( wepsPos ) then
-                    self:InvalidatePath( "getweapon" )
-                    if self:EnemyIsLethalInMelee() then -- go around them
-                        local enemysNav = terminator_Extras.getNearestPosOnNav( self:GetEnemy():GetPos() )
-                        if IsValid( enemysNav.area ) then
-                            self:SetupFlankingPath( wepsPos, enemysNav.area, self.DistToEnemy * 0.8 )
-                            coroutine_yield()
-
-                        end
-                    end
-                    if not self:primaryPathIsValid() then
-                        self:SetupPathShell( wepsPos )
-
-                    end
-                    if not self:primaryPathIsValid() then
-                        if canBash and self:CanBashLockedDoor( nil, 1500 ) and self:BashLockedDoor( "movement_getweapon" ) then return end
-                        markCrapWeapon( self, wep )
-                        finishGetWeapon( self, data, "no path to it" )
-                        return
-
-                    end
-                    self:GetPath():SetGoalTolerance( PICKUP_RANGE / 2 ) -- end the path where we can actually reach it
-                end
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                if not IsValid( wep ) then return end -- next tick finishes
-
-                if self:GetRangeTo( wep ) < 125 then
-                    self:crouchToGetCloserTo( wep:GetPos() )
-
-                end
-                if tryPickupWeapon( self, data, wep ) then return end
-
-                if result == true and not self.isUnstucking then
-                    markCrapWeapon( self, wep )
-                    finishGetWeapon( self, data, "got to the end of my path, no weapon tho" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- bash either a specific data.ToBash, or the first object in our awarenessBash list
-        -- this was originally gonna be a whole learning system where bots figured out entity's properties
-        -- but even the terms dont live long enough to encounter enough separate stuff
-        -- it was cool though because it laid the groundwork for alot of stuff, and them beating up random stuff can be really funny
-        ["movement_bashobject"] = {
-            OnStart = function( self, data )
-                if not IsValid( data.ToBash ) then
-                    data.ToBash = self.awarenessBash[1]
-                    table.remove( self.awarenessBash, 1 )
-
-                end
-
-                if not IsValid( data.ToBash ) then data.fail = true return end
-
-                if data.ToBash.huntersglee_breakablenails then
-                    self:GetTheBestWeapon()
-                    data.insane = true
-
-                end
-
-                data.readHealth = data.ToBash:Health()
-                if data.insane then
-                    data.timeout = CurTime() + 50
-
-                else
-                    data.timeout = CurTime() + 8
-
-                end
-            end,
-            BehaveUpdateMotion = function( self, data, interval )
-                local myTbl  = entMeta.GetTable( self )
-
-                if not IsValid( terminator_Extras.aBashingFrenzyTerminator ) and #self:GetNearbyAllies() >= 2 then
-                    -- global var!!!
-                    terminator_Extras.aBashingFrenzyTerminator = self
-                    -- automatically bash another thing after we're done with this one
-                    data.frenzy = true
-
-                end
-
-                -- thinking
-                if not data.fail and not data.success then
-                    local tooMuchHealthLost = 10
-                    if data.insane then
-                        tooMuchHealthLost = 100
-
-                    end
-                    local canBash, toBash = self:CanBashLockedDoor( self:GetPos(), 4000 )
-                    if canBash and toBash and data.ToBash and toBash ~= data.ToBash and self:BashLockedDoor( "movement_bashobject" ) then
-                        return
-
-                    elseif self:getLostHealth() > tooMuchHealthLost or self:inSeriousDanger() then
-                        self:EnemyAcquired( "movement_bashobject" )
-
-                        self:ignoreEnt( data.ToBash, 15 )
-                        return
-
-                    elseif self.IsSeeEnemy and self:GetEnemy() and not data.frenzy and not data.insane then
-                        self:EnemyAcquired( "movement_bashobject" )
-                        return
-
-                    elseif not data.frenzy and not data.insane and self:interceptIfWeCan( "movement_bashobject", data ) then
-                        return
-
-                    -- get broken nerd
-                    elseif not IsValid( data.ToBash ) or ( data.ToBash:GetClass() == "prop_door_rotating" and not terminator_Extras.CanBashDoor( data.ToBash ) ) then
-                        data.success = true
-
-                    elseif data.readHealth > 0 and data.ToBash:Health() <= 0 then
-                        data.success = true
-
-                    elseif self:validSoundHint() and data.gotAHitIn and not data.frenzy and not data.insane then
-                        self:TaskComplete( "movement_bashobject" )
-                        self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
-                        return
-
-                     -- dont just do this forever
-                    elseif data.timeout < CurTime() or not data.ToBash:IsSolid() then
-                        data.fail = true
-
-                    end
-
-                    if IsValid( data.ToBash ) then
-                        -- BEATUP
-                        local old = SysTime()
-                        local valid, attacked, nearAndCanHit, closeAndCanHit, isNear, isClose, visible = myTbl.beatUpEnt( self, myTbl, data.ToBash )
-                        data.gotAHitIn = data.gotAHitIn or attacked
-
-                        if data.insane and not isClose and visible and self:GetWeaponRange() > 500 then
-                            self:shootAt( self:getBestPos( data.ToBash ) )
-                            myTbl.lastShootingType = "bashObject_insane"
-
-                        end
-                        -- edge case
-                        if not valid and visible and IsValid( data.ToBash ) then
-                            myTbl.GotoPosSimple( self, myTbl, data.ToBash:WorldSpaceCenter(), 5 )
-                            self:Anger( 1 )
-
-                        elseif not valid and not visible then
-                            data.success = true
-                            data.frenzy = true -- mad!
-                            self:Anger( 30 )
-                            data.fail = true
-
-                        end
-                    end
-                end
-                -- all done
-                if data.fail then
-                    self:TaskFail( "movement_bashobject" )
-                    self:StartTask( "movement_handler", nil, "nope cant bash that" )
-                    if data.frenzy then
-                        terminator_Extras.aBashingFrenzyTerminator = nil
-
-                    end
-                    return
-
-                end
-                if data.success then
-                    if data.weaponSearchNow then
-                        self:ResetWeaponSearchTimers()
-
-                    end
-                    local canWep, potentialWep = self:canGetWeapon()
-                    if data.frenzy then
-                        if #self.awarenessBash > 0 then
-                            self:TaskComplete( "movement_bashobject" )
-                            self:StartTask( "movement_bashobject", { frenzy = true }, "FRENZY" )
-                            return
-                        else
-                            self:TaskComplete( "movement_bashobject" )
-                            self:StartTask( "movement_handler", nil, "i bashed it" )
-                            terminator_Extras.aBashingFrenzyTerminator = nil
-                            return
-                        end
-                    elseif canWep and self:getTheWeapon( "movement_bashobject", potentialWep ) then
-                        return
-
-                    else
-                        if data.insane then
-                            self:TaskComplete( "movement_bashobject" )
-                            self:StartTask( "movement_searchlastdir", { Want = 8 }, "destroyed thing, time to search behind it!" )
-                            return
-
-                        else
-                            self:TaskComplete( "movement_bashobject" )
-                            self:StartTask( "movement_handler", nil, "nothin better to do" )
-                            return
-
-                        end
-                    end
-                end
-            end,
-            ShouldRun = function( self, data )
-                local length = self:MyPathLength() or 0
-                local goodRun = self:canDoRun()
-                return length > 200 and goodRun
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- try and understand an unknown entity by beating it up
-        -- most stuff is hardcoded now, like barrels and slams, but this system works sorta ok enough to be worth keeping
-        ["movement_understandobject"] = {
-            OnStart = function( self, data )
-                data.ToUnderstand = self.awarenessUnknown[1]
-                table.remove( self.awarenessUnknown, 1 )
-                if not IsValid( data.ToUnderstand ) then return end
-
-                data.timeout = CurTime() + 15
-                data.ToUnderstandKey = self:getAwarenessKey( data.ToUnderstand )
-                data.ToUnderstandHealth = data.ToUnderstand:Health() or 0
-                data.initToggleState = data.ToUnderstand:GetInternalVariable( "m_toggle_state" )
-
-                if not istable( self.understandAttempts ) then
-                    self.understandAttempts = {}
-                end
-
-                data.understandAttempts = self.understandAttempts[data.ToUnderstandKey] or 0
-                --print( data.ToUnderstand )
-
-            end,
-            BehaveUpdateMotion = function( self, data, interval )
-                local pathLengthThresh = 125
-                local definitelyAttacked = ( data.definitelyAttacked or 0 ) < CurTime() and data.attacked
-                local internalUnderstandAtt = data.understandAttempts or 0
-                local pathLength = self:MyPathLength() or 0
-
-                local unreachable = internalUnderstandAtt > 2 and SqrDistLessThan( self:GetPos():DistToSqr( data.ToUnderstand ), 400 )
-
-                if self:CanBashLockedDoor( self:GetPos(), 500 ) and self:BashLockedDoor( "movement_understandobject" ) then
-                    return
-
-                elseif self.IsSeeEnemy and self:GetEnemy() then
-                    if data.ToUnderstand == self:GetEnemy() then
-                        self:ignoreEnt( data.ToUnderstand )
-
-                    end
-                    self:EnemyAcquired( "movement_understandobject" )
-                    return
-
-                elseif self:interceptIfWeCan( "movement_understandobject", data ) then
-                    return
-
-                elseif self:beatupVehicleIfWeCan( "movement_understandobject" ) then
-                    return
-
-                elseif not IsValid( data.ToUnderstand ) or not data.ToUnderstand:IsSolid() then -- we lost the object OR we broke it
-                    if not data.trackingBreakable then
-                        data.fail = true
-
-                    else
-                        local lastTime = self.lastDamagedTime or 0
-                        local lastTimeAdd = lastTime + 1
-                        --print("break" )
-
-                        if lastTimeAdd > CurTime() then -- breaking it damaged me!!!!
-                            self:memorizeEntAs( data.ToUnderstandKey, MEMORY_VOLATILE )
-                            self.lastHeardSoundHint = nil
-                            --print("volatile" )
-
-                        else
-                            self:memorizeEntAs( data.ToUnderstandKey, MEMORY_BREAKABLE )
-
-                        end
-                        data.success = true
-
-                    end
-                elseif self:getLostHealth() > 2 or self:inSeriousDanger() then
-                    self:TaskComplete( "movement_understandobject" )
-                    self:StartTask( "movement_handler", nil, "i was scared" )
-                    return
-
-                elseif self:validSoundHint() then
-                    self:TaskComplete( "movement_understandobject" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
-                    return
-
-                elseif self.awarenessMemory[ self:getAwarenessKey( data.ToUnderstand ) ] ~= MEMORY_MEMORIZING then -- we memorized this already
-                    data.fail = true
-
-                elseif data.ToUnderstand:GetParent() == self then
-                    self:ignoreEnt( data.ToUnderstand )
-                    data.fail = true
-
-                elseif data.timeout < CurTime() then -- dont just do this forever
-                    if data.attacked then
-                        self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
-
-                    elseif pathLength < pathLengthThresh or not self:primaryPathIsValid() or data.understandAttempts > 3 or unreachable then
-                        self:ignoreEnt( data.ToUnderstand )
-
-                    else
-                        self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
-
-                    end
-
-                    data.fail = true
-                elseif data.checkedUse and definitelyAttacked and not data.entTakingDamage and not data.isButton then -- eliminate if it's inert
-                    self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
-                    data.success = true
-
-                end
-                -- do understanding
-                if not data.fail and not data.success then
-                    local valid, attacked, nearAndCanHit, closeAndCanHit, isClose
-                    if not self.isUnstucking and IsValid( data.ToUnderstand ) then
-                        -- UNDERSTAND
-                        valid, attacked, nearAndCanHit, closeAndCanHit, _, isClose = self:beatUpEnt( entMeta.GetTable( self ), data.ToUnderstand )
-                        --print( valid, attacked, nearAndCanHit, closeAndCanHit, _, isClose )
-                        --debugoverlay.Cross( data.ToUnderstand:GetPos(), 100, 1, Color( 255,0,0 ), true )
-                        if valid == false then
-                            data.fail = true
-
-                        end
-                    elseif self.isUnstucking then
-                        self:ControlPath2( not self.IsSeeEnemy )
-
-                    end
-
-                    if not data.arrived and isClose and pathLength < pathLengthThresh then
-                        data.arrived = true
-                        data.timeout = CurTime() + 5
-
-                    end
-                    if ( nearAndCanHit or closeAndCanHit ) and IsValid( data.ToUnderstand ) then
-                        -- button
-                        if data.ToUnderstand:GetInternalVariable( "m_toggle_state" ) ~= data.initToggleState then
-                            data.isButton = true
-                            self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
-                            data.success = true
-
-                        end
-                        if data.ToUnderstandHealth > 0 then
-                            -- im not breaking this
-                            if not hasReasonableHealth( data.ToUnderstand ) then
-                                self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
-                                data.success = true
-
-                            -- start the tracking
-                            elseif not data.trackingBreakable then
-                                data.trackingBreakable = true
-
-                            end
-                            -- ok its taking damage
-                            if not data.entTakingDamage and data.ToUnderstand:Health() < data.ToUnderstandHealth then
-                                data.entTakingDamage = true
-                                data.timeout = CurTime() + 10
-
-                            end
-                        end
-                        -- this handles the shooting at
-                        if attacked and closeAndCanHit and not data.attacked then
-                            data.definitelyAttacked = CurTime() + 1.5
-                            data.attacked = true
-
-                        end
-                        -- spam use on it
-                        if ( data.nextUse or 0 ) < CurTime() and nearAndCanHit then
-                            data.nextUse = CurTime() + math.random( 0.1, 1 )
-                            self:Use2( data.ToUnderstand )
-                            data.checkedUse = true
-
-                        end
-                    end
-                -- all done!
-                elseif data.fail then
-                    self:TaskFail( "movement_understandobject" )
-                    self:StartTask( "movement_handler", nil, "man i wanted to know about that" )
-
-                elseif data.success then
-                    self:TaskComplete( "movement_understandobject" )
-                    self:StartTask( "movement_handler", nil, "curiosity sated" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                local length = self:MyPathLength() or 0
-                local goodRun = self:canDoRun()
-                return length > 200 and goodRun
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- follow a sound we heard, then investigate the area
-        ["movement_followsound"] = {
-            OnStart = function( self, data )
-                if not self.isUnstucking then
-                    self:InvalidatePath( "checking sound, killing old path" )
-
-                end
-                data.UpdateSound = function( data, soundData )
-                    if not soundData then return end
-                    data.Sound = soundData.source
-                    data.Valuable = soundData.valuable
-
-                end
-                data:UpdateSound( self.lastHeardSoundHint )
-                self.lastHeardSoundHint = nil
-
-                -- stagger so bots dont stack up on 1 frame and freeze the game
-                local timeOffset = math.Rand( 0.01, 0.2 )
-                if data.Valuable then-- we're gonna be doing flanking paths, stagger these out more!
-                    timeOffset = math.Rand( 0.05, 0.4 )
-
-                end
-                data.time = CurTime() + timeOffset
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                if data.time and data.time > CurTime() then return end
-                local myPos = self:GetPos()
-
-                if self.lastHeardSoundHint then
-                    local hint = self.lastHeardSoundHint
-                    local newSoundsPos = hint.source
-                    local newSoundsValuable = hint.valuable
-                    local distToCurrentSoundSqr = math.huge
-                    if data.Sound then
-                        distToCurrentSoundSqr = myPos:DistToSqr( data.Sound )
-
-                    end
-
-                    local closer = myPos:DistToSqr( newSoundsPos ) < distToCurrentSoundSqr
-                    local worse = data.Valuable and not newSoundsValuable
-                    local newSoundIsABetterSound = closer and not worse
-                    --print( closer, better, math.sqrt( distToCurrentSoundSqr ), myPos:Distance( self.lastHeardSoundHint ) )
-                    if newSoundIsABetterSound then
-                        data:UpdateSound( self.lastHeardSoundHint )
-                        data.newPath = true
-
-                    end
-                    self.lastHeardSoundHint = nil
-
-                end
-                local soundPos = data.Sound
-
-                --debugoverlay.Cross( soundPos, 100, 5 )
-
-                if not soundPos then
-                    self:TaskFail( "movement_followsound" )
-                    self:StartTask( "movement_handler", nil, "no more sound to follow" )
-                    return
-
-                -- manage path!
-                elseif soundPos then
-                    local newPath = data.newPath or self:primaryPathInvalidOrOutdated( soundPos )
-
-                    local killerrr = self:GetEnemy() and self:GetEnemy().isTerminatorHunterKiller
-                    local nextPathTime = data.nextPathTime or 0
-
-                    if newPath and nextPathTime < CurTime() and self:nextNewPathIsGood() and not self.isUnstucking then -- HACK
-                        self:InvalidatePath( "checking new sound, killing old path" )
-                        data.newPath = nil
-                        data.Unreachable = nil
-                        -- BOX IT IN
-                        local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-
-                        -- only do this when sound is confirmed from something dangerous, and there is another hunter pathing
-                        if data.Valuable and otherHuntersHalfwayPoint then
-                            local result = terminator_Extras.getNearestPosOnNav( otherHuntersHalfwayPoint )
-                            if IsValid( result.area ) then
-                                local flankBubble = myPos:Distance( otherHuntersHalfwayPoint ) * 0.7
-                                -- create path, avoid simplest path
-                                self:SetupFlankingPath( soundPos, result.area, flankBubble )
-                                coroutine_yield()
-
-                            end
-                        end
-                        if self:primaryPathIsValid() then
-                            -- not gonna surprise them
-                            if killerrr then
-                                self.PreventShooting = nil
-                            else
-                                self.PreventShooting = true
-                            end
-                        else
-                            self:SetupPathShell( soundPos )
-                            coroutine_yield()
-
-                        end
-                        if not self:primaryPathIsValid() then
-                            data.Unreachable = true
-
-                        end
-                        data.nextPathTime = CurTime() + 0.5
-                    end
-                end
-
-                local toBashAfterSound = nil
-                if #self.awarenessBash > 0 and soundPos then
-                    for _, currBashEnt in ipairs( self.awarenessBash ) do
-                        if not IsValid( currBashEnt ) then continue end
-
-                        local bashDistToSound = currBashEnt:GetPos():DistToSqr( soundPos )
-                        if SqrDistGreaterThan( bashDistToSound, 200 ) then continue end
-
-                        local myDistToBash = currBashEnt:GetPos():DistToSqr( myPos )
-                        if SqrDistGreaterThan( myDistToBash, 800 ) then continue end
-
-                        toBashAfterSound = currBashEnt
-
-                    end
-                end
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local Done = nil
-                local searchWant = 60
-                if data.Valuable ~= true then
-                    searchWant = 5
-                end
-
-                local nearPathEnd = self:primaryPathIsValid() and self:MyPathLength() < 75
-                local closeToSoundAndVis = SqrDistLessThan( ( myPos - soundPos ):Length2DSqr(), 100 ) and terminator_Extras.PosCanSee( self:GetShootPos(), soundPos )
-                local reachedSound = result == true or closeToSoundAndVis or nearPathEnd
-
-                local doWep, potentialWep = self:canGetWeapon()
-                local wepIsFurther = nil
-                if doWep then
-                    local wepPos = potentialWep:GetPos()
-                    local _, currPoint = self:GetNextPathArea( nil, 0 )
-                    local _, aheadPoint = self:GetNextPathArea( nil, 5 )
-                    -- only pick up weapons when we're arriving to them.
-                    -- stops bot from flip flopping back and fourth when it finds an obstacle
-                    if aheadPoint and currPoint then
-                        wepIsFurther = wepPos:DistToSqr( aheadPoint.pos ) < wepPos:DistToSqr( currPoint.pos )
-
-                    end
-                end
-
-                if doWep and wepIsFurther and self:getTheWeapon( "movement_followsound", potentialWep, "movement_followsound", { Sound = soundPos } ) then
-                    Done = true
-
-                elseif self:CanBashLockedDoor( self:GetPos(), 500 ) and self:BashLockedDoor( "movement_followsound" ) then
-                    Done = true
-
-                elseif self.IsSeeEnemy then
-                    Done = true
-                    self:EnemyAcquired( "movement_followsound" )
-
-                elseif data.Valuable and self:interceptIfWeCan( "movement_followsound", data ) then
-                    Done = true
-
-                elseif self:beatupVehicleIfWeCan( "movement_followsound" ) then
-                    Done = true
-
-                elseif data.Unreachable then
-                    Done = true
-                    self:TaskFail( "movement_followsound" )
-                    self:StartTask( "movement_search", { searchWant = searchWant, searchCenter = soundPos }, "cant reach the sound" )
-                    --debugoverlay.Cross( soundPos, 100, 10, Color( 0,255,255 ), true )
-
-                elseif IsValid( toBashAfterSound ) and self:ClearOrBreakable( self:GetShootPos(), self:getBestPos( toBashAfterSound ), true ) then
-                    Done = true
-                    self:TaskComplete( "movement_followsound" )
-                    self:StartTask( "movement_bashobject", { ToBash = toBashAfterSound }, "the loud thing's breakable?!" )
-
-                elseif reachedSound then
-                    Done = true
-                    self:TaskComplete( "movement_followsound" )
-                    self:StartTask( "movement_search", { searchWant = searchWant, searchCenter = soundPos }, "look for what made the sound" )
-                    --debugoverlay.Cross( soundPos, 100, 10, Color( 0,255,255 ), true )
-
-                elseif not data.Sound then
-                    Done = true
-                    self:TaskFail( "movement_followsound" )
-                    self:StartTask( "movement_handler", nil, "no sound to follow" )
-
-                end
-                if Done then
-                    self.PreventShooting = nil
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- search around an area for our enemy
-        -- very thorough search
-        ["movement_search"] = {
-            OnStart = function( self, data )
-                data.searchRadius = data.searchRadius or 3000
-                data.searchWant = data.searchWant or 50
-                data.time = data.time or 0
-                data.doneSearchesNearby = data.doneSearchesNearby or 0
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local doneCount = data.doneCount or 0
-                local hidingToCheck = data.hidingToCheck
-
-                if not hidingToCheck then
-                    --print( "Search!" .. data.searchWant .. " " .. data.searchRadius )
-
-                    -- determine search center
-                    local toPick = { data.searchCenter, self.EnemyLastPosOffsetted, self:GetPos() }
-                    local pickedSearchCenter
-                    for index = 1, table.Count( toPick ) do
-                        local picked = toPick[ index ]
-                        if isvector( picked ) then
-                            pickedSearchCenter = picked
+                    -- start with assuming its true
+                    stuck = true
+                    sortaStuck = #data.historicNavs >= size or nil -- off the navmesh there's nothing to compare
+
+                    for _, historicPos in ipairs( data.historicPositions ) do
+                        local distSqr = myPos:DistToSqr( historicPos )
+                        --debugoverlay.Line( myPos, historicPos, 1, color_white, true )
+                        if SqrDistGreaterThan( distSqr, 15 ) then
+                            stuck = nil
                             break
 
                         end
                     end
-                    local needsToDoANearbySearch = data.searchCenter and not data.searchedNearCenter and data.searchWant > 0
+                    -- false if we haven't been here for x long
+                    for _, historicNav in ipairs( data.historicNavs ) do
+                        if historicNav ~= currentNav then
+                            sortaStuck = nil
+                            break
 
-                    -- focus search on where a "hint" was, or first operation, focus our search on where the code says we should be
-                    -- added so bot always checks the center at least once
-                    if needsToDoANearbySearch then
-                        -- snap it to the navmesh
-                        local result = terminator_Extras.getNearestPosOnNav( data.searchCenter )
-                        if result and result.pos then
-                            --debugoverlay.Cross( result.pos, 100, 10, Color( 255,255,0 ), true )
-                            pickedSearchCenter = result.pos
-                            data.searchCenter = result.pos
+                        end
+                    end
+                end
+
+                -- instant unstuck check if we're REALLY off the navmesh, wanting to be here is no excuse
+                -- 10 samples, so walking to freedom gets a few seconds before this fires again
+                if noNav and not stuck and ( quelled or #data.historicPositions > 10 ) and not self:PathIsValid() and not navmesh.GetNearestNavArea( myPos, false, 200, false, false, -2 ) then
+                    stuck = true
+
+                end
+
+                coroutine_yield()
+
+                -- i have been in the same EXACT spot for S I Z E seconds
+                if stuck or sortaStuck or underDisplacement or overrideStuck then
+                    self:ReallyAnger( 60 )
+
+                    myTbl.overrideVeryStuck = nil
+                    local distToEnemy = 0
+                    local enemyPos = self:GetPos()
+                    if IsValid( self:GetEnemy() ) then
+                        distToEnemy = myTbl.DistToEnemy
+                        enemyPos = myTbl.EnemyLastPos or self:GetEnemy():GetPos()
+
+                    end
+
+                    local freedomPos
+
+                    local nearestNavArea = navmesh.GetNearestNavArea( self:GetPos(), false, 10000, false, true, 2 )
+
+                    local myShootPos = self:GetShootPos()
+                    local maxs = Vector( 3000, 3000, 3000 )
+                    local bestDist = math.huge
+                    local wasVisible
+                    local areasFoundAt = SysTime()
+                    for _, area in ipairs( navmesh.FindInBox( myPos + maxs, myPos + -maxs ) ) do -- try and find a good freedomPos
+                        if area == nearestNavArea then continue end -- TOO CLOSE, won't unstuck us
+                        coroutine_yield() -- TODO; heavy yield
+                        if not terminator_Extras.fastAreaIsValid( area, areasFoundAt ) then continue end
+
+                        local areasCenter = area:GetCenter()
+
+                        if areasCenter:Distance( enemyPos ) < distToEnemy then continue end -- dont unstuck us closer to the enemy
+                        local distToMe = areasCenter:Distance( myPos )
+
+                        if not freedomPos then -- always pick some area
+                            freedomPos = areasCenter
+
+                        elseif not wasVisible and distToMe < bestDist then
+                            bestDist = distToMe
+                            freedomPos = areasCenter
+
+                        elseif distToMe < bestDist and area:IsVisible( myShootPos ) then -- perfect candidate, pick this one!
+                            wasVisible = true
+                            bestDist = distToMe
+                            freedomPos = areasCenter
 
                         end
                     end
 
-                    local _
-                    local checkNav
+                    --debugoverlay.Cross( freedomPos, 100, 20, Color( 255, 0, 0 ), true )
+                    --print( self:GetCreationID(), "bigunstuck ", stuck, sortastuck, underDisplacement, overrideStuck, noNavAndNotStaring )
 
-                    data.nextForcedSearch = CurTime() + 25
-                    data.searchWant = data.searchWant + -1
-                    data.time = CurTime() + data.time
+                    local extremeStuck = underDisplacement or not freedomPos
+                    local canGotoEscape = data.nextUnstuckGotoEscape < CurTime() and data.extremeUnstuckingUntil < CurTime()
+
+                    -- teleports us to the unstuck position if we dont see an enemy and we've tried walking there
+                    if not myTbl.IsSeeEnemy and extremeUnstucking:GetBool() and ( extremeStuck or not canGotoEscape ) then
+                        data.extremeUnstuckingUntil = 0
+                        data.freedomGotoPosSimple = nil
+                        data.oldNavArea = nil
+                        if freedomPos then -- teleport us there
+                            coroutine_yield()
+
+                            terminator_Extras.TeleportTermTo( self, freedomPos )
+                            self:InvalidatePath( "i was hard unstucked! bailing path. 1" )
+                            myTbl.loco:SetVelocity( vec_zero )
+                            myTbl.loco:ClearStuck()
+
+                        end
+
+                        self:KillAllTasksWith( "movement" )
+                        myTbl.StartTask( self, "movement_handler", nil, "reallystuck AFTER TELEPORT" )
+
+                    -- walk to the freedomPos instead
+                    elseif data.extremeUnstuckingUntil < CurTime() then
+                        coroutine_yield()
+
+                        if not freedomPos then -- fallback
+                            local offset = VectorRand()
+                            offset = offset * Vector( 1, 1, 0.5 ) -- flatten the vec
+                            offset:Normalize()
+
+                            freedomPos = self:GetPos() + offset * math.random( 300, 600 )
+
+                        end
+
+                        data.nextUnstuckGotoEscape = CurTime() + 80 -- if the walk to freedomPos finishes, but we're still stuck, do the teleporting
+                        data.freedomGotoPosSimple = freedomPos
+                        data.extremeUnstuckingUntil = CurTime() + 10 -- try and walk to the freedomPos for this long
+                        data.oldNavArea = currentNav
+                        data.nextCache = CurTime() + 5
+
+                        self:KillAllTasksWith( "movement" ) -- jump us out of any infinite loops
+
+                    end
+
+                    data.nextUnderDisplacementCheck = 0 -- CHECK NOW!
+
+                    data.historicPositions = {}
+                    data.historicNavs = {}
+
+                end
+            end
+        end,
+    },
+    -- tell our buddies on the same .isTerminatorHunterChummy "team", in a radius of .InformRadius, about our shared enemies!
+    -- see terminator_sharedbrain/sv_inform.lua, what it does when it's told is ENT:ReceiveInform
+    ["inform_handler"] = terminator_Extras.SharedBrain.InformHandler,
+    ["trancebreaking_handler"] = {
+        StartsOnInitialize = true,
+        OnStart = function( self, data )
+            data.nextBreak = CurTime() + 15
+
+        end,
+        OnDamaged = function( self, data, dmg )
+            if dmg:GetDamage() <= 1 then return end
+            if self:IsControlledByPlayer() then return end
+
+            local cur = CurTime()
+            if data.nextBreak > cur then return end
+
+            local myTbl = entMeta.GetTable( self )
+            local busy, busyFor = myTbl.IsBusyBuildingPath( self, myTbl )
+            if not busy then return end
+            if busyFor <= 3 then return end
+
+            data.nextBreak = cur + 8
+
+            myTbl.KillAllTasksWith( self, "movement" )
+            if self:HasTask( "movement_backthehellup" ) then
+                local quitDist = myTbl.DistToEnemy + ( myTbl.GetRealDuelEnemyDist( self, myTbl ) * 0.5 )
+                myTbl.StartTask( self, "movement_backthehellup", { DistToQuit = quitDist }, "i was in a trance, im gonna back up!" )
+
+            else
+                myTbl.StartTask( self, "movement_handler", nil, "i was in a trance, overthinking a path!" )
+
+            end
+            myTbl.RestartMotionCoroutine( self )
+
+        end,
+    },
+    -- generic "idle" state task
+    -- tasks will shunt the brain here if they don't have any specific behaviour they want the bot to do next
+    ["movement_handler"] = {
+        StartsOnInitialize = true,
+        BehaveUpdateMotion = function( self, data, interval )
+            local myTbl  = entMeta.GetTable( self )
+            if not myTbl.nextNewPathIsGood( self ) then
+                local enem = myTbl.GetEnemy( self )
+                if IsValid( enem ) and self:EnemyIsLethalInMelee() then
+                    myTbl.TaskComplete( self, "movement_handler" )
+                    myTbl.StartTask( self, "movement_backthehellup", "wait, but im SCARED!" )
+
+                else
+                    myTbl.TaskComplete( self, "movement_handler" )
+                    myTbl.StartTask( self, "movement_wait", { time = math.abs( myTbl.nextNewPath - CurTime() ) }, "wait..." )
+
+                end
+                return
+
+            elseif IsValid( myTbl.Target ) then
+                myTbl.TaskComplete( self, "movement_handler" )
+                myTbl.StartTask( self, "movement_followtarget", "something wants me to follow a target!" )
+
+            elseif myTbl.term_WaitingForEnemy then
+                myTbl.TaskComplete( self, "movement_handler" )
+                myTbl.StartTask( self, "movement_waitforenemy", nil, "wait... ( for enemy )" )
+                return
+
+            else
+                local canWep, potentialWep = myTbl.canGetWeapon( self )
+                if IsValid( myTbl.GetEnemy( self ) ) and myTbl.EnemyAcquired( self, "movement_handler" ) then
+                    return
+
+                elseif myTbl.forcedCheckPositions and table.Count( myTbl.forcedCheckPositions ) >= 1 then
+                    myTbl.TaskComplete( self, "movement_handler" )
+                    myTbl.StartTask( self, "movement_approachforcedcheckposition", nil, "i should check that spot" )
+                    return
+
+                elseif canWep and myTbl.getTheWeapon( self, "movement_handler", potentialWep ) then
+                    return
+
+                else
+                    local wep = myTbl.GetWeapon( self )
+                    if myTbl.WeaponIsPlacable( self, wep ) then
+                        myTbl.TaskComplete( self, "movement_handler" )
+                        myTbl.StartTask( self, "movement_placeweapon", nil, "i can place this" )
+                        return
+
+                    elseif myTbl.CanBashLockedDoor( self, entMeta.GetPos( self ), 500 ) then
+                        if not myTbl.BashLockedDoor( self, "movement_handler" ) then
+                            myTbl.TaskComplete( self, "movement_handler" )
+                            myTbl.StartTask( self, "movement_inertia", { Want = math.random( 1, 3 ) }, "failed to bash door" )
+
+                        end
+                        return
+
+                    elseif myTbl.beatupVehicleIfWeCan( self, "movement_handler" ) then
+                        return
+
+                    elseif IsValid( myTbl.awarenessUnknown[1] ) then
+                        if math.random( 0, 100 ) > 15 then
+                            myTbl.TaskComplete( self, "movement_handler" )
+                            myTbl.StartTask( self, "movement_understandobject", nil, "im curious" )
+                            return
+
+                        else
+                            myTbl.TaskComplete( self, "movement_handler" )
+                            myTbl.StartTask( self, "movement_biginertia", { Want = math.random( 2, 4 ), blockUnderstanding = true }, "i was curious, but i want to go somewhere else" )
+                            return
+
+                        end
+                    else
+                        myTbl.TaskComplete( self, "movement_handler" )
+                        myTbl.StartTask( self, "movement_inertia", { Want = math.random( 1, 3 ) }, "nothing better to do" )
+                        return
+
+                    end
+                end
+            end
+        end,
+    },
+    -- wait in one spot for a set amount of time!
+    ["movement_wait"] = {
+        OnStart = function( self, data )
+            data.time = CurTime() + ( data.time or math.Rand( 0.1, 0.2 ) )
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or nil
+
+        end,
+        BehaveUpdateMotion = function( self, data, interval )
+            if CurTime() >= data.time then
+                self:TaskComplete( "movement_wait" )
+                self:StartTask( data.AfterwardsTask, data.AfterwardsTaskData, "all done waiting" )
+
+            end
+        end,
+    },
+    -- do nothing at all until we see an enemy!
+    -- basically an ambush task
+    ["movement_waitforenemy"] = {
+        OnStart = function( self, data )
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or nil
+
+        end,
+        BehaveUpdateMotion = function( self, data, interval )
+            if not self.IsSeeEnemy then
+                self:RunTask( "NotReallyStuck", true ) -- ambushes wait as long as it takes
+                return
+
+            end
+
+            self.term_WaitingForEnemy = nil
+            self:StartTask( data.AfterwardsTask, data.AfterwardsTaskData, "spotted enemy!" )
+
+        end,
+    },
+    -- follow behind self.Target, if it's a valid entity
+    -- tries to get within self.TargetFollowDist distance of it
+    ["movement_followtarget"] = {
+        OnStart = function( self, data )
+            data.CurrentTaskGoalPos = nil
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local target = myTbl.Target
+            local targetFollowDist = myTbl.TargetFollowDist or 75
+
+            if not IsValid( target ) then
+                myTbl.TaskFail( self, "movement_followtarget" )
+                myTbl.StartTask( self, "movement_handler", "the target is no more :(" )
+                return
+
+            end
+
+            local farEnoughToFollow = self:GetRangeTo( target ) > targetFollowDist
+
+            if farEnoughToFollow then
+                data.CurrentTaskGoalPos = entMeta.GetPos( target )
+
+            end
+
+            if myTbl.primaryPathInvalidOrOutdated( self, data.CurrentTaskGoalPos ) then
+                myTbl.InvalidatePath( self, "new followtarget path" )
+                myTbl.SetupPathShell( self, data.CurrentTaskGoalPos )
+
+                if not myTbl.primaryPathIsValid( self ) then
+                    myTbl.TaskFail( self, "movement_followtarget" )
+                    myTbl.StartTask( self, "movement_handler", "the target is unreachable" )
+                    return
+
+                end
+            end
+
+            if farEnoughToFollow then
+                myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local targetFollowDist = myTbl.TargetFollowDist or 75
+            local length = self:MyPathLength() or 0
+            return length > targetFollowDist and self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- gotopossimple to some position on a nearby area that's farther away from the enemy
+    -- a cheap, reliable, no A* way to get the hell out of there!
+    ["movement_backthehellup"] = {
+        OnStart = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local distToEnemy = myTbl.DistToEnemy
+            local duelEnemyDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+            data.DistToQuit = data.DistToQuit or math.max( duelEnemyDist, distToEnemy + duelEnemyDist * 0.5 )
+            data.BackupUntil = data.BackupUntil or CurTime() + 2
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or nil
+
+            data.CurrentTaskGoalPos = nil
+            data.OldDistToEnemy = distToEnemy
+            data.LastSawFrom = myTbl.GetShootPos( self )
+            data.BackedUpAreaCounts = {}
+            myTbl.InvalidatePath( self, "we gotta back the hell up" )
+
+            data.KeepMoving = keepBackingUp( data, function( meTbl ) return meTbl.LastEnemyShootPos end )
+
+            data.StartingEnemy = nil
+            data.StartingEnemyHealth = 0
+
+            local enemy = myTbl.GetEnemy( self )
+            if not IsValid( enemy ) then return end
+
+            data.StartingEnemy = enemy
+            data.StartingEnemyHealth = enemy:Health()
+
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local myNav = myTbl.GetCurrentNavArea( self, myTbl )
+            if not IsValid( myNav ) then
+                myTbl.overrideVeryStuck = true
+                self:TaskComplete( "movement_backthehellup" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i dont know where i am!" )
+
+                return
+
+            end
+            local myPos = entMeta.GetPos( self )
+            local myShoot = myTbl.GetShootPos( self )
+            local goodEnemy
+            local enemy = myTbl.GetEnemy( self )
+            local distToEnemy = myTbl.DistToEnemy
+            local enemysShoot = myTbl.LastEnemyShootPos
+            local lastSawFrom = data.LastSawFrom
+            local backupFrom = myTbl.IsSeeEnemy and enemysShoot or lastSawFrom
+            local currEnemysHealth
+            local awayFromScaryEnemy
+
+            if IsValid( enemy ) then
+                currEnemysHealth = entMeta.Health( enemy )
+                goodEnemy = currEnemysHealth > 0
+                enemysShoot = myTbl.EntShootPos( self, enemy )
+
+                if myTbl.IsSeeEnemy then
+                    data.LastSawFrom = myShoot
+
+                end
+
+                awayFromScaryEnemy = ( currEnemysHealth < data.StartingEnemyHealth / 2 )
+                if awayFromScaryEnemy then
+                    awayFromScaryEnemy = not IsValid( data.StartingEnemy ) or myPos:Distance( data.StartingEnemy:GetPos() ) > data.DistToQuit
+
+                end
+            end
+
+            local tooCloseToThem
+            if myTbl.HasBrains then
+                tooCloseToThem = distToEnemy < data.OldDistToEnemy * 0.9
+                data.OldDistToEnemy = distToEnemy
+
+            end
+
+            local needsNewBackupPos = tooCloseToThem or not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
+            if goodEnemy and needsNewBackupPos then
+                local picked = pickBackupGoal( self, myTbl, {
+                    data = data,
+                    myNav = myNav,
+                    backupFrom = backupFrom,
+                    threats = myTbl.GetNearbyThreats( self, myTbl, enemy, data.DistToQuit ),
+                    breakLOSPast = myTbl.HasBrains and distToEnemy or nil,
+                } )
+                if not picked then
+                    myTbl.TaskFail( self, "movement_backthehellup" )
+                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
+                    return
+
+                end
+            end
+
+            if data.CurrentTaskGoalPos then
+                coroutine_yield()
+                myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
+
+            end
+
+            -- if we have a holstered weapon, consider pulling it out!
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_backthehellup", potentialWep ) then
+                return
+
+            end
+
+            if data.BackupUntil > CurTime() then return end
+
+            if not myTbl.IsSeeEnemy and myTbl.TimeSinceEnemySpotted( self, myTbl ) > 3 then
+                self:TaskComplete( "movement_backthehellup" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "no more enemy to backup from" )
+
+            elseif distToEnemy > data.DistToQuit then
+                self:TaskComplete( "movement_backthehellup" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got far enough from my enemy!" )
+
+            elseif awayFromScaryEnemy then
+                self:TaskComplete( "movement_backthehellup" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "current enemy has less than half health of the starting enemy" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+    },
+    -- like movement_backthehellup, but backs away from data.BackupFromPos instead of the current enemy
+    -- caller supplies data.BackupFromPos ( vector ), and usually data.DistToQuit
+    ["movement_backthehellup_frompos"] = {
+        OnStart = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            data.BackupFromPos = data.BackupFromPos or nil
+            data.BackupFromEnt = data.BackupFromEnt or nil 
+            data.DistToQuit = data.DistToQuit or 1000
+            data.BackupUntil = data.BackupUntil or CurTime() + 2
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or nil
+            if data.NormalBackupIfEnemy == nil then data.NormalBackupIfEnemy = true end
+
+            data.WasValidEnt = IsValid( data.BackupFromEnt )
+            data.CurrentTaskGoalPos = nil
+            data.BackedUpAreaCounts = {}
+            myTbl.InvalidatePath( self, "we gotta back the hell up" )
+
+            data.KeepMoving = keepBackingUp( data, function() return data.BackupFromPos end )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl  = entMeta.GetTable( self )
+            local backupFrom = data.BackupFromPos
+            if not backupFrom then
+                ErrorNoHalt( "movement_backthehellup_frompos: data.BackupFromPos is nil\n" )
+                self:TaskComplete( "movement_backthehellup_frompos" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "no position to back up from" )
+
+                return
+
+            end
+
+            if data.WasValidEnt and not IsValid( data.BackupFromEnt ) then
+                self:TaskComplete( "movement_backthehellup_frompos" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "nothing to back up from anymore" )
+                return
+
+            end
+
+            if myTbl.IsSeeEnemy and data.NormalBackupIfEnemy then
+                self:TaskComplete( "movement_backthehellup_frompos" )
+                myTbl.StartTask( self, "movement_backthehellup", {
+                    DistToQuit = data.DistToQuit,
+                    AfterwardsTask = data.AfterwardsTask,
+                    AfterwardsTaskData = data.AfterwardsTaskData,
+                }, "i can see the enemy, back up from them instead" )
+
+                return
+
+            end
+
+            local myNav = myTbl.GetCurrentNavArea( self, myTbl )
+            if not IsValid( myNav ) then
+                myTbl.overrideVeryStuck = true
+                self:TaskComplete( "movement_backthehellup_frompos" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i dont know where i am!" )
+
+                return
+
+            end
+            local myPos = entMeta.GetPos( self )
+            local myShoot = myTbl.GetShootPos( self )
+
+            local needsNewBackupPos = not data.CurrentTaskGoalPos or myPos:Distance( data.CurrentTaskGoalPos ) < 25
+            if needsNewBackupPos then
+                local picked = pickBackupGoal( self, myTbl, {
+                    data = data,
+                    myNav = myNav,
+                    backupFrom = backupFrom,
+                    threats = myTbl.GetNearbyThreats( self, myTbl, data.BackupFromEnt, data.DistToQuit ),
+                    breakLOSPast = 0,
+                } )
+                if not picked then
+                    myTbl.TaskFail( self, "movement_backthehellup_frompos" )
+                    myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i can't find a good backup position!" )
+                    return
+
+                end
+            end
+
+            if data.CurrentTaskGoalPos then
+                coroutine_yield()
+                myTbl.GotoPosSimple( self, myTbl, data.CurrentTaskGoalPos, 5 )
+
+            end
+
+            -- if we have a holstered weapon, consider pulling it out!
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and self:IsHolsteredWeap( potentialWep ) and self:getTheWeapon( "movement_backthehellup_frompos", potentialWep ) then
+                return
+
+            end
+
+            if data.BackupUntil > CurTime() then return end
+
+            if myShoot:Distance( backupFrom ) > data.DistToQuit then
+                self:TaskComplete( "movement_backthehellup_frompos" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got far enough from the position!" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+    },
+    -- path to an area, then start data.AfterwardsTask
+    -- self:StartTask( "movement_gotoarea", { Area = someArea, GiveUpAfter = 5 }, "i want to go there" )
+    -- caller supplies data.Area ( CNavArea ), or data.Pos ( vector ) for a spot that isn't the area's center
+    -- check self:areaIsReachable( area ) before starting this, it errors on areas we already know we can't reach
+    -- optional data.OnFailTask, started if anything other than arriving happens, falls back to data.AfterwardsTask
+    -- optional data.LookAhead, face along the path even while we can see our enemy
+    -- optional data.LeapAlongPath, .Term_Leaps bots leap ahead down the path when they can, for getting away fast
+    ["movement_gotoarea"] = {
+        OnStart = function( self, data )
+            data.GiveUpTime = CurTime() + ( data.GiveUpAfter or 15 )
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or nil
+
+            if not data.OnFailTask then
+                data.OnFailTask = data.AfterwardsTask
+                data.OnFailTaskData = data.AfterwardsTaskData
+
+            end
+
+            if IsValid( data.Area ) then
+                data.Pos = data.Pos or data.Area:GetCenter()
+
+            elseif data.Pos then
+                data.Area = terminator_Extras.getNearestPosOnNav( data.Pos ).area
+
+            end
+
+            if IsValid( data.Area ) and not self:areaIsReachable( data.Area ) then
+                error( "movement_gotoarea: started towards an area this bot already remembers as unreachable. Check self:areaIsReachable( area ) before starting this task!" )
+
+            end
+
+            if not self.isUnstucking then
+                self:InvalidatePath( "new gotoarea path" )
+
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            local goal = data.Pos
+            if not goal then
+                ErrorNoHaltWithStack( "movement_gotoarea: needs data.Area or data.Pos\n" )
+                myTbl.TaskFail( self, "movement_gotoarea" )
+                myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "i had nowhere to go" )
+                return
+
+            end
+
+            -- navmesh can be edited/regenerated under us
+            if data.Area and not IsValid( data.Area ) then
+                myTbl.TaskFail( self, "movement_gotoarea" )
+                myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "the area i was going to is gone" )
+                return
+
+            end
+
+            if data.GiveUpTime < CurTime() then
+                myTbl.TaskFail( self, "movement_gotoarea" )
+                myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "ive spent too long trying to get there" )
+                return
+
+            end
+
+            if myTbl.primaryPathInvalidOrOutdated( self, goal ) then
+                myTbl.InvalidatePath( self, "gotoarea repath" )
+                myTbl.SetupPathShell( self, goal )
+
+                if not myTbl.primaryPathIsValid( self ) then
+                    myTbl.TaskFail( self, "movement_gotoarea" )
+                    myTbl.StartTask( self, data.OnFailTask, data.OnFailTaskData, "my path there failed" )
+                    return
+
+                end
+            end
+
+            if data.LeapAlongPath and myTbl.TryLeapAlongPath( self, myTbl, data ) then return end
+
+            local result = myTbl.ControlPath2( self, data.LookAhead or not myTbl.IsSeeEnemy )
+            if data.LookAhead then
+                myTbl.blockAimingAtEnemy = CurTime() + 0.25 -- the aim handler turns us back to the enemy otherwise
+
+            end
+            if result == true then
+                myTbl.TaskComplete( self, "movement_gotoarea" )
+                myTbl.StartTask( self, data.AfterwardsTask, data.AfterwardsTaskData, "i got there" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- go to, and pick up a specific weapon
+    ["movement_getweapon"] = {
+        OnStart = function( self, data )
+            data.AfterwardsTask = data.AfterwardsTask or "movement_handler"
+            data.AfterwardsTaskData = data.AfterwardsTaskData or {}
+
+            -- data.Wep is the one weapon we go for, if it's gone we finish and whatever's next finds another
+            data.GiveUpAt = CurTime() + 5
+            self:InvalidatePath( "getting weapon, killing old path" )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local wep = data.Wep
+            if not IsValid( wep ) or not self:CanPickupWeapon( wep ) then
+                finishGetWeapon( self, data, "it's gone, or i dont want it anymore" )
+                return
+
+            end
+            if tryPickupWeapon( self, data, wep ) then return end
+
+            -- the enemy's too close, or we've been at this a while, unless it's the best one we know of
+            -- any sight of the enemy beats a crate, killing them gets us more weapons than a crate ever will
+            -- the handler, not AfterwardsTask, it decides what to do about the enemy
+            local isCrate = wep:GetClass() == "item_item_crate"
+            local giveUp = data.GiveUpAt < CurTime() and wep ~= self.terminator_BestWeaponIEverFound
+            if self.IsSeeEnemy and ( isCrate or self.DistToEnemy < self.CloseEnemyDistance or giveUp ) then
+                finishGetWeapon( self, data, "my enemy's right there", false, "movement_handler" )
+                return
+
+            end
+
+            local canBash = self:HasTask( "movement_bashobject" )
+            local myPos = self:GetPos()
+            local wepsPos = wep:GetPos()
+            if canBash and wep:GetClass() == "item_item_crate" and SqrDistLessThan( wepsPos:DistToSqr( myPos ), 200 ) then
+                self:TaskFail( "movement_getweapon" )
+                self:StartTask( "movement_bashobject", { ToBash = wep, weaponSearchNow = true }, "the gun was right there" )
+                return
+
+            end
+            if canBash and self:CanBashLockedDoor( myPos, 500 ) and self:BashLockedDoor( "movement_getweapon" ) then return end
+
+            local wepsNav = terminator_Extras.getNearestPosOnNav( wepsPos )
+            if not IsValid( wepsNav.area ) or not self:areaIsReachable( wepsNav.area ) then
+                markCrapWeapon( self, wep )
+                finishGetWeapon( self, data, "it's somewhere unreachable" )
+                return
+
+            end
+
+            if self:primaryPathInvalidOrOutdated( wepsPos ) then
+                self:InvalidatePath( "getweapon" )
+                if self:EnemyIsLethalInMelee() then -- go around them
+                    local enemysNav = terminator_Extras.getNearestPosOnNav( self:GetEnemy():GetPos() )
+                    if IsValid( enemysNav.area ) then
+                        self:SetupFlankingPath( wepsPos, enemysNav.area, self.DistToEnemy * 0.8 )
+                        coroutine_yield()
+
+                    end
+                end
+                if not self:primaryPathIsValid() then
+                    self:SetupPathShell( wepsPos )
+
+                end
+                if not self:primaryPathIsValid() then
+                    if canBash and self:CanBashLockedDoor( nil, 1500 ) and self:BashLockedDoor( "movement_getweapon" ) then return end
+                    markCrapWeapon( self, wep )
+                    finishGetWeapon( self, data, "no path to it" )
+                    return
+
+                end
+                self:GetPath():SetGoalTolerance( PICKUP_RANGE / 2 ) -- end the path where we can actually reach it
+            end
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            if not IsValid( wep ) then return end -- next tick finishes
+
+            if self:GetRangeTo( wep ) < 125 then
+                self:crouchToGetCloserTo( wep:GetPos() )
+
+            end
+            if tryPickupWeapon( self, data, wep ) then return end
+
+            if result == true and not self.isUnstucking then
+                markCrapWeapon( self, wep )
+                finishGetWeapon( self, data, "got to the end of my path, no weapon tho" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- bash either a specific data.ToBash, or the first object in our awarenessBash list
+    -- this was originally gonna be a whole learning system where bots figured out entity's properties
+    -- but even the terms dont live long enough to encounter enough separate stuff
+    -- it was cool though because it laid the groundwork for alot of stuff, and them beating up random stuff can be really funny
+    ["movement_bashobject"] = {
+        OnStart = function( self, data )
+            if not IsValid( data.ToBash ) then
+                data.ToBash = self.awarenessBash[1]
+                table.remove( self.awarenessBash, 1 )
+
+            end
+
+            if not IsValid( data.ToBash ) then data.fail = true return end
+
+            if data.ToBash.huntersglee_breakablenails then
+                self:GetTheBestWeapon()
+                data.insane = true
+
+            end
+
+            data.readHealth = data.ToBash:Health()
+            if data.insane then
+                data.timeout = CurTime() + 50
+
+            else
+                data.timeout = CurTime() + 8
+
+            end
+        end,
+        BehaveUpdateMotion = function( self, data, interval )
+            local myTbl  = entMeta.GetTable( self )
+
+            if not IsValid( terminator_Extras.aBashingFrenzyTerminator ) and #self:GetNearbyAllies() >= 2 then
+                -- global var!!!
+                terminator_Extras.aBashingFrenzyTerminator = self
+                -- automatically bash another thing after we're done with this one
+                data.frenzy = true
+
+            end
+
+            -- thinking
+            if not data.fail and not data.success then
+                local tooMuchHealthLost = 10
+                if data.insane then
+                    tooMuchHealthLost = 100
+
+                end
+                local canBash, toBash = self:CanBashLockedDoor( self:GetPos(), 4000 )
+                if canBash and toBash and data.ToBash and toBash ~= data.ToBash and self:BashLockedDoor( "movement_bashobject" ) then
+                    return
+
+                elseif self:getLostHealth() > tooMuchHealthLost or self:inSeriousDanger() then
+                    self:EnemyAcquired( "movement_bashobject" )
+
+                    self:ignoreEnt( data.ToBash, 15 )
+                    return
+
+                elseif self.IsSeeEnemy and self:GetEnemy() and not data.frenzy and not data.insane then
+                    self:EnemyAcquired( "movement_bashobject" )
+                    return
+
+                elseif not data.frenzy and not data.insane and self:interceptIfWeCan( "movement_bashobject", data ) then
+                    return
+
+                -- get broken nerd
+                elseif not IsValid( data.ToBash ) or ( data.ToBash:GetClass() == "prop_door_rotating" and not terminator_Extras.CanBashDoor( data.ToBash ) ) then
+                    data.success = true
+
+                elseif data.readHealth > 0 and data.ToBash:Health() <= 0 then
+                    data.success = true
+
+                elseif self:validSoundHint() and data.gotAHitIn and not data.frenzy and not data.insane then
+                    self:TaskComplete( "movement_bashobject" )
+                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+                    return
+
+                 -- dont just do this forever
+                elseif data.timeout < CurTime() or not data.ToBash:IsSolid() then
+                    data.fail = true
+
+                end
+
+                if IsValid( data.ToBash ) then
+                    -- BEATUP
+                    local old = SysTime()
+                    local valid, attacked, nearAndCanHit, closeAndCanHit, isNear, isClose, visible = myTbl.beatUpEnt( self, myTbl, data.ToBash )
+                    data.gotAHitIn = data.gotAHitIn or attacked
+
+                    if data.insane and not isClose and visible and self:GetWeaponRange() > 500 then
+                        self:shootAt( self:getBestPos( data.ToBash ) )
+                        myTbl.lastShootingType = "bashObject_insane"
+
+                    end
+                    -- edge case
+                    if not valid and visible and IsValid( data.ToBash ) then
+                        myTbl.GotoPosSimple( self, myTbl, data.ToBash:WorldSpaceCenter(), 5 )
+                        self:Anger( 1 )
+
+                    elseif not valid and not visible then
+                        data.success = true
+                        data.frenzy = true -- mad!
+                        self:Anger( 30 )
+                        data.fail = true
+
+                    end
+                end
+            end
+            -- all done
+            if data.fail then
+                self:TaskFail( "movement_bashobject" )
+                self:StartTask( "movement_handler", nil, "nope cant bash that" )
+                if data.frenzy then
+                    terminator_Extras.aBashingFrenzyTerminator = nil
+
+                end
+                return
+
+            end
+            if data.success then
+                if data.weaponSearchNow then
+                    self:ResetWeaponSearchTimers()
+
+                end
+                local canWep, potentialWep = self:canGetWeapon()
+                if data.frenzy then
+                    if #self.awarenessBash > 0 then
+                        self:TaskComplete( "movement_bashobject" )
+                        self:StartTask( "movement_bashobject", { frenzy = true }, "FRENZY" )
+                        return
+                    else
+                        self:TaskComplete( "movement_bashobject" )
+                        self:StartTask( "movement_handler", nil, "i bashed it" )
+                        terminator_Extras.aBashingFrenzyTerminator = nil
+                        return
+                    end
+                elseif canWep and self:getTheWeapon( "movement_bashobject", potentialWep ) then
+                    return
+
+                else
+                    if data.insane then
+                        self:TaskComplete( "movement_bashobject" )
+                        self:StartTask( "movement_searchlastdir", { Want = 8 }, "destroyed thing, time to search behind it!" )
+                        return
+
+                    else
+                        self:TaskComplete( "movement_bashobject" )
+                        self:StartTask( "movement_handler", nil, "nothin better to do" )
+                        return
+
+                    end
+                end
+            end
+        end,
+        ShouldRun = function( self, data )
+            local length = self:MyPathLength() or 0
+            local goodRun = self:canDoRun()
+            return length > 200 and goodRun
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- try and understand an unknown entity by beating it up
+    -- most stuff is hardcoded now, like barrels and slams, but this system works sorta ok enough to be worth keeping
+    ["movement_understandobject"] = {
+        OnStart = function( self, data )
+            data.ToUnderstand = self.awarenessUnknown[1]
+            table.remove( self.awarenessUnknown, 1 )
+            if not IsValid( data.ToUnderstand ) then return end
+
+            data.timeout = CurTime() + 15
+            data.ToUnderstandKey = self:getAwarenessKey( data.ToUnderstand )
+            data.ToUnderstandHealth = data.ToUnderstand:Health() or 0
+            data.initToggleState = data.ToUnderstand:GetInternalVariable( "m_toggle_state" )
+
+            if not istable( self.understandAttempts ) then
+                self.understandAttempts = {}
+            end
+
+            data.understandAttempts = self.understandAttempts[data.ToUnderstandKey] or 0
+            --print( data.ToUnderstand )
+
+        end,
+        BehaveUpdateMotion = function( self, data, interval )
+            local pathLengthThresh = 125
+            local definitelyAttacked = ( data.definitelyAttacked or 0 ) < CurTime() and data.attacked
+            local internalUnderstandAtt = data.understandAttempts or 0
+            local pathLength = self:MyPathLength() or 0
+
+            local unreachable = internalUnderstandAtt > 2 and SqrDistLessThan( self:GetPos():DistToSqr( data.ToUnderstand ), 400 )
+
+            if self:CanBashLockedDoor( self:GetPos(), 500 ) and self:BashLockedDoor( "movement_understandobject" ) then
+                return
+
+            elseif self.IsSeeEnemy and self:GetEnemy() then
+                if data.ToUnderstand == self:GetEnemy() then
+                    self:ignoreEnt( data.ToUnderstand )
+
+                end
+                self:EnemyAcquired( "movement_understandobject" )
+                return
+
+            elseif self:interceptIfWeCan( "movement_understandobject", data ) then
+                return
+
+            elseif self:beatupVehicleIfWeCan( "movement_understandobject" ) then
+                return
+
+            elseif not IsValid( data.ToUnderstand ) or not data.ToUnderstand:IsSolid() then -- we lost the object OR we broke it
+                if not data.trackingBreakable then
+                    data.fail = true
+
+                else
+                    local lastTime = self.lastDamagedTime or 0
+                    local lastTimeAdd = lastTime + 1
+                    --print("break" )
+
+                    if lastTimeAdd > CurTime() then -- breaking it damaged me!!!!
+                        self:memorizeEntAs( data.ToUnderstandKey, MEMORY_VOLATILE )
+                        self.lastHeardSoundHint = nil
+                        --print("volatile" )
+
+                    else
+                        self:memorizeEntAs( data.ToUnderstandKey, MEMORY_BREAKABLE )
+
+                    end
+                    data.success = true
+
+                end
+            elseif self:getLostHealth() > 2 or self:inSeriousDanger() then
+                self:TaskComplete( "movement_understandobject" )
+                self:StartTask( "movement_handler", nil, "i was scared" )
+                return
+
+            elseif self:validSoundHint() then
+                self:TaskComplete( "movement_understandobject" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+                return
+
+            elseif self.awarenessMemory[ self:getAwarenessKey( data.ToUnderstand ) ] ~= MEMORY_MEMORIZING then -- we memorized this already
+                data.fail = true
+
+            elseif data.ToUnderstand:GetParent() == self then
+                self:ignoreEnt( data.ToUnderstand )
+                data.fail = true
+
+            elseif data.timeout < CurTime() then -- dont just do this forever
+                if data.attacked then
+                    self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
+
+                elseif pathLength < pathLengthThresh or not self:primaryPathIsValid() or data.understandAttempts > 3 or unreachable then
+                    self:ignoreEnt( data.ToUnderstand )
+
+                else
+                    self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
+
+                end
+
+                data.fail = true
+            elseif data.checkedUse and definitelyAttacked and not data.entTakingDamage and not data.isButton then -- eliminate if it's inert
+                self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
+                data.success = true
+
+            end
+            -- do understanding
+            if not data.fail and not data.success then
+                local valid, attacked, nearAndCanHit, closeAndCanHit, isClose
+                if not self.isUnstucking and IsValid( data.ToUnderstand ) then
+                    -- UNDERSTAND
+                    valid, attacked, nearAndCanHit, closeAndCanHit, _, isClose = self:beatUpEnt( entMeta.GetTable( self ), data.ToUnderstand )
+                    --print( valid, attacked, nearAndCanHit, closeAndCanHit, _, isClose )
+                    --debugoverlay.Cross( data.ToUnderstand:GetPos(), 100, 1, Color( 255,0,0 ), true )
+                    if valid == false then
+                        data.fail = true
+
+                    end
+                elseif self.isUnstucking then
+                    self:ControlPath2( not self.IsSeeEnemy )
+
+                end
+
+                if not data.arrived and isClose and pathLength < pathLengthThresh then
+                    data.arrived = true
+                    data.timeout = CurTime() + 5
+
+                end
+                if ( nearAndCanHit or closeAndCanHit ) and IsValid( data.ToUnderstand ) then
+                    -- button
+                    if data.ToUnderstand:GetInternalVariable( "m_toggle_state" ) ~= data.initToggleState then
+                        data.isButton = true
+                        self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
+                        data.success = true
+
+                    end
+                    if data.ToUnderstandHealth > 0 then
+                        -- im not breaking this
+                        if not hasReasonableHealth( data.ToUnderstand ) then
+                            self:memorizeEntAs( data.ToUnderstand, MEMORY_INERT )
+                            data.success = true
+
+                        -- start the tracking
+                        elseif not data.trackingBreakable then
+                            data.trackingBreakable = true
+
+                        end
+                        -- ok its taking damage
+                        if not data.entTakingDamage and data.ToUnderstand:Health() < data.ToUnderstandHealth then
+                            data.entTakingDamage = true
+                            data.timeout = CurTime() + 10
+
+                        end
+                    end
+                    -- this handles the shooting at
+                    if attacked and closeAndCanHit and not data.attacked then
+                        data.definitelyAttacked = CurTime() + 1.5
+                        data.attacked = true
+
+                    end
+                    -- spam use on it
+                    if ( data.nextUse or 0 ) < CurTime() and nearAndCanHit then
+                        data.nextUse = CurTime() + math.random( 0.1, 1 )
+                        self:Use2( data.ToUnderstand )
+                        data.checkedUse = true
+
+                    end
+                end
+            -- all done!
+            elseif data.fail then
+                self:TaskFail( "movement_understandobject" )
+                self:StartTask( "movement_handler", nil, "man i wanted to know about that" )
+
+            elseif data.success then
+                self:TaskComplete( "movement_understandobject" )
+                self:StartTask( "movement_handler", nil, "curiosity sated" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            local length = self:MyPathLength() or 0
+            local goodRun = self:canDoRun()
+            return length > 200 and goodRun
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- follow a sound we heard, then investigate the area
+    ["movement_followsound"] = {
+        OnStart = function( self, data )
+            if not self.isUnstucking then
+                self:InvalidatePath( "checking sound, killing old path" )
+
+            end
+            data.UpdateSound = function( data, soundData )
+                if not soundData then return end
+                data.Sound = soundData.source
+                data.Valuable = soundData.valuable
+
+            end
+            data:UpdateSound( self.lastHeardSoundHint )
+            self.lastHeardSoundHint = nil
+
+            -- stagger so bots dont stack up on 1 frame and freeze the game
+            local timeOffset = math.Rand( 0.01, 0.2 )
+            if data.Valuable then-- we're gonna be doing flanking paths, stagger these out more!
+                timeOffset = math.Rand( 0.05, 0.4 )
+
+            end
+            data.time = CurTime() + timeOffset
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            if data.time and data.time > CurTime() then return end
+            local myPos = self:GetPos()
+
+            if self.lastHeardSoundHint then
+                local hint = self.lastHeardSoundHint
+                local newSoundsPos = hint.source
+                local newSoundsValuable = hint.valuable
+                local distToCurrentSoundSqr = math.huge
+                if data.Sound then
+                    distToCurrentSoundSqr = myPos:DistToSqr( data.Sound )
+
+                end
+
+                local closer = myPos:DistToSqr( newSoundsPos ) < distToCurrentSoundSqr
+                local worse = data.Valuable and not newSoundsValuable
+                local newSoundIsABetterSound = closer and not worse
+                --print( closer, better, math.sqrt( distToCurrentSoundSqr ), myPos:Distance( self.lastHeardSoundHint ) )
+                if newSoundIsABetterSound then
+                    data:UpdateSound( self.lastHeardSoundHint )
+                    data.newPath = true
+
+                end
+                self.lastHeardSoundHint = nil
+
+            end
+            local soundPos = data.Sound
+
+            --debugoverlay.Cross( soundPos, 100, 5 )
+
+            if not soundPos then
+                self:TaskFail( "movement_followsound" )
+                self:StartTask( "movement_handler", nil, "no more sound to follow" )
+                return
+
+            -- manage path!
+            elseif soundPos then
+                local newPath = data.newPath or self:primaryPathInvalidOrOutdated( soundPos )
+
+                local killerrr = self:GetEnemy() and self:GetEnemy().isTerminatorHunterKiller
+                local nextPathTime = data.nextPathTime or 0
+
+                if newPath and nextPathTime < CurTime() and self:nextNewPathIsGood() and not self.isUnstucking then -- HACK
+                    self:InvalidatePath( "checking new sound, killing old path" )
+                    data.newPath = nil
+                    data.Unreachable = nil
+                    -- BOX IT IN
+                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+
+                    -- only do this when sound is confirmed from something dangerous, and there is another hunter pathing
+                    if data.Valuable and otherHuntersHalfwayPoint then
+                        local result = terminator_Extras.getNearestPosOnNav( otherHuntersHalfwayPoint )
+                        if IsValid( result.area ) then
+                            local flankBubble = myPos:Distance( otherHuntersHalfwayPoint ) * 0.7
+                            -- create path, avoid simplest path
+                            self:SetupFlankingPath( soundPos, result.area, flankBubble )
+                            coroutine_yield()
+
+                        end
+                    end
+                    if self:primaryPathIsValid() then
+                        -- not gonna surprise them
+                        if killerrr then
+                            self.PreventShooting = nil
+                        else
+                            self.PreventShooting = true
+                        end
+                    else
+                        self:SetupPathShell( soundPos )
+                        coroutine_yield()
+
+                    end
+                    if not self:primaryPathIsValid() then
+                        data.Unreachable = true
+
+                    end
+                    data.nextPathTime = CurTime() + 0.5
+                end
+            end
+
+            local toBashAfterSound = nil
+            if #self.awarenessBash > 0 and soundPos then
+                for _, currBashEnt in ipairs( self.awarenessBash ) do
+                    if not IsValid( currBashEnt ) then continue end
+
+                    local bashDistToSound = currBashEnt:GetPos():DistToSqr( soundPos )
+                    if SqrDistGreaterThan( bashDistToSound, 200 ) then continue end
+
+                    local myDistToBash = currBashEnt:GetPos():DistToSqr( myPos )
+                    if SqrDistGreaterThan( myDistToBash, 800 ) then continue end
+
+                    toBashAfterSound = currBashEnt
+
+                end
+            end
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local Done = nil
+            local searchWant = 60
+            if data.Valuable ~= true then
+                searchWant = 5
+            end
+
+            local nearPathEnd = self:primaryPathIsValid() and self:MyPathLength() < 75
+            local closeToSoundAndVis = SqrDistLessThan( ( myPos - soundPos ):Length2DSqr(), 100 ) and terminator_Extras.PosCanSee( self:GetShootPos(), soundPos )
+            local reachedSound = result == true or closeToSoundAndVis or nearPathEnd
+
+            local doWep, potentialWep = self:canGetWeapon()
+            local wepIsFurther = nil
+            if doWep then
+                local wepPos = potentialWep:GetPos()
+                local _, currPoint = self:GetNextPathArea( nil, 0 )
+                local _, aheadPoint = self:GetNextPathArea( nil, 5 )
+                -- only pick up weapons when we're arriving to them.
+                -- stops bot from flip flopping back and fourth when it finds an obstacle
+                if aheadPoint and currPoint then
+                    wepIsFurther = wepPos:DistToSqr( aheadPoint.pos ) < wepPos:DistToSqr( currPoint.pos )
+
+                end
+            end
+
+            if doWep and wepIsFurther and self:getTheWeapon( "movement_followsound", potentialWep, "movement_followsound", { Sound = soundPos } ) then
+                Done = true
+
+            elseif self:CanBashLockedDoor( self:GetPos(), 500 ) and self:BashLockedDoor( "movement_followsound" ) then
+                Done = true
+
+            elseif self.IsSeeEnemy then
+                Done = true
+                self:EnemyAcquired( "movement_followsound" )
+
+            elseif data.Valuable and self:interceptIfWeCan( "movement_followsound", data ) then
+                Done = true
+
+            elseif self:beatupVehicleIfWeCan( "movement_followsound" ) then
+                Done = true
+
+            elseif data.Unreachable then
+                Done = true
+                self:TaskFail( "movement_followsound" )
+                self:StartTask( "movement_search", { searchWant = searchWant, searchCenter = soundPos }, "cant reach the sound" )
+                --debugoverlay.Cross( soundPos, 100, 10, Color( 0,255,255 ), true )
+
+            elseif IsValid( toBashAfterSound ) and self:ClearOrBreakable( self:GetShootPos(), self:getBestPos( toBashAfterSound ), true ) then
+                Done = true
+                self:TaskComplete( "movement_followsound" )
+                self:StartTask( "movement_bashobject", { ToBash = toBashAfterSound }, "the loud thing's breakable?!" )
+
+            elseif reachedSound then
+                Done = true
+                self:TaskComplete( "movement_followsound" )
+                self:StartTask( "movement_search", { searchWant = searchWant, searchCenter = soundPos }, "look for what made the sound" )
+                --debugoverlay.Cross( soundPos, 100, 10, Color( 0,255,255 ), true )
+
+            elseif not data.Sound then
+                Done = true
+                self:TaskFail( "movement_followsound" )
+                self:StartTask( "movement_handler", nil, "no sound to follow" )
+
+            end
+            if Done then
+                self.PreventShooting = nil
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- search around an area for our enemy
+    -- very thorough search
+    ["movement_search"] = {
+        OnStart = function( self, data )
+            data.searchRadius = data.searchRadius or 3000
+            data.searchWant = data.searchWant or 50
+            data.time = data.time or 0
+            data.doneSearchesNearby = data.doneSearchesNearby or 0
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local doneCount = data.doneCount or 0
+            local hidingToCheck = data.hidingToCheck
+
+            if not hidingToCheck then
+                --print( "Search!" .. data.searchWant .. " " .. data.searchRadius )
+
+                -- determine search center
+                local toPick = { data.searchCenter, self.EnemyLastPosOffsetted, self:GetPos() }
+                local pickedSearchCenter
+                for index = 1, table.Count( toPick ) do
+                    local picked = toPick[ index ]
+                    if isvector( picked ) then
+                        pickedSearchCenter = picked
+                        break
+
+                    end
+                end
+                local needsToDoANearbySearch = data.searchCenter and not data.searchedNearCenter and data.searchWant > 0
+
+                -- focus search on where a "hint" was, or first operation, focus our search on where the code says we should be
+                -- added so bot always checks the center at least once
+                if needsToDoANearbySearch then
+                    -- snap it to the navmesh
+                    local result = terminator_Extras.getNearestPosOnNav( data.searchCenter )
+                    if result and result.pos then
+                        --debugoverlay.Cross( result.pos, 100, 10, Color( 255,255,0 ), true )
+                        pickedSearchCenter = result.pos
+                        data.searchCenter = result.pos
+
+                    end
+                end
+
+                local _
+                local checkNav
+
+                data.nextForcedSearch = CurTime() + 25
+                data.searchWant = data.searchWant + -1
+                data.time = CurTime() + data.time
+
+                local scoreData = {}
+                scoreData.blockRadiusEnd = true
+                scoreData.searchRadius = data.searchRadius
+                scoreData.searchCenter = pickedSearchCenter
+                scoreData.canDoUnderWater = self:isUnderWater()
+                scoreData.decreasingScores = {}
+                scoreData.self = self
+                scoreData.walkedAreas = self.walkedAreas
+                scoreData.walkedAreaTimes = self.walkedAreas
+
+                hidingToCheck = nil
+                local checkCenter
+
+                local scoreFunction = function( scoreData, area1, area2 )
+                    local localSelf = scoreData.self
+                    if not localSelf:areaIsReachable( area2 ) then return 0 end
+                    if area2:IsBlocked() then return 0 end
+
+                    local score = scoreData.decreasingScores[area1:GetID()] or 10000
+                    local area2sId = area2:GetID()
+
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = 1
+
+                    end
+                    -- cant jump back up
+                    local jumpHeight = scoreData.self.loco:GetMaxJumpHeight()
+                    local heightDiff = area1:ComputeAdjacentConnectionHeightChange( area2 )
+                    if heightDiff < -jumpHeight * 1.5 then
+                        score = 1
+
+                    elseif heightDiff > jumpHeight then
+                        return 1
+
+                    end
+
+                    -- search parts of the map we haven't seen yet
+                    local timeSince = 1
+                    if scoreData.walkedAreas[area2sId] then
+                        local time = scoreData.self.walkedAreaTimes[area2sId]
+                        timeSince = math.abs( time - CurTime() )
+
+                    end
+
+                    if not localSelf.SearchCheckedNavs[area2sId] then
+                        local hidingSpots = area2:GetHidingSpots( 1 )
+                        for _, spot in ipairs( hidingSpots ) do
+                            local myShootPos = localSelf:GetShootPos()
+                            local spotOffsetted = spot + plus25Z
+                            if not util.IsInWorld( spotOffsetted ) then continue end -- corrupt navarea
+                            if terminator_Extras.PosCanSeeComplex( myShootPos, spotOffsetted, localSelf ) then
+                                localSelf.SearchCheckedNavs[area2sId] = true
+                                localSelf.SearchCheckedNavsCount = localSelf.SearchCheckedNavsCount + 1
+                                score = 100 / timeSince -- this spot makes us curious, search here
+                                break
+
+                            end
+                            local distToNew = spotOffsetted:Distance( scoreData.searchCenter )
+                            local distToOld
+                            if hidingToCheck then
+                                distToOld = hidingToCheck:Distance( scoreData.searchCenter )
+
+                            end
+                            if not hidingToCheck then
+                                hidingToCheck = spotOffsetted
+
+                            elseif distToOld and distToNew > ( distToOld + 1000 ) then -- trash search spot, we stop now
+                                return math.huge
+
+                            elseif distToNew < distToOld then
+                                hidingToCheck = spotOffsetted
+                                return 200 / timeSince -- makes us curious, keep checking here
+
+                            end
+                        end
+                    else
+                        score = math.min( score, 100 ) / timeSince
+
+                    end
+
+                    scoreData.decreasingScores[area2sId] = score + -1
+
+                    if needsToDoANearbySearch then
+                        score = score / area2:GetCenter():Distance( scoreData.searchCenter )
+
+                    end
+                    return score
+
+                end
+
+                coroutine_yield()
+
+                checkCenter, checkNav = self:findValidNavResult( scoreData, self:GetPos(), scoreData.searchRadius, scoreFunction )
+                hidingToCheck = hidingToCheck or checkCenter
+
+                coroutine_yield()
+
+                if not hidingToCheck or not IsValid( checkNav ) then -- couldnt find anywhere to check
+                    if needsToDoANearbySearch then
+                        data.tryAndSearchNearbyAfterwards = true
+
+                    else
+                        data.InvalidAfterwards = true
+
+                    end
+                else
+                    data.hidingToCheck = hidingToCheck
+                    data.checkNavId = checkNav:GetID()
+
+                end
+            end
+
+            if data.InvalidAfterwards and data.doneSearchesNearby < 5 then
+                self:TaskFail( "movement_search" )
+                self:StartTask( "movement_searchlastdir", { Want = 8, wasNormalSearch = true }, "i couldnt find somewhere to search" )
+                return
+
+            elseif data.InvalidAfterwards and data.doneSearchesNearby >= 5 then
+                self:TaskFail( "movement_search" )
+                self:StartTask( "movement_biginertia", { Want = 10 }, "im all done searching and i was in a loop" )
+                return
+
+            elseif self.IsSeeEnemy and self:GetEnemy() then
+                self:EnemyAcquired( "movement_search" )
+                return
+
+            elseif self:CanBashLockedDoor( data.searchCenter, 800 ) and self:BashLockedDoor( "movement_search" ) then
+                return
+
+            elseif data.tryAndSearchNearbyAfterwards then
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+                local rand2DOffset = VectorRand()
+                rand2DOffset.z = 0.1
+                rand2DOffset:Normalize()
+                rand2DOffset = rand2DOffset * math.random( 100, 200 )
+
+                local searchesNearbyExp = data.doneSearchesNearby ^ 1.8
+                local offsetScalar = 1 + ( searchesNearbyExp * 0.15 )
+
+                rand2DOffset = rand2DOffset * offsetScalar
+
+                local newSearchCenter = data.searchCenter + rand2DOffset
+                -- snap new center to the navmesh
+                local result = terminator_Extras.getNearestPosOnNav( newSearchCenter )
+                if not IsValid( result.area ) then
+                    -- nope, this pos is out of the navmesh, stay here!
+                    newSearchCenter = data.searchCenter
+
+                end
+                if IsValid( result.area ) and not self:areaIsReachable( result.area ) then
+                    -- nope, cant reach this nav!
+                    newSearchCenter = data.searchCenter
+
+                end
+                --print( rand2DOffset )
+                --debugoverlay.Cross( newSearchCenter, 100, 10, Color( 255,255,0 ), true )
+
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+                self:TaskFail( "movement_search" )
+                self:StartTask( "movement_search", {
+                    doneCount = doneCount,
+                    searchWant = data.searchWant + -1,
+                    searchRadius = data.searchRadius + 500,
+                    searchCenter = newSearchCenter,
+                    searchedNearCenter = data.searchedNearCenter,
+                    doneSearchesNearby = data.doneSearchesNearby + 1,
+                    hateLockedDoorDist = 2000
+
+                },
+                "i couldnt reach where i wanted to search, ill try somewhere nearby" )
+                return
+
+            end
+
+            -- wait
+            if data.time > CurTime() then return end
+
+            local myPos = self:GetPos()
+            local checkNavId = data.checkNavId
+            local distToHideSqr = myPos:DistToSqr( hidingToCheck )
+
+            if self:primaryPathInvalidOrOutdated( hidingToCheck ) then
+                self:SetupPathShell( hidingToCheck )
+                --debugoverlay.Cross( hidingToCheck, 10, 10, color_white, true )
+                -- search failed, try and get somewhere close!
+                if data.searchCenter and not self:primaryPathIsValid() then
+                    self.SearchCheckedNavs[checkNavId] = true
+                    self.SearchCheckedNavsCount = self.SearchCheckedNavsCount + 1
+                    self.SearchBadNavAreas[checkNavId] = true
+                    data.tryAndSearchNearbyAfterwards = true
+                    return
+
+                end
+            end
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local continueSearch = false -- do another search
+            local continueReason = ""
+            local unreachable = false
+            local waitTime = math.random( 0.2, 0.4 )
+            local searchWantInternal = data.searchWant or 0
+            local hateLockedDoorDist = data.hateLockedDoorDist or 350
+            local needsToDoANearbySearch = data.searchCenter and not data.searchedNearCenter and data.searchWant > 0
+
+            local myWep = self:GetWeapon()
+            local myShootPos = self:GetShootPos()
+
+            local isSoundHint = self:validSoundHint()
+            local isValuableSound
+            local distToSound
+            local soundSpammed
+            if isSoundHint then
+                local nextSearch = data.nextSoundSearch or 0
+                soundSpammed = nextSearch > CurTime()
+                distToSound = myPos:DistToSqr( self.lastHeardSoundHint.source )
+                isValuableSound = self.lastHeardSoundHint.valuable
+
+            end
+            local checkedNavsCount = self.SearchCheckedNavsCount or 0
+            local soundHintDistNeeded = ( checkedNavsCount ^ 1.5 ) * 120
+            soundHintDistNeeded = soundHintDistNeeded^2
+
+            local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 400 -- further than any other sound, gunshots and the like are worth the walk
+            valuableSoundDistNeeded = valuableSoundDistNeeded^2
+
+            local nextCheck = data.nextCheck or 0
+
+            if nextCheck < CurTime() then
+                data.nextCheck = CurTime() + math.Rand( 0.25, 0.5 )
+                self:SimpleSearchNearbyAreas( myPos, myShootPos )
+
+            end
+
+            local canGet, potentialWep = self:canGetWeapon()
+            coroutine_yield()
+
+            -- all done!
+            if searchWantInternal <= 0 then
+                self:TaskComplete( "movement_search" )
+                if math.random( 0, 100 ) < 40 and not self:IsMeleeWeapon( myWep ) then
+                    self:StartTask( "movement_perch", nil, "i was done searching with some luck and a real gun" )
+
+                else
+                    self:StartTask( "movement_handler", nil, "i was done searching" )
+
+                end
+                return
+
+            elseif doneCount > 2 and self:interceptIfWeCan( "movement_search", data ) then
+                return
+
+            elseif self:beatupVehicleIfWeCan( "movement_search" ) then
+                return
+
+            elseif doneCount >= 4 and self:WeaponIsPlacable( myWep ) then
+                self:TaskComplete( "movement_search" )
+                self:StartTask( "movement_placeweapon", nil, "i can place my wep and ive been searching a lil bit" )
+                return
+
+            elseif doneCount >= 40 and IsValid( self.awarenessUnknown[1]  ) then
+                self:TaskComplete( "movement_search" )
+                self:StartTask( "movement_understandobject", nil, "im curious and i've been searching a while" )
+                return
+
+            elseif canGet and not self.IsSeeEnemy and not needsToDoANearbySearch and self:getTheWeapon( "movement_search", potentialWep, "movement_search" ) then
+                return
+
+            elseif self:CanBashLockedDoor( nil, hateLockedDoorDist ) and self:BashLockedDoor( "movement_search" ) then
+                return
+
+            elseif isSoundHint and isValuableSound and not needsToDoANearbySearch and distToSound < valuableSoundDistNeeded then
+                self:TaskComplete( "movement_search" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard a valuable sound" )
+                return
+
+            elseif not soundSpammed and isSoundHint and distToSound < soundHintDistNeeded then
+                self:InvalidatePath( "searching nearby sound" )
+                self:TaskComplete( "movement_search" )
+                self:StartTask( "movement_search", {
+                    doneCount = doneCount,
+                    searchRadius = 500,
+                    searchWant = data.searchWant,
+                    Time = 0,
+                    searchCenter = self.lastHeardSoundHint.source,
+                    searchedNearCenter = false,
+                    nextSoundSearch = CurTime() + 0.5
+
+                }, "i heard something nearby, i will search there!" )
+                self.lastHeardSoundHint = nil
+                return
+
+            elseif not result and terminator_Extras.PosCanSee( myPos, hidingToCheck ) and SqrDistLessThan( distToHideSqr, 150 ) then
+                waitTime = 0
+                continueSearch = true
+                continueReason = "arrived"
+
+            elseif data.nextForcedSearch < CurTime() and not needsToDoANearbySearch then
+                continueSearch = true
+                continueReason = "timed out"
+
+            elseif result then
+                if not terminator_Extras.PosCanSee( myPos, hidingToCheck ) or SqrDistLessThan( distToHideSqr, 150 ) then
+                    unreachable = true
+
+                end
+                continueSearch = true
+                continueReason = "arrived, result"
+
+            elseif self.isUnstucking then
+                unreachable = true
+
+            end
+
+            if not self.SearchCheckedNavs then
+                self.SearchCheckedNavs = self.SearchBadNavAreas
+                self.SearchCheckedNavsCount = 0
+
+            end
+
+            if continueSearch then
+                self:TaskFail( "movement_search" )
+
+                if not isnumber( checkNavId ) then
+                    self:StartTask( "movement_handler", nil, "i couldnt find somewhere to search" )
+                    data.finishUp()
+                    return
+
+                else
+                    local newRadius = data.searchRadius + 200
+                    doneCount = doneCount + 1
+
+                    if not data.searchCenter then
+                        data.searchedNearCenter = true
+
+                    elseif data.searchedNearCenter ~= true then
+                        data.searchedNearCenter = self:GetPos():DistToSqr( data.searchCenter ) < 1500^2
+
+                    end
+
+                    self.SearchCheckedNavs[checkNavId] = true
+                    self.SearchCheckedNavsCount = self.SearchCheckedNavsCount + 1
+
+                    self:StartTask( "movement_search", {
+                        doneCount = doneCount,
+                        searchRadius = newRadius,
+                        searchWant = data.searchWant,
+                        Time = waitTime,
+                        searchCenter = data.searchCenter,
+                        searchedNearCenter = data.searchedNearCenter
+
+                    }, continueReason .. ", but i still want to keep searching" )
+
+                end
+            end
+
+            if unreachable then
+                self.SearchBadNavAreas[checkNavId] = true
+                self.SearchCheckedNavs[checkNavId] = true
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- run off like a headless chicken, searching spots we come across along the way
+    ["movement_searchlastdir"] = {
+        OnStart = function( self, data )
+            data.expiryTime = CurTime() + 10
+            if not isnumber( data.Want ) then
+                data.Want = 10
+            end
+            data.Want = data.Want + -1
+
+            if data.Want <= 0 then
+                data.InvalidAfterwards = true
+
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local searchPos = data.searchPos
+            if not data.searchPos then
+                local scoreData = {}
+                scoreData.canDoUnderWater = self:isUnderWater()
+                scoreData.self = self
+
+                local scoreFunction = function( scoreData, area1, area2 )
+                    local dropToArea = area1:ComputeAdjacentConnectionHeightChange( area2 )
+                    local score = math.Rand( 100, 150 )
+                    if scoreData.self.walkedAreas[area2:GetID()] then
+                        local time = scoreData.self.walkedAreaTimes[ area2:GetID() ]
+                        local timeSince = math.abs( time - CurTime() )
+                        score = score / timeSince
+
+                    end
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = score * 0.001
+
+                    end
+                    if math.abs( dropToArea ) > scoreData.self.loco:GetMaxJumpHeight() then
+                        score = 0
+
+                    end
+
+                    --debugoverlay.Text( area2:GetCenter(), tostring( math.Round( score ) ), 8 )
+
+                    return math.Clamp( score, 1, math.huge )
+
+                end
+
+                searchPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 2000, 3500 ), scoreFunction )
+                --debugoverlay.Cross( searchPos, 150, 10, Color( 255,255,255 ), true )
+                if not searchPos then
+                    data.InvalidAfterwards = true
+
+                else
+                    self:SetupPathShell( searchPos )
+
+                    if not self:primaryPathIsValid() then
+                        data.InvalidAfterwards = true
+
+                    else
+                        data.searchPos = searchPos
+
+                    end
+                end
+            end
+
+            if data.InvalidAfterwards then
+                if self.IsSeeEnemy then
+                    self:EnemyAcquired( "movement_searchlastdir" )
+                    return
+
+                end
+                local searchFailures = self.searchLastDirFailures or 0
+                searchFailures = searchFailures + 1
+
+                self.searchLastDirFailures = searchFailures
+
+                if searchFailures > 20 then
+                    self.searchLastDirFailures = 0
+                    self:TaskFail( "movement_searchlastdir" )
+                    self:StartTask( "movement_handler", nil, "i failed searching too much" )
+                    return
+
+                elseif data.wasNormalSearch then
+                    self:TaskFail( "movement_searchlastdir" )
+                    self:StartTask( "movement_biginertia", { Want = math.random( 1, 2 ) }, "i got in a loop, time to go somewhere else" )
+                    return
+
+                else
+                    self:TaskFail( "movement_searchlastdir" )
+                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 60 }, "nope try normal searching" )
+                    return
+
+                end
+            end
+
+            local nextCheck = data.nextCheck or 0
+
+            if nextCheck < CurTime() then
+                data.nextCheck = CurTime() + math.Rand( 0.25, 0.5 )
+                local myShootPos = self:GetShootPos()
+                local myPos = self:GetPos()
+                self:SimpleSearchNearbyAreas( myPos, myShootPos )
+
+            end
+            coroutine_yield()
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local newSearch = result or data.expiryTime < CurTime()
+            local canWep, potentialWep = self:canGetWeapon()
+
+            if canWep and not self.IsSeeEnemy and self:getTheWeapon( "movement_searchlastdir", potentialWep, "movement_searchlastdir" ) then
+                return
+
+            elseif self.IsSeeEnemy then
+                self:EnemyAcquired( "movement_searchlastdir" )
+
+            elseif self:interceptIfWeCan( "movement_searchlastdir", data ) then
+                return
+
+            elseif self:beatupVehicleIfWeCan( "movement_searchlastdir" ) then
+                return
+
+            elseif self:CanBashLockedDoor( nil, 800 ) then
+                self:BashLockedDoor( "movement_searchlastdir" )
+
+            elseif self:validSoundHint() then
+                self:TaskComplete( "movement_searchlastdir" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+
+            elseif newSearch and data.Want > 0 then
+                self:TaskComplete( "movement_searchlastdir" )
+                self:StartTask( "movement_searchlastdir", { Want = data.Want, wasNormalSearch = data.wasNormalSearch }, "i can search somewhere else" )
+
+            elseif newSearch and data.Want <= 0 then
+                if not data.wasNormalSearch then
+                    self:TaskComplete( "movement_searchlastdir" )
+                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 60, Time = 1.5 }, "im all done searching" )
+                    self.searchLastDirFailures = 0
+
+                else
+                    self:TaskComplete( "movement_searchlastdir" )
+                    self:StartTask( "movement_biginertia", { Want = 50 }, "im all done searching and i was in a loop" )
+
+                end
+            elseif IsValid( self.awarenessUnknown[1]  ) and data.Want < 1 then
+                self:TaskComplete( "movement_searchlastdir" )
+                self:StartTask( "movement_understandobject", nil, "im curious" )
+
+            elseif result == false then
+                self:TaskFail( "movement_searchlastdir" )
+                self:StartTask( "movement_searchlastdir", { Want = data.Want, wasNormalSearch = data.wasNormalSearch }, "my path failed" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- stare deeply into the soul of our enemy
+    -- and walk slowly towards them
+    ["movement_watch"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "watching enemy, killing old path" )
+
+            local enemy = self:GetEnemy()
+            local reallyAngry = self:IsReallyAngry()
+            local angry = self:IsAngry()
+
+            data.killCount = 0
+
+            if not data.tooCloseDist then
+                if reallyAngry then
+                    data.tooCloseDist = 1250
+
+                elseif angry then
+                    data.tooCloseDist = 500
+
+                else
+                    data.tooCloseDist = 250
+
+                end
+
+                data.tooCloseDist = data.tooCloseDist + self:DistAddedByKillerEnemy( enemy )
+
+            end
+
+            local tillWalkToSmallestDistTime = 20
+            if reallyAngry then
+                tillWalkToSmallestDistTime = 0
+
+            elseif angry then
+                tillWalkToSmallestDistTime = 1
+
+            elseif self.watchCount and self.watchCount >= 1 then
+                tillWalkToSmallestDistTime = 2
+
+            elseif enemy.terminator_endFirstWatch and ( enemy.terminator_endFirstWatch < CurTime() ) then
+                tillWalkToSmallestDistTime = 4
+
+            end
+
+            data.tillWalkToSmallestDist = CurTime() + tillWalkToSmallestDistTime
+
+            data.tooCloseDist = math.Clamp( data.tooCloseDist, 75, math.huge )
+            data.oldDistToEnemy = self.DistToEnemy
+
+            local killerrr = enemy and enemy.isTerminatorHunterKiller
+            if killerrr and self:IsRangedWeapon() then -- ok u deserve to be sniped
+                self:TaskComplete( "movement_watch" )
+                self:StartTask( "movement_camp", { maxNoSeeing = 400 }, "i want to kill this thing" )
+                return
+
+            else
+                self.PreventShooting = true -- this is not a SNIPING behaviour!
+
+            end
+
+            local timeMin, timeMax = 10, 20
+            local watchCount = self.watchCount or 0
+            if watchCount < 1 then
+                timeMin, timeMax = 10, 15 --40, 60
+            end
+            data.giveUpWatchingTime = CurTime() + math.random( timeMin, timeMax )
+
+            if enemy then
+                local old = enemy.terminator_TerminatorsWatching or {}
+                table.insert( old, self )
+                enemy.terminator_TerminatorsWatching = old
+
+            end
+
+            self:RunTask( "StartStaring" )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local enemy = self:GetEnemy()
+            local enemyPos = self:GetLastEnemyPosition( enemy )
+            local enemyBearingToMeAbs = math.huge
+            local goodEnemy = nil
+            local enemShootPos = enemyPos
+            if IsValid( enemy ) then
+                enemShootPos = self:EntShootPos( enemy )
+                data.dirToEnemy = ( self:GetShootPos() - enemShootPos ):GetNormalized()
+                goodEnemy = self.IsSeeEnemy
+                enemyBearingToMeAbs = self:enemyBearingToMeAbs()
+
+            end
+
+            if data.enemyIsBoxedIn == nil or data.nextCheckIfBoxedIn < CurTime() then
+                data.enemyIsBoxedIn = self:EnemyIsBoxedIn()
+                data.nextCheckIfBoxedIn = CurTime() + 1.5
+
+            end
+            local theyreInForASurprise = self:AnotherHunterIsHeadingToEnemy()
+
+            local tooCloseDist = data.tooCloseDist
+            if data.enemyIsBoxedIn == true or theyreInForASurprise or self:Health() < self:GetMaxHealth() * 0.9 then
+                tooCloseDist = math.min( tooCloseDist, 400 )
+
+            end
+
+            local lookingAtBearing = 9
+            local lookingAtLenient = 15
+            local enemyIsLookingAtMe = enemyBearingToMeAbs < lookingAtBearing
+
+            if goodEnemy and not enemyIsLookingAtMe then
+                data.SneakyStaring = true
+
+            elseif enemyIsLookingAtMe and not data.slinkAway and data.enemyIsBoxedIn ~= true then
+                local min, max = 8, 10
+                local watchCount = self.watchCount or 0
+                if watchCount > 1 then
+                    min, max = 1, 2
+
+                end
+                data.slinkAway = CurTime() + math.random( min, max )
+
+            elseif theyreInForASurprise and not data.doneSurpriseSetup then
+                data.doneSurpriseSetup = true
+                data.slinkAway = CurTime() + math.Rand( 2, 5 )
+
+            elseif data.SneakyStaring then
+                data.SneakyStaring = nil
+
+            end
+
+            coroutine_yield()
+
+            local beingFooled = IsValid( enemy.terminator_crouchingbaited ) and enemy.terminator_crouchingbaited ~= self and enemy.terminator_crouchingbaited.IsSeeEnemy
+            -- and and and and and and
+            local canFool = goodEnemy
+                and enemyIsLookingAtMe
+                and not IsValid( enemy.terminator_crouchingbaited ) -- another one of us is getting em
+                and not enemy.isTerminatorHunterKiller -- they are mean!
+                and math.random( 0, 100 ) > 85 -- dont do it first opportunity, that wouldnt be fun
+                and not self:EnemyIsLethalInMelee( enemy ) -- they are meaner!
+                and not enemy.terminator_CantConvinceImFriendly -- already tried to do it to em
+                and enemy:IsOnGround() -- ignore crouch jumping
+                and enemy.Crouching and enemy:Crouching()
+                and enemy.GetVelocity and enemy:GetVelocity():Length2D() < 75
+
+            -- trick them into thinking we're friendly via the universal language of crouching
+            if canFool then
+                data.baitcrouching = CurTime()
+                enemy.terminator_crouchingbaited = self
+
+            elseif beingFooled then
+                -- fool em!!!
+                if enemy.terminator_CantConvinceImFriendly then
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_followenemy", nil, "i gotta get close to them, hi, yeah im friendly!" )
+                    self.PreventShooting = nil
+                    return
+                -- another bot is fooling THEM!
+                else
+                    self.PreventShooting = true
+                    data.slinkAway = data.slinkAway or 0
+                    data.slinkAway = data.slinkAway + 400
+                    data.giveUpWatchingTime = CurTime() + 400
+
+                end
+            end
+
+            self:HandleFakeCrouching( data, enemy )
+
+            coroutine_yield()
+
+            -- don't watch too much
+            local maxWatches = 4 -- should be 4!
+
+            -- the player looked at us earlier and is still looking
+            local slinkAwayTime = data.slinkAway or math.huge
+            local canWep, potentialWep = self:canGetWeapon()
+
+            -- move forward if enemy moves around!
+            -- slinkAwayTime check means it only happens if enemy has looked directly at us at least once
+            if not data.Unreachable and goodEnemy and slinkAwayTime > CurTime() and not self:EnemyIsLethalInMelee( enemy ) then
+                local walkedInStepWant = self.walkedInStepWant or math.random( 1, 4 )
+                local walkedInStepChance = walkedInStepWant * 0.1
+                local canWalkInStep = IsValid( enemy ) and enemy:GetVelocity():Length() > self.WalkSpeed and math.Rand( 0, 100 ) < walkedInStepChance
+                if canWalkInStep and enemyBearingToMeAbs < lookingAtLenient then
+                    self.walkedInStepWant = walkedInStepWant - 1
+                    data.wasWalkingInStep = true
+
+                end
+                local lastPos = data.lastEnemyDistPos
+                local needsToSave = not lastPos or ( lastPos and enemyPos:DistToSqr( lastPos ) > self.MoveSpeed^2 )
+
+                local add
+
+                -- if we've been close to the enemy before in a watch, walk up to them
+                if data.tillWalkToSmallestDist < CurTime() then
+                    local oldNearest = self.term_WatchTask_NearestDistToEnemy
+                    if not oldNearest or self.DistToEnemy < oldNearest then
+                        self.term_WatchTask_NearestDistToEnemy = self.DistToEnemy
+
+                    else
+                        add = math.Rand( 0.6, 1 )
+                        self.term_WatchTask_NearestDistToEnemy = oldNearest + ( add * 200 )
+
+                    end
+                end
+
+
+                if data.wasWalkingInStep and needsToSave then
+                    data.lastEnemyDistPos = enemyPos
+                    add = math.Rand( 0.2, 0.5 )
+
+                end
+
+                local tooCloseStepForward = data.oldDistToEnemy - self.MoveSpeed / 2
+                if self.DistToEnemy < tooCloseStepForward then
+                    if not data.nextWalkingForward or data.nextWalkingForward < CurTime() then
+                        data.oldDistToEnemy = self.DistToEnemy
+                        add = math.Rand( 0.5, 1.5 )
+                    end
+                    data.nextWalkingForward = CurTime() + math.Rand( 1, 5 )
+
+                else
+                    data.nextWalkingForward = nil
+
+                end
+
+                if add then
+                    local oldTimeNeededToMove = data.timeNeededToMove or 0
+                    local timeNeededToMove = math.max( oldTimeNeededToMove + add, CurTime() + add )
+                    data.timeNeededToMove = timeNeededToMove
+
+                end
+
+                local _, canShootTr = terminator_Extras.PosCanSeeComplex( self:GetShootPos(), self:EntShootPos( enemy ), self, MASK_SHOT )
+                local canShoot = not canShootTr.Hit or canShootTr.Entity == enemy
+
+                local myTbl = entMeta.GetTable( self )
+
+                coroutine_yield()
+
+                if not canShoot or myTbl.terminator_HandlingLadder or myTbl.IsSwimming( self, myTbl ) or ( data.timeNeededToMove and data.timeNeededToMove > CurTime() ) then
+                    if self:primaryPathInvalidOrOutdated( enemyPos ) then
+                        local result = terminator_Extras.getNearestPosOnNav( enemyPos )
+                        if not IsValid( result.area ) then data.Unreachable = true end
+
+                        self:SetupPathShell( enemyPos )
+                        if not self:primaryPathIsValid() then data.Unreachable = true end
+
+                    end
+
+                    self:ControlPath2()
+
+                end
+            end
+
+            if ( enemy and enemy.isTerminatorHunterKiller ) and canWep and self:getTheWeapon( "movement_watch", potentialWep, "movement_handler" ) then
+                return
+
+            elseif slinkAwayTime < CurTime() then
+                -- yup they are staring
+                if data.crouchbaitcount then
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_followenemy", nil, "friendly, that's me, im friendly!" )
+                    self.PreventShooting = true
+                elseif theyreInForASurprise then
+                    -- lots of bots watching
+                    if enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching > math.random( 1, 4 ) then
+                        self:TaskComplete( "movement_watch" )
+                        self:StartTask( "movement_stalkenemy", nil, "thats enough looking" )
+                        self.PreventShooting = true -- keep
+
+                    -- its just me!
+                    else
+                        data.slinkAway = CurTime() + math.Rand( 2, 4 )
+                        data.giveUpWatchingTime = CurTime() + math.Rand( 4, 8 )
+
+                    end
+                -- don't do this forever!
+                elseif enemyBearingToMeAbs < lookingAtLenient then
+                    local watchCount = self.watchCount or 0
+                    self.watchCount = watchCount + 0.4
+                    if self.watchCount > maxWatches then
+                        self.boredOfWatching = true
+
+                    end
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_stalkenemy", nil, "thats enough looking" )
+                    self.PreventShooting = true -- keep
+                -- they didnt notice us!
+                else
+                    data.slinkAway = nil
+
+                end
+             -- the surprise has happened!
+            elseif data.doneSurpriseSetup and not theyreInForASurprise and not beingFooled then
+                if enemy and enemy.isTerminatorHunterKiller then
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_stalkenemy", nil, "surprise has happened, time to close in.. carefully!" )
+                    self.PreventShooting = nil
+
+                else
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_flankenemy", nil, "surprise has happened, time to close in!" )
+                    self.PreventShooting = nil
+
+                end
+            -- too close bub!
+            elseif not beingFooled and ( self.DistToEnemy < tooCloseDist or ( enemy and enemy.isTerminatorHunterKiller and not self:EnemyIsLethalInMelee( enemy ) ) ) then
+                local reachable = self:EnemyIsReachable()
+                if reachable and self:EnemyIsLethalInMelee( enemy ) then
+                    self:GetTheBestWeapon()
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_backthehellup", nil, "it's too close, aah!" )
+                    self.PreventShooting = nil
+
+                elseif reachable then
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_flankenemy", nil, "enemy is close, gonna rush em" )
+                    self.PreventShooting = nil
+                    if data.enemyIsBoxedIn == true then
+                        -- charge enemy
+                        self:ReallyAnger( 40 )
+
+                    end
+                else
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_stalkenemy", nil, "they're close and i cant reach them, slinking!" )
+                    self.PreventShooting = nil
+
+                end
+            elseif data.killCount >= 3 then
+                self:TaskComplete( "movement_watch" )
+                self:StartTask( "movement_camp", { maxNoSeeing = 300 }, "this spot is great, im killing so many enemies!" )
+            -- where'd you go...
+            elseif not self.IsSeeEnemy then
+                self:TaskComplete( "movement_watch" )
+                self:StartTask( "movement_approachlastseen", { pos = self.EnemyLastPos }, "where'd you go" )
+                self.PreventShooting = true
+            -- i've been watching long enough
+            elseif data.giveUpWatchingTime < CurTime() then
+                local watchCount = self.watchCount or 0
+                self.watchCount = watchCount + 1
+                if self.watchCount > maxWatches then
+                    self.boredOfWatching = true
+                end
+                if data.enemyIsBoxedIn == true then
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_followenemy", nil, "they're boxed in!" )
+                    self.PreventShooting = true
+                    -- charge enemy
+                    self:ReallyAnger( 40 )
+
+                else
+                    self:TaskComplete( "movement_watch" )
+                    self:StartTask( "movement_stalkenemy", nil, "all done watching" )
+                    self.PreventShooting = true
+
+                end
+            -- that's quite a weapon!
+            elseif self:getLostHealth() > 10 or self:inSeriousDanger() then
+                if enemy then
+                    enemy.terminator_CantConvinceImFriendly = true
+                    enemy.terminator_endFirstWatch = CurTime() -- they fight back, nobody stares at them for free anymore
+
+                end
+                self:TaskComplete( "movement_watch" )
+                self:StartTask( "movement_stalkenemy", { flee = true }, "that really hurt!" )
+                self.PreventShooting = nil
+            -- you shot me!!
+            elseif self:getLostHealth() > 1 and not beingFooled then
+                self:TaskComplete( "movement_watch" )
+                self:StartTask( "movement_followenemy", nil, "that hurt a bit" )
+                self:ReallyAnger( 40 )
+                self.PreventShooting = nil
+                if enemy then
+                    enemy.terminator_CantConvinceImFriendly = true
+
+                end
+            end
+        end,
+        OnKillEnemy = function( self, data )
+            data.killCount = data.killCount + 1
+
+        end,
+        OnInstantKillEnemy = function( self, data )
+            data.killCount = data.killCount + 1
+
+        end,
+        OnEnd = function( self, _ )
+            local enem = self:GetEnemy()
+            -- this is over-engineered
+            if not IsValid( enem ) then return end
+            if not enem.terminator_TerminatorsWatching then return end
+
+            table.RemoveByValue( enem.terminator_TerminatorsWatching, self )
+            if not IsTableOfEntitiesValid( enem.terminator_TerminatorsWatching ) then
+                for index, ent in ipairs( enem.terminator_TerminatorsWatching ) do
+                    if IsValid( ent ) then continue end
+                    table.remove( enem.terminator_TerminatorsWatching, index )
+
+                end
+            end
+        end,
+        ShouldRun = function( self, data )
+            return false
+        end,
+        ShouldWalk = function( self, data )
+            return true
+        end,
+    },
+    -- stalk the enemy, keep a wide berth between us and them
+    -- basically orbits them, and goes in for the kill if we end up behind them.
+    ["movement_stalkenemy"] = {
+        OnStart = function( self, data )
+            --print( "stalkstart" )
+
+            data.want = data.want or 8
+            data.distMul = data.distMul or 1
+            data.stalksSinceLastSeen = 0
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            if not ( data.InvalidAfterwards or data.stalkPos ) then
+                local myPos = self:GetPos()
+                local enemy = self:GetEnemy()
+                local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
+                local enemyPos = self:GetLastEnemyPosition( enemy ) or data.lastKnownStalkPos or self:GetPos()
+                if not enemyPos then
+                    data.InvalidAfterwards = true
+                    return
+
+                end
+
+                local enemyDir = data.lastKnownStalkDir or self:GetForward()
+                local enemyDis = data.lastKnownStalkDist or Distance2D( enemyPos, myPos ) or 1000
+
+                coroutine_yield()
+
+                if IsValid( enemy ) then
+                    enemyDir = enemy:GetForward()
+
+                    if data.forcedOrbitDist then
+                        enemyDis = data.forcedOrbitDist
+
+                    elseif self.IsSeeEnemy then
+                        enemyDis = Distance2D( myPos, enemyPos )
+
+                    end
+                end
+
+                local oldBearing = data.bearingAdded
+                -- increment the "behind enemy" check, for big open maps where we never get a chance to be hidden.
+                if oldBearing then
+                    local step = 1
+                    if self:IsReallyAngry() then
+                        step = 5
+
+                    elseif self:IsAngry() then
+                        step = 2
+
+                    end
+
+                    data.bearingAdded = math.Clamp( data.bearingAdded + -step, -80, 0 )
+
+                else
+                    data.bearingAdded = 0
+
+                end
+
+                self:InvalidatePath( "new stalking path" )
+
+                local hp = self:Health()
+                local maxHp = self:GetMaxHealth()
+
+                local result = terminator_Extras.getNearestPosOnNav( enemyPos )
+
+                local enemyOnNav = IsValid( result.area )
+                if enemyPos then
+                    local minEnemyDist = 0
+                    if tooDangerousToApproach then
+                        minEnemyDist = math.max( self.DistToEnemy * 0.75, 500 )
+
+                    end
+
+                    enemyDis = math.Clamp( enemyDis, minEnemyDist, math.huge )
+
+                    local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
+
+                    local innerBoundary = math.Clamp( enemyDis + -300, 0, math.huge ) + distAddedByKiller
+                    local outerBoundary = innerBoundary + 1000 + distAddedByKiller
+                    local hardInnerBoundary = math.Clamp( enemyDis + -1000, minEnemyDist, math.huge ) + distAddedByKiller
+                    local hardOuterBoundary = innerBoundary + 2000 + distAddedByKiller
+                    local enemyArea = result.area
+                    local enemyAreaCenter = enemyOnNav and enemyArea:GetCenter() or enemyPos
+
+                    if myPos:DistToSqr( enemyAreaCenter ) > hardOuterBoundary^2 and self:areaIsReachable( enemyArea ) then
+                        self:TaskFail( "movement_stalkenemy" )
+                        self:StartTask( "movement_flankenemy", { Time = 0.2 }, "got too far, i'll just close in" )
+                        return
+
+                    end
 
                     local scoreData = {}
-                    scoreData.blockRadiusEnd = true
-                    scoreData.searchRadius = data.searchRadius
-                    scoreData.searchCenter = pickedSearchCenter
-                    scoreData.canDoUnderWater = self:isUnderWater()
-                    scoreData.decreasingScores = {}
-                    scoreData.self = self
-                    scoreData.walkedAreas = self.walkedAreas
-                    scoreData.walkedAreaTimes = self.walkedAreas
+                    scoreData.lethalCloseRange = tooDangerousToApproach
+                    scoreData.hateVisible = hp < maxHp * 0.5
+                    scoreData.enemyArea = enemyArea
+                    scoreData.enemyAreaCenter = enemyAreaCenter
+                    scoreData.innerBoundary = innerBoundary
+                    scoreData.outerBoundary = outerBoundary
+                    scoreData.hardInnerBoundary = hardInnerBoundary
+                    scoreData.hardOuterBoundary = hardOuterBoundary
+                    scoreData.lastStalkFromPos = data.lastStalkFromPos or myPos
+                    scoreData.stalkStartPos = myPos
+                    scoreData.unreachableAreasCached = self.unreachableAreas
 
-                    hidingToCheck = nil
-                    local checkCenter
+                    scoreData.lowestHeightAllowed = math.min( scoreData.enemyAreaCenter.z, myPos.z )
+                    --debugoverlay.Cross( scoreData.lastStalkFromPos, 10, 20, color_white, true )
 
+                    scoreData.canGoUnderwater = self:isUnderWater()
+
+                    -- find area to my left or right, relative to enemy, basically circle the enemy 
                     local scoreFunction = function( scoreData, area1, area2 )
-                        local localSelf = scoreData.self
-                        if not localSelf:areaIsReachable( area2 ) then return 0 end
                         if area2:IsBlocked() then return 0 end
+                        if not area2:IsConnected( area1 ) then return 0 end
 
-                        local score = scoreData.decreasingScores[area1:GetID()] or 10000
                         local area2sId = area2:GetID()
+                        if scoreData.unreachableAreasCached[ area2sId ] then return 0 end
 
-                        if not scoreData.canDoUnderWater and area2:IsUnderwater() then
-                            score = 1
+                        local area2Center = area2:GetCenter()
+                        local distanceTravelled = DistToSqr2D( area2Center, scoreData.lastStalkFromPos )
+                        local wrongDirection = area2Center:DistToSqr( scoreData.lastStalkFromPos ) < area2Center:DistToSqr( scoreData.stalkStartPos )
+                        local score = distanceTravelled
+                        local areaDistanceToEnemy2 = DistToSqr2D( area2Center, scoreData.enemyAreaCenter )
+                        local tooClose = SqrDistLessThan( areaDistanceToEnemy2, scoreData.innerBoundary )
+                        local tooFar = SqrDistGreaterThan( areaDistanceToEnemy2, scoreData.outerBoundary )
+                        local breakingLightRing = tooClose or tooFar
+                        local bigTooClose = SqrDistLessThan( areaDistanceToEnemy2, scoreData.hardInnerBoundary )
+                        local bigTooFar = SqrDistGreaterThan( areaDistanceToEnemy2, scoreData.hardOuterBoundary )
+                        local breakingHardRing = bigTooFar or bigTooClose
+                        local heightChange = math.abs( area2:ComputeAdjacentConnectionHeightChange( area1 ) )
 
-                        end
-                        -- cant jump back up
-                        local jumpHeight = scoreData.self.loco:GetMaxJumpHeight()
-                        local heightDiff = area1:ComputeAdjacentConnectionHeightChange( area2 )
-                        if heightDiff < -jumpHeight * 1.5 then
-                            score = 1
-
-                        elseif heightDiff > jumpHeight then
-                            return 1
-
-                        end
-
-                        -- search parts of the map we haven't seen yet
-                        local timeSince = 1
-                        if scoreData.walkedAreas[area2sId] then
-                            local time = scoreData.self.walkedAreaTimes[area2sId]
-                            timeSince = math.abs( time - CurTime() )
+                        if heightChange > self.loco:GetMaxJumpHeight() then
+                            return 0
 
                         end
 
-                        if not localSelf.SearchCheckedNavs[area2sId] then
-                            local hidingSpots = area2:GetHidingSpots( 1 )
-                            for _, spot in ipairs( hidingSpots ) do
-                                local myShootPos = localSelf:GetShootPos()
-                                local spotOffsetted = spot + plus25Z
-                                if not util.IsInWorld( spotOffsetted ) then continue end -- corrupt navarea
-                                if terminator_Extras.PosCanSeeComplex( myShootPos, spotOffsetted, localSelf ) then
-                                    localSelf.SearchCheckedNavs[area2sId] = true
-                                    localSelf.SearchCheckedNavsCount = localSelf.SearchCheckedNavsCount + 1
-                                    score = 100 / timeSince -- this spot makes us curious, search here
-                                    break
+                        if not IsValid( scoreData.enemyArea ) then return math.huge end
 
-                                end
-                                local distToNew = spotOffsetted:Distance( scoreData.searchCenter )
-                                local distToOld
-                                if hidingToCheck then
-                                    distToOld = hidingToCheck:Distance( scoreData.searchCenter )
+                        if enemyOnNav and not area2:IsCompletelyVisible( scoreData.enemyArea ) then
+                            score = score^ 1.45
 
-                                end
-                                if not hidingToCheck then
-                                    hidingToCheck = spotOffsetted
+                        elseif scoreData.hateVisible then
+                            score = score^0.1
 
-                                elseif distToOld and distToNew > ( distToOld + 1000 ) then -- trash search spot, we stop now
-                                    return math.huge
+                        end
 
-                                elseif distToNew < distToOld then
-                                    hidingToCheck = spotOffsetted
-                                    return 200 / timeSince -- makes us curious, keep checking here
+                        if self.walkedAreas[area2sId] then
+                            score = score^0.85
 
-                                end
+                        end
+                        if area2:IsUnderwater() and not scoreData.canGoUnderwater then
+                            score = score^0.08
+
+                        end
+                        if wrongDirection then
+                            -- you know what's really cool? NOT going where we just were!
+                            score = score / ( score * 10000 )
+
+                        end
+
+                        if breakingHardRing and bigTooClose then
+                            if scoreData.lethalCloseRange then
+                                score = score / ( score * 10000 )
+
+                            else
+                                score = score^0.4
+
                             end
-                        else
-                            score = math.min( score, 100 ) / timeSince
+                        elseif breakingHardRing and bigTooFar then
+                            score = score^0.2
+
+                        elseif breakingLightRing then
+                            if tooClose then
+                                score = score^0.9
+
+                            elseif tooFar then
+                                score = score^0.8
+
+                            end
+                        end
+                        if area2Center.z < scoreData.lowestHeightAllowed + -100 then
+                            score = score^0.08
+
+                        end
+                        if heightChange > self.loco:GetStepHeight() * 2 then
+                            score = score^0.2
 
                         end
 
-                        scoreData.decreasingScores[area2sId] = score + -1
+                        --debugoverlay.Text( area2Center, tostring( math.Round( score, 2 ) ), 1, false )
 
-                        if needsToDoANearbySearch then
-                            score = score / area2:GetCenter():Distance( scoreData.searchCenter )
-
-                        end
                         return score
 
                     end
 
                     coroutine_yield()
 
-                    checkCenter, checkNav = self:findValidNavResult( scoreData, self:GetPos(), scoreData.searchRadius, scoreFunction )
-                    hidingToCheck = hidingToCheck or checkCenter
+                    data.stalkPos = self:findValidNavResult( scoreData, self:GetPos(), math.Clamp( self.DistToEnemy * 2, 1000, math.Rand( 5000, 7000 ) ), scoreFunction )
 
                     coroutine_yield()
 
-                    if not hidingToCheck or not IsValid( checkNav ) then -- couldnt find anywhere to check
-                        if needsToDoANearbySearch then
-                            data.tryAndSearchNearbyAfterwards = true
+                    if data.stalkPos then
+                        --debugoverlay.Cross( stalkPos, 40, 5, Color( 255, 255, 0 ), true )
+                        if enemyOnNav then
+                            -- build path left or right, weight it to never get too close to enemy aswell.
+                            self:SetupFlankingPath( data.stalkPos, result.area, self.DistToEnemy * 0.8 )
 
                         else
-                            data.InvalidAfterwards = true
+                            self:SetupPathShell( data.stalkPos )
 
                         end
-                    else
-                        data.hidingToCheck = hidingToCheck
-                        data.checkNavId = checkNav:GetID()
-
                     end
                 end
 
-                if data.InvalidAfterwards and data.doneSearchesNearby < 5 then
-                    self:TaskFail( "movement_search" )
-                    self:StartTask( "movement_searchlastdir", { Want = 8, wasNormalSearch = true }, "i couldnt find somewhere to search" )
-                    return
+                if self:primaryPathIsValid() then
+                    local stalksSinceLastSeen
 
-                elseif data.InvalidAfterwards and data.doneSearchesNearby >= 5 then
-                    self:TaskFail( "movement_search" )
-                    self:StartTask( "movement_biginertia", { Want = 10 }, "im all done searching and i was in a loop" )
-                    return
-
-                elseif self.IsSeeEnemy and self:GetEnemy() then
-                    self:EnemyAcquired( "movement_search" )
-                    return
-
-                elseif self:CanBashLockedDoor( data.searchCenter, 800 ) and self:BashLockedDoor( "movement_search" ) then
-                    return
-
-                elseif data.tryAndSearchNearbyAfterwards then
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                    local rand2DOffset = VectorRand()
-                    rand2DOffset.z = 0.1
-                    rand2DOffset:Normalize()
-                    rand2DOffset = rand2DOffset * math.random( 100, 200 )
-
-                    local searchesNearbyExp = data.doneSearchesNearby ^ 1.8
-                    local offsetScalar = 1 + ( searchesNearbyExp * 0.15 )
-
-                    rand2DOffset = rand2DOffset * offsetScalar
-
-                    local newSearchCenter = data.searchCenter + rand2DOffset
-                    -- snap new center to the navmesh
-                    local result = terminator_Extras.getNearestPosOnNav( newSearchCenter )
-                    if not IsValid( result.area ) then
-                        -- nope, this pos is out of the navmesh, stay here!
-                        newSearchCenter = data.searchCenter
-
-                    end
-                    if IsValid( result.area ) and not self:areaIsReachable( result.area ) then
-                        -- nope, cant reach this nav!
-                        newSearchCenter = data.searchCenter
-
-                    end
-                    --print( rand2DOffset )
-                    --debugoverlay.Cross( newSearchCenter, 100, 10, Color( 255,255,0 ), true )
-
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                    self:TaskFail( "movement_search" )
-                    self:StartTask( "movement_search", {
-                        doneCount = doneCount,
-                        searchWant = data.searchWant + -1,
-                        searchRadius = data.searchRadius + 500,
-                        searchCenter = newSearchCenter,
-                        searchedNearCenter = data.searchedNearCenter,
-                        doneSearchesNearby = data.doneSearchesNearby + 1,
-                        hateLockedDoorDist = 2000
-
-                    },
-                    "i couldnt reach where i wanted to search, ill try somewhere nearby" )
-                    return
-
-                end
-
-                -- wait
-                if data.time > CurTime() then return end
-
-                local myPos = self:GetPos()
-                local checkNavId = data.checkNavId
-                local distToHideSqr = myPos:DistToSqr( hidingToCheck )
-
-                if self:primaryPathInvalidOrOutdated( hidingToCheck ) then
-                    self:SetupPathShell( hidingToCheck )
-                    --debugoverlay.Cross( hidingToCheck, 10, 10, color_white, true )
-                    -- search failed, try and get somewhere close!
-                    if data.searchCenter and not self:primaryPathIsValid() then
-                        self.SearchCheckedNavs[checkNavId] = true
-                        self.SearchCheckedNavsCount = self.SearchCheckedNavsCount + 1
-                        self.SearchBadNavAreas[checkNavId] = true
-                        data.tryAndSearchNearbyAfterwards = true
-                        return
-
-                    end
-                end
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local continueSearch = false -- do another search
-                local continueReason = ""
-                local unreachable = false
-                local waitTime = math.random( 0.2, 0.4 )
-                local searchWantInternal = data.searchWant or 0
-                local hateLockedDoorDist = data.hateLockedDoorDist or 350
-                local needsToDoANearbySearch = data.searchCenter and not data.searchedNearCenter and data.searchWant > 0
-
-                local myWep = self:GetWeapon()
-                local myShootPos = self:GetShootPos()
-
-                local isSoundHint = self:validSoundHint()
-                local isValuableSound
-                local distToSound
-                local soundSpammed
-                if isSoundHint then
-                    local nextSearch = data.nextSoundSearch or 0
-                    soundSpammed = nextSearch > CurTime()
-                    distToSound = myPos:DistToSqr( self.lastHeardSoundHint.source )
-                    isValuableSound = self.lastHeardSoundHint.valuable
-
-                end
-                local checkedNavsCount = self.SearchCheckedNavsCount or 0
-                local soundHintDistNeeded = ( checkedNavsCount ^ 1.5 ) * 120
-                soundHintDistNeeded = soundHintDistNeeded^2
-
-                local valuableSoundDistNeeded = ( checkedNavsCount ^ 1.5 ) * 400 -- further than any other sound, gunshots and the like are worth the walk
-                valuableSoundDistNeeded = valuableSoundDistNeeded^2
-
-                local nextCheck = data.nextCheck or 0
-
-                if nextCheck < CurTime() then
-                    data.nextCheck = CurTime() + math.Rand( 0.25, 0.5 )
-                    self:SimpleSearchNearbyAreas( myPos, myShootPos )
-
-                end
-
-                local canGet, potentialWep = self:canGetWeapon()
-                coroutine_yield()
-
-                -- all done!
-                if searchWantInternal <= 0 then
-                    self:TaskComplete( "movement_search" )
-                    if math.random( 0, 100 ) < 40 and not self:IsMeleeWeapon( myWep ) then
-                        self:StartTask( "movement_perch", nil, "i was done searching with some luck and a real gun" )
-
-                    else
-                        self:StartTask( "movement_handler", nil, "i was done searching" )
-
-                    end
-                    return
-
-                elseif doneCount > 2 and self:interceptIfWeCan( "movement_search", data ) then
-                    return
-
-                elseif self:beatupVehicleIfWeCan( "movement_search" ) then
-                    return
-
-                elseif doneCount >= 4 and self:WeaponIsPlacable( myWep ) then
-                    self:TaskComplete( "movement_search" )
-                    self:StartTask( "movement_placeweapon", nil, "i can place my wep and ive been searching a lil bit" )
-                    return
-
-                elseif doneCount >= 40 and IsValid( self.awarenessUnknown[1]  ) then
-                    self:TaskComplete( "movement_search" )
-                    self:StartTask( "movement_understandobject", nil, "im curious and i've been searching a while" )
-                    return
-
-                elseif canGet and not self.IsSeeEnemy and not needsToDoANearbySearch and self:getTheWeapon( "movement_search", potentialWep, "movement_search" ) then
-                    return
-
-                elseif self:CanBashLockedDoor( nil, hateLockedDoorDist ) and self:BashLockedDoor( "movement_search" ) then
-                    return
-
-                elseif isSoundHint and isValuableSound and not needsToDoANearbySearch and distToSound < valuableSoundDistNeeded then
-                    self:TaskComplete( "movement_search" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard a valuable sound" )
-                    return
-
-                elseif not soundSpammed and isSoundHint and distToSound < soundHintDistNeeded then
-                    self:InvalidatePath( "searching nearby sound" )
-                    self:TaskComplete( "movement_search" )
-                    self:StartTask( "movement_search", {
-                        doneCount = doneCount,
-                        searchRadius = 500,
-                        searchWant = data.searchWant,
-                        Time = 0,
-                        searchCenter = self.lastHeardSoundHint.source,
-                        searchedNearCenter = false,
-                        nextSoundSearch = CurTime() + 0.5
-
-                    }, "i heard something nearby, i will search there!" )
-                    self.lastHeardSoundHint = nil
-                    return
-
-                elseif not result and terminator_Extras.PosCanSee( myPos, hidingToCheck ) and SqrDistLessThan( distToHideSqr, 150 ) then
-                    waitTime = 0
-                    continueSearch = true
-                    continueReason = "arrived"
-
-                elseif data.nextForcedSearch < CurTime() and not needsToDoANearbySearch then
-                    continueSearch = true
-                    continueReason = "timed out"
-
-                elseif result then
-                    if not terminator_Extras.PosCanSee( myPos, hidingToCheck ) or SqrDistLessThan( distToHideSqr, 150 ) then
-                        unreachable = true
-
-                    end
-                    continueSearch = true
-                    continueReason = "arrived, result"
-
-                elseif self.isUnstucking then
-                    unreachable = true
-
-                end
-
-                if not self.SearchCheckedNavs then
-                    self.SearchCheckedNavs = self.SearchBadNavAreas
-                    self.SearchCheckedNavsCount = 0
-
-                end
-
-                if continueSearch then
-                    self:TaskFail( "movement_search" )
-
-                    if not isnumber( checkNavId ) then
-                        self:StartTask( "movement_handler", nil, "i couldnt find somewhere to search" )
-                        data.finishUp()
-                        return
-
-                    else
-                        local newRadius = data.searchRadius + 200
-                        doneCount = doneCount + 1
-
-                        if not data.searchCenter then
-                            data.searchedNearCenter = true
-
-                        elseif data.searchedNearCenter ~= true then
-                            data.searchedNearCenter = self:GetPos():DistToSqr( data.searchCenter ) < 1500^2
-
-                        end
-
-                        self.SearchCheckedNavs[checkNavId] = true
-                        self.SearchCheckedNavsCount = self.SearchCheckedNavsCount + 1
-
-                        self:StartTask( "movement_search", {
-                            doneCount = doneCount,
-                            searchRadius = newRadius,
-                            searchWant = data.searchWant,
-                            Time = waitTime,
-                            searchCenter = data.searchCenter,
-                            searchedNearCenter = data.searchedNearCenter
-
-                        }, continueReason .. ", but i still want to keep searching" )
-
-                    end
-                end
-
-                if unreachable then
-                    self.SearchBadNavAreas[checkNavId] = true
-                    self.SearchCheckedNavs[checkNavId] = true
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- run off like a headless chicken, searching spots we come across along the way
-        ["movement_searchlastdir"] = {
-            OnStart = function( self, data )
-                data.expiryTime = CurTime() + 10
-                if not isnumber( data.Want ) then
-                    data.Want = 10
-                end
-                data.Want = data.Want + -1
-
-                if data.Want <= 0 then
-                    data.InvalidAfterwards = true
-
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local searchPos = data.searchPos
-                if not data.searchPos then
-                    local scoreData = {}
-                    scoreData.canDoUnderWater = self:isUnderWater()
-                    scoreData.self = self
-
-                    local scoreFunction = function( scoreData, area1, area2 )
-                        local dropToArea = area1:ComputeAdjacentConnectionHeightChange( area2 )
-                        local score = math.Rand( 100, 150 )
-                        if scoreData.self.walkedAreas[area2:GetID()] then
-                            local time = scoreData.self.walkedAreaTimes[ area2:GetID() ]
-                            local timeSince = math.abs( time - CurTime() )
-                            score = score / timeSince
-
-                        end
-                        if not scoreData.canDoUnderWater and area2:IsUnderwater() then
-                            score = score * 0.001
-
-                        end
-                        if math.abs( dropToArea ) > scoreData.self.loco:GetMaxJumpHeight() then
-                            score = 0
-
-                        end
-
-                        --debugoverlay.Text( area2:GetCenter(), tostring( math.Round( score ) ), 8 )
-
-                        return math.Clamp( score, 1, math.huge )
-
-                    end
-
-                    searchPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 2000, 3500 ), scoreFunction )
-                    --debugoverlay.Cross( searchPos, 150, 10, Color( 255,255,255 ), true )
-                    if not searchPos then
-                        data.InvalidAfterwards = true
-
-                    else
-                        self:SetupPathShell( searchPos )
-
-                        if not self:primaryPathIsValid() then
-                            data.InvalidAfterwards = true
-
-                        else
-                            data.searchPos = searchPos
-
-                        end
-                    end
-                end
-
-                if data.InvalidAfterwards then
                     if self.IsSeeEnemy then
-                        self:EnemyAcquired( "movement_searchlastdir" )
-                        return
-
-                    end
-                    local searchFailures = self.searchLastDirFailures or 0
-                    searchFailures = searchFailures + 1
-
-                    self.searchLastDirFailures = searchFailures
-
-                    if searchFailures > 20 then
-                        self.searchLastDirFailures = 0
-                        self:TaskFail( "movement_searchlastdir" )
-                        self:StartTask( "movement_handler", nil, "i failed searching too much" )
-                        return
-
-                    elseif data.wasNormalSearch then
-                        self:TaskFail( "movement_searchlastdir" )
-                        self:StartTask( "movement_biginertia", { Want = math.random( 1, 2 ) }, "i got in a loop, time to go somewhere else" )
-                        return
+                        stalksSinceLastSeen = 0
 
                     else
-                        self:TaskFail( "movement_searchlastdir" )
-                        self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 60 }, "nope try normal searching" )
-                        return
-
-                    end
-                end
-
-                local nextCheck = data.nextCheck or 0
-
-                if nextCheck < CurTime() then
-                    data.nextCheck = CurTime() + math.Rand( 0.25, 0.5 )
-                    local myShootPos = self:GetShootPos()
-                    local myPos = self:GetPos()
-                    self:SimpleSearchNearbyAreas( myPos, myShootPos )
-
-                end
-                coroutine_yield()
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local newSearch = result or data.expiryTime < CurTime()
-                local canWep, potentialWep = self:canGetWeapon()
-
-                if canWep and not self.IsSeeEnemy and self:getTheWeapon( "movement_searchlastdir", potentialWep, "movement_searchlastdir" ) then
-                    return
-
-                elseif self.IsSeeEnemy then
-                    self:EnemyAcquired( "movement_searchlastdir" )
-
-                elseif self:interceptIfWeCan( "movement_searchlastdir", data ) then
-                    return
-
-                elseif self:beatupVehicleIfWeCan( "movement_searchlastdir" ) then
-                    return
-
-                elseif self:CanBashLockedDoor( nil, 800 ) then
-                    self:BashLockedDoor( "movement_searchlastdir" )
-
-                elseif self:validSoundHint() then
-                    self:TaskComplete( "movement_searchlastdir" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
-
-                elseif newSearch and data.Want > 0 then
-                    self:TaskComplete( "movement_searchlastdir" )
-                    self:StartTask( "movement_searchlastdir", { Want = data.Want, wasNormalSearch = data.wasNormalSearch }, "i can search somewhere else" )
-
-                elseif newSearch and data.Want <= 0 then
-                    if not data.wasNormalSearch then
-                        self:TaskComplete( "movement_searchlastdir" )
-                        self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 60, Time = 1.5 }, "im all done searching" )
-                        self.searchLastDirFailures = 0
-
-                    else
-                        self:TaskComplete( "movement_searchlastdir" )
-                        self:StartTask( "movement_biginertia", { Want = 50 }, "im all done searching and i was in a loop" )
-
-                    end
-                elseif IsValid( self.awarenessUnknown[1]  ) and data.Want < 1 then
-                    self:TaskComplete( "movement_searchlastdir" )
-                    self:StartTask( "movement_understandobject", nil, "im curious" )
-
-                elseif result == false then
-                    self:TaskFail( "movement_searchlastdir" )
-                    self:StartTask( "movement_searchlastdir", { Want = data.Want, wasNormalSearch = data.wasNormalSearch }, "my path failed" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- stare deeply into the soul of our enemy
-        -- and walk slowly towards them
-        ["movement_watch"] = {
-            OnStart = function( self, data )
-                self:InvalidatePath( "watching enemy, killing old path" )
-
-                local enemy = self:GetEnemy()
-                local reallyAngry = self:IsReallyAngry()
-                local angry = self:IsAngry()
-
-                data.killCount = 0
-
-                if not data.tooCloseDist then
-                    if reallyAngry then
-                        data.tooCloseDist = 1250
-
-                    elseif angry then
-                        data.tooCloseDist = 500
-
-                    else
-                        data.tooCloseDist = 250
+                        stalksSinceLastSeen = data.stalksSinceLastSeen or 0
+                        stalksSinceLastSeen = stalksSinceLastSeen + 1
 
                     end
 
-                    data.tooCloseDist = data.tooCloseDist + self:DistAddedByKillerEnemy( enemy )
-
-                end
-
-                local tillWalkToSmallestDistTime = 20
-                if reallyAngry then
-                    tillWalkToSmallestDistTime = 0
-
-                elseif angry then
-                    tillWalkToSmallestDistTime = 1
-
-                elseif self.watchCount and self.watchCount >= 1 then
-                    tillWalkToSmallestDistTime = 2
-
-                elseif enemy.terminator_endFirstWatch and ( enemy.terminator_endFirstWatch < CurTime() ) then
-                    tillWalkToSmallestDistTime = 4
-
-                end
-
-                data.tillWalkToSmallestDist = CurTime() + tillWalkToSmallestDistTime
-
-                data.tooCloseDist = math.Clamp( data.tooCloseDist, 75, math.huge )
-                data.oldDistToEnemy = self.DistToEnemy
-
-                local killerrr = enemy and enemy.isTerminatorHunterKiller
-                if killerrr and self:IsRangedWeapon() then -- ok u deserve to be sniped
-                    self:TaskComplete( "movement_watch" )
-                    self:StartTask( "movement_camp", { maxNoSeeing = 400 }, "i want to kill this thing" )
-                    return
-
-                else
-                    self.PreventShooting = true -- this is not a SNIPING behaviour!
-
-                end
-
-                local timeMin, timeMax = 10, 20
-                local watchCount = self.watchCount or 0
-                if watchCount < 1 then
-                    timeMin, timeMax = 10, 15 --40, 60
-                end
-                data.giveUpWatchingTime = CurTime() + math.random( timeMin, timeMax )
-
-                if enemy then
-                    local old = enemy.terminator_TerminatorsWatching or {}
-                    table.insert( old, self )
-                    enemy.terminator_TerminatorsWatching = old
-
-                end
-
-                self:RunTask( "StartStaring" )
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local enemy = self:GetEnemy()
-                local enemyPos = self:GetLastEnemyPosition( enemy )
-                local enemyBearingToMeAbs = math.huge
-                local goodEnemy = nil
-                local enemShootPos = enemyPos
-                if IsValid( enemy ) then
-                    enemShootPos = self:EntShootPos( enemy )
-                    data.dirToEnemy = ( self:GetShootPos() - enemShootPos ):GetNormalized()
-                    goodEnemy = self.IsSeeEnemy
-                    enemyBearingToMeAbs = self:enemyBearingToMeAbs()
-
-                end
-
-                if data.enemyIsBoxedIn == nil or data.nextCheckIfBoxedIn < CurTime() then
-                    data.enemyIsBoxedIn = self:EnemyIsBoxedIn()
-                    data.nextCheckIfBoxedIn = CurTime() + 1.5
-
-                end
-                local theyreInForASurprise = self:AnotherHunterIsHeadingToEnemy()
-
-                local tooCloseDist = data.tooCloseDist
-                if data.enemyIsBoxedIn == true or theyreInForASurprise or self:Health() < self:GetMaxHealth() * 0.9 then
-                    tooCloseDist = math.min( tooCloseDist, 400 )
-
-                end
-
-                local lookingAtBearing = 9
-                local lookingAtLenient = 15
-                local enemyIsLookingAtMe = enemyBearingToMeAbs < lookingAtBearing
-
-                if goodEnemy and not enemyIsLookingAtMe then
-                    data.SneakyStaring = true
-
-                elseif enemyIsLookingAtMe and not data.slinkAway and data.enemyIsBoxedIn ~= true then
-                    local min, max = 8, 10
-                    local watchCount = self.watchCount or 0
-                    if watchCount > 1 then
-                        min, max = 1, 2
-
-                    end
-                    data.slinkAway = CurTime() + math.random( min, max )
-
-                elseif theyreInForASurprise and not data.doneSurpriseSetup then
-                    data.doneSurpriseSetup = true
-                    data.slinkAway = CurTime() + math.Rand( 2, 5 )
-
-                elseif data.SneakyStaring then
-                    data.SneakyStaring = nil
-
-                end
-
-                coroutine_yield()
-
-                local beingFooled = IsValid( enemy.terminator_crouchingbaited ) and enemy.terminator_crouchingbaited ~= self and enemy.terminator_crouchingbaited.IsSeeEnemy
-                -- and and and and and and
-                local canFool = goodEnemy
-                    and enemyIsLookingAtMe
-                    and not IsValid( enemy.terminator_crouchingbaited ) -- another one of us is getting em
-                    and not enemy.isTerminatorHunterKiller -- they are mean!
-                    and math.random( 0, 100 ) > 85 -- dont do it first opportunity, that wouldnt be fun
-                    and not self:EnemyIsLethalInMelee( enemy ) -- they are meaner!
-                    and not enemy.terminator_CantConvinceImFriendly -- already tried to do it to em
-                    and enemy:IsOnGround() -- ignore crouch jumping
-                    and enemy.Crouching and enemy:Crouching()
-                    and enemy.GetVelocity and enemy:GetVelocity():Length2D() < 75
-
-                -- trick them into thinking we're friendly via the universal language of crouching
-                if canFool then
-                    data.baitcrouching = CurTime()
-                    enemy.terminator_crouchingbaited = self
-
-                elseif beingFooled then
-                    -- fool em!!!
-                    if enemy.terminator_CantConvinceImFriendly then
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_followenemy", nil, "i gotta get close to them, hi, yeah im friendly!" )
-                        self.PreventShooting = nil
-                        return
-                    -- another bot is fooling THEM!
-                    else
-                        self.PreventShooting = true
-                        data.slinkAway = data.slinkAway or 0
-                        data.slinkAway = data.slinkAway + 400
-                        data.giveUpWatchingTime = CurTime() + 400
-
-                    end
-                end
-
-                self:HandleFakeCrouching( data, enemy )
-
-                coroutine_yield()
-
-                -- don't watch too much
-                local maxWatches = 4 -- should be 4!
-
-                -- the player looked at us earlier and is still looking
-                local slinkAwayTime = data.slinkAway or math.huge
-                local canWep, potentialWep = self:canGetWeapon()
-
-                -- move forward if enemy moves around!
-                -- slinkAwayTime check means it only happens if enemy has looked directly at us at least once
-                if not data.Unreachable and goodEnemy and slinkAwayTime > CurTime() and not self:EnemyIsLethalInMelee( enemy ) then
-                    local walkedInStepWant = self.walkedInStepWant or math.random( 1, 4 )
-                    local walkedInStepChance = walkedInStepWant * 0.1
-                    local canWalkInStep = IsValid( enemy ) and enemy:GetVelocity():Length() > self.WalkSpeed and math.Rand( 0, 100 ) < walkedInStepChance
-                    if canWalkInStep and enemyBearingToMeAbs < lookingAtLenient then
-                        self.walkedInStepWant = walkedInStepWant - 1
-                        data.wasWalkingInStep = true
-
-                    end
-                    local lastPos = data.lastEnemyDistPos
-                    local needsToSave = not lastPos or ( lastPos and enemyPos:DistToSqr( lastPos ) > self.MoveSpeed^2 )
-
-                    local add
-
-                    -- if we've been close to the enemy before in a watch, walk up to them
-                    if data.tillWalkToSmallestDist < CurTime() then
-                        local oldNearest = self.term_WatchTask_NearestDistToEnemy
-                        if not oldNearest or self.DistToEnemy < oldNearest then
-                            self.term_WatchTask_NearestDistToEnemy = self.DistToEnemy
-
-                        else
-                            add = math.Rand( 0.6, 1 )
-                            self.term_WatchTask_NearestDistToEnemy = oldNearest + ( add * 200 )
-
-                        end
-                    end
-
-
-                    if data.wasWalkingInStep and needsToSave then
-                        data.lastEnemyDistPos = enemyPos
-                        add = math.Rand( 0.2, 0.5 )
-
-                    end
-
-                    local tooCloseStepForward = data.oldDistToEnemy - self.MoveSpeed / 2
-                    if self.DistToEnemy < tooCloseStepForward then
-                        if not data.nextWalkingForward or data.nextWalkingForward < CurTime() then
-                            data.oldDistToEnemy = self.DistToEnemy
-                            add = math.Rand( 0.5, 1.5 )
-                        end
-                        data.nextWalkingForward = CurTime() + math.Rand( 1, 5 )
-
-                    else
-                        data.nextWalkingForward = nil
-
-                    end
-
-                    if add then
-                        local oldTimeNeededToMove = data.timeNeededToMove or 0
-                        local timeNeededToMove = math.max( oldTimeNeededToMove + add, CurTime() + add )
-                        data.timeNeededToMove = timeNeededToMove
-
-                    end
-
-                    local _, canShootTr = terminator_Extras.PosCanSeeComplex( self:GetShootPos(), self:EntShootPos( enemy ), self, MASK_SHOT )
-                    local canShoot = not canShootTr.Hit or canShootTr.Entity == enemy
-
-                    local myTbl = entMeta.GetTable( self )
-
-                    coroutine_yield()
-
-                    if not canShoot or myTbl.terminator_HandlingLadder or myTbl.IsSwimming( self, myTbl ) or ( data.timeNeededToMove and data.timeNeededToMove > CurTime() ) then
-                        if self:primaryPathInvalidOrOutdated( enemyPos ) then
-                            local result = terminator_Extras.getNearestPosOnNav( enemyPos )
-                            if not IsValid( result.area ) then data.Unreachable = true end
-
-                            self:SetupPathShell( enemyPos )
-                            if not self:primaryPathIsValid() then data.Unreachable = true end
-
-                        end
-
-                        self:ControlPath2()
-
-                    end
-                end
-
-                if ( enemy and enemy.isTerminatorHunterKiller ) and canWep and self:getTheWeapon( "movement_watch", potentialWep, "movement_handler" ) then
-                    return
-
-                elseif slinkAwayTime < CurTime() then
-                    -- yup they are staring
-                    if data.crouchbaitcount then
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_followenemy", nil, "friendly, that's me, im friendly!" )
-                        self.PreventShooting = true
-                    elseif theyreInForASurprise then
-                        -- lots of bots watching
-                        if enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching > math.random( 1, 4 ) then
-                            self:TaskComplete( "movement_watch" )
-                            self:StartTask( "movement_stalkenemy", nil, "thats enough looking" )
-                            self.PreventShooting = true -- keep
-
-                        -- its just me!
-                        else
-                            data.slinkAway = CurTime() + math.Rand( 2, 4 )
-                            data.giveUpWatchingTime = CurTime() + math.Rand( 4, 8 )
-
-                        end
-                    -- don't do this forever!
-                    elseif enemyBearingToMeAbs < lookingAtLenient then
-                        local watchCount = self.watchCount or 0
-                        self.watchCount = watchCount + 0.4
-                        if self.watchCount > maxWatches then
-                            self.boredOfWatching = true
-
-                        end
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_stalkenemy", nil, "thats enough looking" )
-                        self.PreventShooting = true -- keep
-                    -- they didnt notice us!
-                    else
-                        data.slinkAway = nil
-
-                    end
-                 -- the surprise has happened!
-                elseif data.doneSurpriseSetup and not theyreInForASurprise and not beingFooled then
-                    if enemy and enemy.isTerminatorHunterKiller then
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_stalkenemy", nil, "surprise has happened, time to close in.. carefully!" )
-                        self.PreventShooting = nil
-
-                    else
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_flankenemy", nil, "surprise has happened, time to close in!" )
-                        self.PreventShooting = nil
-
-                    end
-                -- too close bub!
-                elseif not beingFooled and ( self.DistToEnemy < tooCloseDist or ( enemy and enemy.isTerminatorHunterKiller and not self:EnemyIsLethalInMelee( enemy ) ) ) then
-                    local reachable = self:EnemyIsReachable()
-                    if reachable and self:EnemyIsLethalInMelee( enemy ) then
-                        self:GetTheBestWeapon()
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_backthehellup", nil, "it's too close, aah!" )
-                        self.PreventShooting = nil
-
-                    elseif reachable then
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_flankenemy", nil, "enemy is close, gonna rush em" )
-                        self.PreventShooting = nil
-                        if data.enemyIsBoxedIn == true then
-                            -- charge enemy
-                            self:ReallyAnger( 40 )
-
-                        end
-                    else
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_stalkenemy", nil, "they're close and i cant reach them, slinking!" )
-                        self.PreventShooting = nil
-
-                    end
-                elseif data.killCount >= 3 then
-                    self:TaskComplete( "movement_watch" )
-                    self:StartTask( "movement_camp", { maxNoSeeing = 300 }, "this spot is great, im killing so many enemies!" )
-                -- where'd you go...
-                elseif not self.IsSeeEnemy then
-                    self:TaskComplete( "movement_watch" )
-                    self:StartTask( "movement_approachlastseen", { pos = self.EnemyLastPos }, "where'd you go" )
-                    self.PreventShooting = true
-                -- i've been watching long enough
-                elseif data.giveUpWatchingTime < CurTime() then
-                    local watchCount = self.watchCount or 0
-                    self.watchCount = watchCount + 1
-                    if self.watchCount > maxWatches then
-                        self.boredOfWatching = true
-                    end
-                    if data.enemyIsBoxedIn == true then
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_followenemy", nil, "they're boxed in!" )
-                        self.PreventShooting = true
-                        -- charge enemy
-                        self:ReallyAnger( 40 )
-
-                    else
-                        self:TaskComplete( "movement_watch" )
-                        self:StartTask( "movement_stalkenemy", nil, "all done watching" )
-                        self.PreventShooting = true
-
-                    end
-                -- that's quite a weapon!
-                elseif self:getLostHealth() > 10 or self:inSeriousDanger() then
-                    if enemy then
-                        enemy.terminator_CantConvinceImFriendly = true
-
-                    end
-                    self:TaskComplete( "movement_watch" )
-                    self:StartTask( "movement_stalkenemy", { flee = true }, "that really hurt!" )
-                    self.PreventShooting = nil
-                -- you shot me!!
-                elseif self:getLostHealth() > 1 and not beingFooled then
-                    self:TaskComplete( "movement_watch" )
-                    self:StartTask( "movement_followenemy", nil, "that hurt a bit" )
-                    self:ReallyAnger( 40 )
-                    self.PreventShooting = nil
-                    if enemy then
-                        enemy.terminator_CantConvinceImFriendly = true
-
-                    end
-                end
-            end,
-            OnKillEnemy = function( self, data )
-                data.killCount = data.killCount + 1
-
-            end,
-            OnInstantKillEnemy = function( self, data )
-                data.killCount = data.killCount + 1
-
-            end,
-            OnEnd = function( self, _ )
-                local enem = self:GetEnemy()
-                -- this is over-engineered
-                if not IsValid( enem ) then return end
-                if not enem.terminator_TerminatorsWatching then return end
-
-                table.RemoveByValue( enem.terminator_TerminatorsWatching, self )
-                if not IsTableOfEntitiesValid( enem.terminator_TerminatorsWatching ) then
-                    for index, ent in ipairs( enem.terminator_TerminatorsWatching ) do
-                        if IsValid( ent ) then continue end
-                        table.remove( enem.terminator_TerminatorsWatching, index )
-
-                    end
-                end
-            end,
-            ShouldRun = function( self, data )
-                return false
-            end,
-            ShouldWalk = function( self, data )
-                return true
-            end,
-        },
-        -- stalk the enemy, keep a wide berth between us and them
-        -- basically orbits them, and goes in for the kill if we end up behind them.
-        ["movement_stalkenemy"] = {
-            OnStart = function( self, data )
-                --print( "stalkstart" )
-
-                data.want = data.want or 8
-                data.distMul = data.distMul or 1
-                data.stalksSinceLastSeen = 0
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                if not ( data.InvalidAfterwards or data.stalkPos ) then
-                    local myPos = self:GetPos()
-                    local enemy = self:GetEnemy()
-                    local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
-                    local enemyPos = self:GetLastEnemyPosition( enemy ) or data.lastKnownStalkPos or self:GetPos()
-                    if not enemyPos then
-                        data.InvalidAfterwards = true
-                        return
-
-                    end
-
-                    local enemyDir = data.lastKnownStalkDir or self:GetForward()
-                    local enemyDis = data.lastKnownStalkDist or Distance2D( enemyPos, myPos ) or 1000
-
-                    coroutine_yield()
-
-                    if IsValid( enemy ) then
-                        enemyDir = enemy:GetForward()
-
-                        if data.forcedOrbitDist then
-                            enemyDis = data.forcedOrbitDist
-
-                        elseif self.IsSeeEnemy then
-                            enemyDis = Distance2D( myPos, enemyPos )
-
-                        end
-                    end
-
-                    local oldBearing = data.bearingAdded
-                    -- increment the "behind enemy" check, for big open maps where we never get a chance to be hidden.
-                    if oldBearing then
-                        local step = 1
-                        if self:IsReallyAngry() then
-                            step = 5
-
-                        elseif self:IsAngry() then
-                            step = 2
-
-                        end
-
-                        data.bearingAdded = math.Clamp( data.bearingAdded + -step, -80, 0 )
-
-                    else
-                        data.bearingAdded = 0
-
-                    end
-
-                    self:InvalidatePath( "new stalking path" )
-
-                    local hp = self:Health()
-                    local maxHp = self:GetMaxHealth()
-
-                    local result = terminator_Extras.getNearestPosOnNav( enemyPos )
-
-                    local enemyOnNav = IsValid( result.area )
-                    if enemyPos then
-                        local minEnemyDist = 0
-                        if tooDangerousToApproach then
-                            minEnemyDist = math.max( self.DistToEnemy * 0.75, 500 )
-
-                        end
-
-                        enemyDis = math.Clamp( enemyDis, minEnemyDist, math.huge )
-
-                        local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
-
-                        local innerBoundary = math.Clamp( enemyDis + -300, 0, math.huge ) + distAddedByKiller
-                        local outerBoundary = innerBoundary + 1000 + distAddedByKiller
-                        local hardInnerBoundary = math.Clamp( enemyDis + -1000, minEnemyDist, math.huge ) + distAddedByKiller
-                        local hardOuterBoundary = innerBoundary + 2000 + distAddedByKiller
-                        local enemyArea = result.area
-                        local enemyAreaCenter = enemyOnNav and enemyArea:GetCenter() or enemyPos
-
-                        if myPos:DistToSqr( enemyAreaCenter ) > hardOuterBoundary^2 and self:areaIsReachable( enemyArea ) then
-                            self:TaskFail( "movement_stalkenemy" )
-                            self:StartTask( "movement_flankenemy", { Time = 0.2 }, "got too far, i'll just close in" )
-                            return
-
-                        end
-
-                        local scoreData = {}
-                        scoreData.lethalCloseRange = tooDangerousToApproach
-                        scoreData.hateVisible = hp < maxHp * 0.5
-                        scoreData.enemyArea = enemyArea
-                        scoreData.enemyAreaCenter = enemyAreaCenter
-                        scoreData.innerBoundary = innerBoundary
-                        scoreData.outerBoundary = outerBoundary
-                        scoreData.hardInnerBoundary = hardInnerBoundary
-                        scoreData.hardOuterBoundary = hardOuterBoundary
-                        scoreData.lastStalkFromPos = data.lastStalkFromPos or myPos
-                        scoreData.stalkStartPos = myPos
-                        scoreData.unreachableAreasCached = self.unreachableAreas
-
-                        scoreData.lowestHeightAllowed = math.min( scoreData.enemyAreaCenter.z, myPos.z )
-                        --debugoverlay.Cross( scoreData.lastStalkFromPos, 10, 20, color_white, true )
-
-                        scoreData.canGoUnderwater = self:isUnderWater()
-
-                        -- find area to my left or right, relative to enemy, basically circle the enemy 
-                        local scoreFunction = function( scoreData, area1, area2 )
-                            if area2:IsBlocked() then return 0 end
-                            if not area2:IsConnected( area1 ) then return 0 end
-
-                            local area2sId = area2:GetID()
-                            if scoreData.unreachableAreasCached[ area2sId ] then return 0 end
-
-                            local area2Center = area2:GetCenter()
-                            local distanceTravelled = DistToSqr2D( area2Center, scoreData.lastStalkFromPos )
-                            local wrongDirection = area2Center:DistToSqr( scoreData.lastStalkFromPos ) < area2Center:DistToSqr( scoreData.stalkStartPos )
-                            local score = distanceTravelled
-                            local areaDistanceToEnemy2 = DistToSqr2D( area2Center, scoreData.enemyAreaCenter )
-                            local tooClose = SqrDistLessThan( areaDistanceToEnemy2, scoreData.innerBoundary )
-                            local tooFar = SqrDistGreaterThan( areaDistanceToEnemy2, scoreData.outerBoundary )
-                            local breakingLightRing = tooClose or tooFar
-                            local bigTooClose = SqrDistLessThan( areaDistanceToEnemy2, scoreData.hardInnerBoundary )
-                            local bigTooFar = SqrDistGreaterThan( areaDistanceToEnemy2, scoreData.hardOuterBoundary )
-                            local breakingHardRing = bigTooFar or bigTooClose
-                            local heightChange = math.abs( area2:ComputeAdjacentConnectionHeightChange( area1 ) )
-
-                            if heightChange > self.loco:GetMaxJumpHeight() then
-                                return 0
-
-                            end
-
-                            if not IsValid( scoreData.enemyArea ) then return math.huge end
-
-                            if enemyOnNav and not area2:IsCompletelyVisible( scoreData.enemyArea ) then
-                                score = score^ 1.45
-
-                            elseif scoreData.hateVisible then
-                                score = score^0.1
-
-                            end
-
-                            if self.walkedAreas[area2sId] then
-                                score = score^0.85
-
-                            end
-                            if area2:IsUnderwater() and not scoreData.canGoUnderwater then
-                                score = score^0.08
-
-                            end
-                            if wrongDirection then
-                                -- you know what's really cool? NOT going where we just were!
-                                score = score / ( score * 10000 )
-
-                            end
-
-                            if breakingHardRing and bigTooClose then
-                                if scoreData.lethalCloseRange then
-                                    score = score / ( score * 10000 )
-
-                                else
-                                    score = score^0.4
-
-                                end
-                            elseif breakingHardRing and bigTooFar then
-                                score = score^0.2
-
-                            elseif breakingLightRing then
-                                if tooClose then
-                                    score = score^0.9
-
-                                elseif tooFar then
-                                    score = score^0.8
-
-                                end
-                            end
-                            if area2Center.z < scoreData.lowestHeightAllowed + -100 then
-                                score = score^0.08
-
-                            end
-                            if heightChange > self.loco:GetStepHeight() * 2 then
-                                score = score^0.2
-
-                            end
-
-                            --debugoverlay.Text( area2Center, tostring( math.Round( score, 2 ) ), 1, false )
-
-                            return score
-
-                        end
-
-                        coroutine_yield()
-
-                        data.stalkPos = self:findValidNavResult( scoreData, self:GetPos(), math.Clamp( self.DistToEnemy * 2, 1000, math.Rand( 5000, 7000 ) ), scoreFunction )
-
-                        coroutine_yield()
-
-                        if data.stalkPos then
-                            --debugoverlay.Cross( stalkPos, 40, 5, Color( 255, 255, 0 ), true )
-                            if enemyOnNav then
-                                -- build path left or right, weight it to never get too close to enemy aswell.
-                                self:SetupFlankingPath( data.stalkPos, result.area, self.DistToEnemy * 0.8 )
-
-                            else
-                                self:SetupPathShell( data.stalkPos )
-
-                            end
-                        end
-                    end
-
-                    if self:primaryPathIsValid() then
-                        local stalksSinceLastSeen
-
-                        if self.IsSeeEnemy then
-                            stalksSinceLastSeen = 0
-
-                        else
-                            stalksSinceLastSeen = data.stalksSinceLastSeen or 0
-                            stalksSinceLastSeen = stalksSinceLastSeen + 1
-
-                        end
-
-                        data.stalksSinceLastSeen = stalksSinceLastSeen
-                        data.lastKnownStalkPos = enemyPos
-                        data.lastKnownStalkDir = enemyDir
-                        data.lastKnownStalkDist = enemyDis
-                        data.lastStalkFromPos = myPos
-                        return
-                    end
-                    data.InvalidAfterwards = true
-
-                end -- end path building
-
-                local exit = nil
-                local valid = nil
-
-                coroutine_yield()
-
-                local enemy = self:GetEnemy()
-                local myPos = self:GetPos()
-
-                local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
-                local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
-                local enemyPos = self:GetLastEnemyPosition( enemy ) or nil
-                local enemyNav = terminator_Extras.getNearestPosOnNav( enemyPos ).area
-                local reachable = self:areaIsReachable( enemyNav )
-
-                coroutine_yield()
-
-                if data.InvalidAfterwards then
-                    if self.IsSeeEnemy then
-                        -- missing a fail here caused massive cascade
-                        local oldUpHighFails = data.standUpHighFails or 0
-                        local upHighFail = oldUpHighFails > 5 and self.IsSeeEnemy
-                        self:GetTheBestWeapon()
-
-                        if reachable and not tooDangerousToApproach then
-                            self:TaskFail( "movement_stalkenemy" )
-                            self:StartTask( "movement_flankenemy", { Time = 0.2 }, "i can reach them, ill just go around" )
-
-                        elseif upHighFail then
-                            local close = self.DistToEnemy < self.DuelEnemyDist * 2
-                            if close and tooDangerousToApproach then
-                                self:TaskFail( "movement_stalkenemy" )
-                                self:StartTask( "movement_backthehellup", "AAH they're right there!" )
-
-                            elseif close then
-                                self:TaskFail( "movement_stalkenemy" )
-                                self:StartTask( "movement_duelenemy_near", { AlwaysReachable = true }, "im just gonna try beating this unreachable guy up!" )
-
-                            else
-                                self:TaskFail( "movement_stalkenemy" )
-                                self:StartTask( "movement_camp", { maxNoSeeing = 300 }, "i failed to stand somewhere high too much, SHOOT!" )
-
-                            end
-                        else
-                            self:TaskFail( "movement_stalkenemy" )
-                            self:StartTask( "movement_stalkenemy", { Time = 0.2, perchWhenHidden = true, standUpHighFails = oldUpHighFails + 1, bearingAdded = data.bearingAdded }, "i cant reach them, ill stand somewhere high up i can see them" )
-
-                        end
-                        self.WasHidden = nil
-                        self.PreventShooting = nil
-                        return
-                    end
-                    if not data.invalidateTime then
-                        data.invalidateTime = CurTime() + math.Rand( 0.3, 1 )
-                    elseif data.invalidateTime < CurTime() then
-                        self:TaskFail( "movement_stalkenemy" )
-                        if data.want > 0 then
-                            local newDat = {}
-                            newDat.want = data.want + -1
-                            newDat.stalksSinceLastSeen = data.stalksSinceLastSeen
-                            newDat.lastStalkFromPos = data.lastStalkFromPos
-                            newDat.lastKnownStalkDist = data.lastKnownStalkDist
-                            newDat.lastKnownStalkDir = data.lastKnownStalkDir
-                            newDat.lastKnownStalkPos = data.lastKnownStalkPos
-                            newDat.perchWhenHidden = data.perchWhenHidden
-                            newDat.perchWhenHiddenPos = data.perchWhenHiddenPos
-                            newDat.bearingAdded = data.bearingAdded
-                            self:StartTask( "movement_stalkenemy", newDat, "i still want to stalk" )
-                            self.WasHidden = nil
-
-                        elseif data.lastKnownStalkPos then
-                            self:StartTask( "movement_approachlastseen", nil, "im gonna check where they were" )
-                            self.WasHidden = nil
-                            self.PreventShooting = nil
-
-                        else
-                            self:StartTask( "movement_search", nil, "time to look for em" )
-                            self.WasHidden = nil
-                            self.PreventShooting = nil
-
-                        end
-                    end
+                    data.stalksSinceLastSeen = stalksSinceLastSeen
+                    data.lastKnownStalkPos = enemyPos
+                    data.lastKnownStalkDir = enemyDir
+                    data.lastKnownStalkDist = enemyDis
+                    data.lastStalkFromPos = myPos
                     return
                 end
+                data.InvalidAfterwards = true
 
-                local enemyBearingToMeAbs = math.huge
-                local maxHealth = self:Health() == self:GetMaxHealth()
-                if IsValid( enemy ) then
-                    enemyBearingToMeAbs = self:enemyBearingToMeAbs()
-                end
-                local theyLookin = enemyBearingToMeAbs < 15
-                -- they saw me!
-                local exposed = self.IsSeeEnemy and theyLookin
-                if not exposed then
-                    local hiddenCount = data.hiddenCount or 0
-                    data.hiddenCount = hiddenCount + 1
-                    if data.hiddenCount > 5 then
-                        self.WasHidden = true
+            end -- end path building
 
-                    end
-                end
+            local exit = nil
+            local valid = nil
 
-                if self.PreventShooting then
-                    if self.IsSeeEnemy and enemyBearingToMeAbs < 5 and self:Health() < self:GetMaxHealth() then
-                        self.PreventShooting = nil
+            coroutine_yield()
 
-                    elseif tooDangerousToApproach then
-                        self.PreventShooting = nil
+            local enemy = self:GetEnemy()
+            local myPos = self:GetPos()
 
-                    end
-                end
+            local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
+            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
+            local enemyPos = self:GetLastEnemyPosition( enemy ) or nil
+            local enemyNav = terminator_Extras.getNearestPosOnNav( enemyPos ).area
+            local reachable = self:areaIsReachable( enemyNav )
 
-                if data.distMul and not self.IsSeeEnemy then
-                    data.distMul = 1
-                end
+            coroutine_yield()
 
-                local myPath = self:GetPath()
-                local pathEndNav = terminator_Extras.getNearestPosOnNav( myPath:GetEnd() ).area
-                local enemySeesDestination
-                local enemySeesMiddle
-
-                coroutine_yield()
-
-                if IsValid( pathEndNav ) and IsValid( enemyNav ) then
-                    local enemOffsetted = enemyPos + vecFiftyZ
-                    enemySeesDestination = terminator_Extras.PosCanSeeComplex( pathEndNav:GetCenter() + vecFiftyZ, enemOffsetted, self )
-                    if self:PathIsValid() then
-                        local segments = self:getCachedPathSegments( entMeta.GetTable( self ) )
-                        local middleIndex = math.Round( #segments / 2 )
-                        local middleSegment = segments[middleIndex]
-                        if IsValid( middleSegment.area ) then
-                            enemySeesMiddle = terminator_Extras.PosCanSeeComplex( middleSegment.area:GetCenter() + vecFiftyZ, enemOffsetted, self )
-
-                        end
-                    end
-                end
-
-                if data.KilledEnemy then
-                    local old = data.KilledEnemyNoEnemCount or 0
-                    data.KilledEnemyNoEnemCount = old + 1
-
-                end
-                if data.KilledEnemyNoEnemCount and self.IsSeeEnemy then
-                    data.KilledEnemy = nil
-                    data.KilledEnemyNoEnemCount = nil
-
-                end
-
-                local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
-
-                local tooCloseToDangerous = 900 + distAddedByKiller
-                local tooCloseDistance = ( 900 * data.distMul ) + distAddedByKiller
-                local farTooCloseDistance = ( 700 * data.distMul ) + distAddedByKiller
-                local farFarTooCloseDistance = math.Clamp( 200 * data.distMul, 100, 800 ) + distAddedByKiller
-
-                farTooCloseDistance = math.Clamp( farTooCloseDistance, 100, math.huge )
-
-                local notLookingOrBeenAWhile = not theyLookin or data.stalksSinceLastSeen > 2
-
-                local scary = ( self:inSeriousDanger() and IsValid( enemy ) and not self:IsReallyAngry() ) or self:EnemyIsLethalInMelee( enemy )
-
-                local behindEnemyBearing = 90 + data.bearingAdded
-                local watch = notLookingOrBeenAWhile and IsValid( enemy ) and self.IsSeeEnemy and self.WasHidden and not self.boredOfWatching and maxHealth and self.DistToEnemy > 1000
-                local ambush = enemyBearingToMeAbs > behindEnemyBearing and IsValid( enemy ) and self.IsSeeEnemy and not exposed and reachable and not scary
-
-                local tooClose = self.DistToEnemy < tooCloseDistance and self.IsSeeEnemy and reachable
-                local farTooClose = self.DistToEnemy < farTooCloseDistance
-                local farFarTooClose = self.DistToEnemy < farFarTooCloseDistance
-
-                local intercept = self.lastInterceptPos or data.lastKnownStalkPos or myPos
-                local newLocationCompare = data.lastKnownStalkPos or self.EnemyLastPos
-                local interceptIsVeryGood = SqrDistGreaterThan( newLocationCompare:DistToSqr( intercept ), 1500 )
-
-
-                local pathGoal = self:GetPath():GetCurrentGoal()
-                local posImHeadingTo
-                if pathGoal then
-                    local dirToGoal = terminator_Extras.dirToPos( myPos, pathGoal.pos )
-                    posImHeadingTo = myPos + dirToGoal * 100
-
-                end
-                local tooCloseToDangerousAndGettingCloser = tooDangerousToApproach and self.DistToEnemy < tooCloseToDangerous and posImHeadingTo and enemyPos and SqrDistLessThan( posImHeadingTo:DistToSqr( enemyPos ), self.DistToEnemy )
-
-                local canGetWeap, potentialWep = self:canGetWeapon()
-                local unholstering = potentialWep and potentialWep:GetParent() == self
-                local hiddenOrUnholstering = self.IsSeeEnemy or unholstering
-
-                coroutine_yield()
-
-                local result = self:ControlPath2( not self.IsSeeEnemy and self.WasHidden )
-
-                coroutine_yield()
-
-                -- weap
-                if canGetWeap and hiddenOrUnholstering and self:getTheWeapon( "movement_stalkenemy", potentialWep, "movement_stalkenemy" ) then
-                    exit = true
-
-                elseif ( self.WasHidden or interceptIsVeryGood ) and self:interceptIfWeCan( "movement_stalkenemy", data ) then
-                    exit = true
-
-                elseif not self.IsSeeEnemy and self.WasHidden and self:beatupVehicleIfWeCan( "movement_stalkenemy" ) then
-                    exit = true
-
-                elseif data.KilledEnemy and data.KilledEnemyNoEnemCount and data.KilledEnemyNoEnemCount > 30 then
-                    self:TaskComplete( "movement_stalkenemy" )
-                    self:StartTask( "movement_approachlastseen", { pos = data.lastKnownStalkPos or self.EnemyLastPos }, "i killed the enemy and nobody else showed up, checkin their body" )
-                    exit = true
-
-                elseif tooCloseToDangerousAndGettingCloser then
-                    self:TaskFail( "movement_stalkenemy" )
+            if data.InvalidAfterwards then
+                if self.IsSeeEnemy then
+                    -- missing a fail here caused massive cascade
+                    local oldUpHighFails = data.standUpHighFails or 0
+                    local upHighFail = oldUpHighFails > 5 and self.IsSeeEnemy
                     self:GetTheBestWeapon()
-                    self:StartTask( "movement_backthehellup", "im too close to it!!" )
-                    exit = true
 
-                elseif self:CanBashLockedDoor( nil, 800 ) then
-                    self:BashLockedDoor( "movement_stalkenemy" )
-                    exit = true
+                    if reachable and not tooDangerousToApproach then
+                        self:TaskFail( "movement_stalkenemy" )
+                        self:StartTask( "movement_flankenemy", { Time = 0.2 }, "i can reach them, ill just go around" )
 
-                -- really lame to get close and have it run away
-                elseif self.NothingOrBreakableBetweenEnemy and farFarTooClose and reachable and not tooDangerousToApproach and self:CanMoveRightUpToEnemy( enemy ) then
-                    self:TaskComplete( "movement_stalkenemy" )
-                    self:StartTask( "movement_duelenemy_near", { wasStalk = true }, "hey pal, you're way too close" )
-                    exit = true
+                    elseif upHighFail then
+                        local close = self.DistToEnemy < self.DuelEnemyDist * 2
+                        if close and tooDangerousToApproach then
+                            self:TaskFail( "movement_stalkenemy" )
+                            self:StartTask( "movement_backthehellup", "AAH they're right there!" )
 
-                -- really lame to get close and have it run away
-                elseif farTooClose and reachable and not tooDangerousToApproach then
-                    self:TaskComplete( "movement_stalkenemy" )
-                    self:StartTask( "movement_flankenemy", { Time = 0.1, wasStalk = true }, "too close pal" )
-                    exit = true
+                        elseif close then
+                            self:TaskFail( "movement_stalkenemy" )
+                            self:StartTask( "movement_duelenemy_near", { AlwaysReachable = true }, "im just gonna try beating this unreachable guy up!" )
 
-                -- we are too close and we just jumped out of somewhere hidden
-                elseif tooClose and self.WasHidden and reachable and not tooDangerousToApproach then
-                    self:TaskComplete( "movement_stalkenemy" )
-                    self:StartTask( "movement_flankenemy", { Time = 0.3, wasStalk = true }, "too close" )
-                    exit = true
-
-                -- enemy isnt looking at us so we can observe them
-                elseif watch then
-                    -- AAH! shoot them and do another stalk!
-                    if enemy.isTerminatorHunterKiller then
-                        self.PreventShooting = nil
-                        if result ~= nil then
-                            valid = true
+                        else
+                            self:TaskFail( "movement_stalkenemy" )
+                            self:StartTask( "movement_camp", { maxNoSeeing = 300 }, "i failed to stand somewhere high too much, SHOOT!" )
 
                         end
-                    -- watch
                     else
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_watch", nil, "i want to watch" )
-                        exit = true
+                        self:TaskFail( "movement_stalkenemy" )
+                        self:StartTask( "movement_stalkenemy", { Time = 0.2, perchWhenHidden = true, standUpHighFails = oldUpHighFails + 1, bearingAdded = data.bearingAdded }, "i cant reach them, ill stand somewhere high up i can see them" )
 
                     end
-                -- we ended up behind the enemy and they haven't seen us yet
-                elseif ambush then
-                    self:TaskComplete( "movement_stalkenemy" )
-                    if maxHealth and not self.boredOfWatching then
-                        self:StartTask( "movement_watch", nil, "im behind the enemy! but im not bored of watching yet" )
-
-                    elseif enemyBearingToMeAbs < 90 then
-                        self:ReallyAnger( 30 )
-                        self:resetLostHealth()
-                        self:StartTask( "movement_followenemy", nil, "they aren't paying attention to me, gotta rush em!" )
-
-                    else
-                        self:StartTask( "movement_followenemy", nil, "im behind the enemy!" )
-
-                    end
-                    exit = true
-                -- we are exposed and we're about to walk even further into the enemy
-                elseif exposed and ( enemySeesDestination or enemySeesMiddle ) then
-                    self.WasHidden = false
-                    valid = true
-
-                -- we just exited from being hidden, and the enemy sees us
-                elseif exposed and self.WasHidden then
-                    self.WasHidden = false
-                    valid = true
-
-                -- we hit the end of our path, keep stalking
-                elseif result then
-                    valid = true
-
-                -- invalid path, keep stalking
-                elseif result == false then
-                    valid = true
-
-                -- invalid path again
-                elseif not self:primaryPathIsValid() then
-                    valid = true
-
-                end
-                if exit then -- we done
                     self.WasHidden = nil
                     self.PreventShooting = nil
-
-                elseif valid then -- keep stalking
-                    coroutine_yield()
-                    self.PreventShooting = true
-                    local myHp = self:Health()
-                    local myMaxHp = self:GetMaxHealth()
-                    local ratio = 0
-                    if myHp == myMaxHp then
-                        ratio = 1
-
-                    else
-                        ratio = myHp / myMaxHp
-                        ratio = math.abs( ratio - 1 )
-                        ratio = ratio + 2
-
-                    end
-                    local watchCount = self.watchCount or 0
-
-                    if watchCount > 2 or myHp < ( myMaxHp * 0.95 ) or self:IsAngry() then
-                        local lastKnownStalkDist = data.lastKnownStalkDist or self.DistToEnemy
-                        data.lastKnownStalkDist = math.Clamp( lastKnownStalkDist + -self.MoveSpeed, 0, math.huge )
-
-                    end
-
-                    local currWep = self:GetActiveWeapon()
-                    local coolWep
-                    if IsValid( currWep ) then
-                        local dmgTracker = self:Term_GetDamageTrackerOf( entMeta.GetTable( self ), currWep )
-                        coolWep = dmgTracker.reallyLikesThisOne or dmgTracker.noLeading
-
-                    end
-
-                    local shouldPerchBecauseTheyTooDeadly = self:GetWeaponRange() > self.DistToEnemy and tooDangerousToApproach
-
-                    if data.quickFlank then
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_flankenemy", nil, "im gonna try another way" )
-
-                    -- this activates when ply is somewhere impossible to reach
-                    elseif self.WasHidden and ( data.perchWhenHidden or shouldPerchBecauseTheyTooDeadly ) then
-                        local whereWeNeedToSee = data.perchWhenHiddenPos or self.EnemyLastPos
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_perch", { requiredTarget = whereWeNeedToSee, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( whereWeNeedToSee ) * 1.5, distanceWeight = 0.01 }, "i cant reach ya, time to snipe!" )
-
-                    -- if bot is low health then it does perching
-                    elseif not self:IsMeleeWeapon() and ratio < 1 and data.stalksSinceLastSeen > 2 then
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( self.EnemyLastPos ) * 1.5, distanceWeight = 0.01 }, "time to snipe!" )
-
-                    elseif self.IsSeeEnemy and self:getLostHealth() <= 1 and self.NothingOrBreakableBetweenEnemy and self.DistToEnemy > 1000 and ( self:EnemyIsLethalInMelee() or enemy.isTerminatorHunterKiller or coolWep ) and self:GetWeaponRange() > 1250 then
-                        self:TaskFail( "movement_stalkenemy" )
-                        self:StartTask( "movement_camp", nil, "im gonna camp this guy!" )
-
-                    elseif ( data.stalksSinceLastSeen or 0 ) < ( ratio * 5 ) then
+                    return
+                end
+                if not data.invalidateTime then
+                    data.invalidateTime = CurTime() + math.Rand( 0.3, 1 )
+                elseif data.invalidateTime < CurTime() then
+                    self:TaskFail( "movement_stalkenemy" )
+                    if data.want > 0 then
                         local newDat = {}
-                        newDat.distMul = data.distMul
+                        newDat.want = data.want + -1
                         newDat.stalksSinceLastSeen = data.stalksSinceLastSeen
                         newDat.lastStalkFromPos = data.lastStalkFromPos
                         newDat.lastKnownStalkDist = data.lastKnownStalkDist
@@ -6273,441 +5540,254 @@ function ENT:DoDefaultTasks()
                         newDat.perchWhenHidden = data.perchWhenHidden
                         newDat.perchWhenHiddenPos = data.perchWhenHiddenPos
                         newDat.bearingAdded = data.bearingAdded
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_stalkenemy", newDat, "i did a good stalk and i want to do more" )
-
-                    else -- all done!
-                        self:TaskComplete( "movement_stalkenemy" )
-                        self:StartTask( "movement_approachlastseen", { pos = data.lastKnownStalkPos or self.EnemyLastPos }, "im all done stalking" )
-
-                    end
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-            OnKillEnemy = function( self, data )
-                data.KilledEnemy = true
-            end,
-            OnInstantKillEnemy = function( self, data )
-                data.KilledEnemy = true
-            end,
-        },
-        -- path towards the enemy, without taking the shortest route
-        ["movement_flankenemy"] = {
-            BehaveUpdateMotion = function( self, data )
-                if not ( data.InvalidAfterwards or data.setupPath ) then
-                    -- wait!
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                    local enemy = self:GetEnemy()
-                    local bearingToMeAbs = self:enemyBearingToMeAbs()
-                    local enemySeesMe = bearingToMeAbs < 70
-
-                    if not IsValid( enemy ) then
-                        data.InvalidAfterwards = true
-                        return
-                    end
-                    local enemyPos = self:GetLastEnemyPosition( enemy ) or nil
-
-                    local flankAroundPos = enemyPos
-                    local flankBubble
-
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-                    if otherHuntersHalfwayPoint then
-                        flankAroundPos = otherHuntersHalfwayPoint
-                        flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
-
-                    end
-                    local result = terminator_Extras.getNearestPosOnNav( flankAroundPos )
-
-                    if enemyPos and self:areaIsReachable( result.area ) then
-                        -- flank em!
-                        self:SetupFlankingPath( enemyPos, result.area, flankBubble )
-                        coroutine_yield()
-
-                    end
-                    if self:primaryPathIsValid() then
-                        data.setupPath = true
-                        self.PreventShooting = ( not enemySeesMe and self.WasHidden ) and not enemy.isTerminatorHunterKiller
-
-                    else
-                        data.InvalidAfterwards = true
-
-                    end
-                end
-
-                local exit = nil
-                local keepHidden = nil
-                local duelEnemyDistInt = self.DuelEnemyDist
-                if data.InvalidAfterwards then
-                    self.WasHidden = nil
-                    self.PreventShooting = nil
-                    if self:EnemyIsReachable() then
-                        self:TaskFail( "movement_flankenemy" )
-                        self:StartTask( "movement_followenemy", nil, "nope couldnt flank em" )
-
-                    elseif self:TimeSinceEnemySpotted() < 15 then
-                        self:TaskFail( "movement_flankenemy" )
-                        self:StartTask( "movement_stalkenemy", nil, "i cant reach them, stalking instead" )
-
-                    else
-                        self:TaskFail( "movement_flankenemy" )
-                        self:StartTask( "movement_handler", nil, "i cant reach them, im just gonna do something else" )
-
-                    end
-                    --print( "flankquit" )
-                    return
-
-                end
-
-                local enemy = self:GetEnemy()
-                local goodEnemy = IsValid( enemy ) and self.IsSeeEnemy
-                local enemyBearingToMeAbs = math.huge
-                if IsValid( enemy ) then
-                    enemyBearingToMeAbs = self:enemyBearingToMeAbs()
-                    if enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching >= 1 and not self:IsAngry() then
-                        duelEnemyDistInt = duelEnemyDistInt / 2
-
-                    end
-                end
-                local goodBearing = enemyBearingToMeAbs < 30
-                local exposed = self.IsSeeEnemy and goodBearing
-
-                if not exposed then
-                    self.WasHidden = true
-                    if not self.IsSeeEnemy then
-                        self.PreventShooting = true
-
-                    end
-                else
-                    self.PreventShooting = nil
-                end
-
-                local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
-                local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and not self.IsSeeEnemy and self:getTheWeapon( "movement_flankenemy", potentialWep, "movement_flankenemy" ) then
-                    exit = true
-
-                elseif tooDangerousToApproach and not data.wasStalk and enemyBearingToMeAbs < 80 then -- scary enemy and they can see us!
-                    self:TaskComplete( "movement_flankenemy" )
-                    self:GetTheBestWeapon()
-                    self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "that hurt!" )
-                    exit = true
-
-                elseif self:CanBashLockedDoor( nil, 800 ) then
-                    self:BashLockedDoor( "movement_flankenemy" )
-                    exit = true
-
-                elseif self.NothingOrBreakableBetweenEnemy and self.DistToEnemy < duelEnemyDistInt and ( self:MyPathLength() * 0.5 ) < self.DistToEnemy and self:CanMoveRightUpToEnemy( enemy ) then
-                    self:TaskComplete( "movement_flankenemy" )
-                    self:StartTask( "movement_duelenemy_near", nil, "im close enough!" )
-                    exit = true
-
-                elseif not self.IsSeeEnemy and self.WasHidden and self:interceptIfWeCan( "movement_flankenemy", data ) then
-                    exit = true
-
-                elseif not self.IsSeeEnemy and self.WasHidden and self:beatupVehicleIfWeCan( "movement_flankenemy" ) then
-                    exit = true
-
-                elseif exposed and self.WasHidden then
-                    self:TaskFail( "movement_flankenemy" )
-                    self:StartTask( "movement_flankenemy", nil, "they saw me sneaking" )
-                    exit = true
-
-                elseif result == true and goodEnemy then
-                    self:TaskComplete( "movement_flankenemy" )
-                    self:StartTask( "movement_flankenemy", nil, "i got to my path's goal" )
-                    exit = true
-                    keepHidden = true
-
-                elseif result == true and not goodEnemy then
-                    --print( "bap" )
-                    self:TaskComplete( "movement_flankenemy" )
-                    self:StartTask( "movement_approachlastseen", nil, "i got to my goal, but they aren't here" )
-
-                elseif result == false then
-                    --print( "bap2" )
-                    self:TaskFail( "movement_flankenemy" )
-                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 10, Time = 1.5 }, "my path failed for some reason" )
-                    exit = true
-
-                end
-                if exit then
-                    if not keepHidden then
+                        self:StartTask( "movement_stalkenemy", newDat, "i still want to stalk" )
                         self.WasHidden = nil
-                    end
-                    self.PreventShooting = nil
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- make sure that bot goes to specific positions, eg, valuable sounds, old enemy positions
-        -- basically the bot going "oh crap, did i leave the stove on?"
-        ["movement_approachforcedcheckposition"] = {
-            OnStart = function( self, data )
-                --print( "forcedcheck!" )
-                data.approachAfter = CurTime() + 0.1
-                if not self.isUnstucking then
-                    self:InvalidatePath( "approaching a forced check pos, killing old path" )
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local toPos = data.forcedCheckPosition
-                if not toPos then
-                    data.forcedCheckPosition, data.forcedCheckKey = table.Random( self.forcedCheckPositions )
-                    toPos = data.forcedCheckPosition
 
-                end
-
-                local enemy = self:GetEnemy()
-                local goodEnemy = self.IsSeeEnemy and IsValid( enemy )
-                local givenItAChance = data.approachAfter < CurTime() -- this schedule didn't JUST start.
-
-                if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then
-                    local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
-
-                    local reachable = self:areaIsReachable( snappedResult.area )
-                    if not reachable then data.Unreachable = true return end
-
-                    local posOnNav = snappedResult.pos
-
-                    coroutine_yield()
-
-                    -- BOX IT IN
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-                    if otherHuntersHalfwayPoint then
-                        local flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.5
-                        self:SetupFlankingPath( posOnNav, snappedResult.area, flankBubble )
-                        if not self:primaryPathIsValid() then data.Unreachable = true return end
+                    elseif data.lastKnownStalkPos then
+                        self:StartTask( "movement_approachlastseen", nil, "im gonna check where they were" )
+                        self.WasHidden = nil
+                        self.PreventShooting = nil
 
                     else
-                        self:SetupPathShell( posOnNav )
-                        if not self:primaryPathIsValid() then data.Unreachable = true return end
-
-                    end
-                elseif not toPos then
-                    data.Unreachable = true
-
-                end
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                -- get WEAP
-                local canWep, potentialWep = self:canGetWeapon()
-                if not data.forcedCheckKey then
-                    self:TaskFail( "movement_approachforcedcheckposition" )
-                    self:StartTask( "movement_handler", nil, "no pos to check!" )
-
-                elseif canWep and self:getTheWeapon( "movement_approachforcedcheckposition", potentialWep, "movement_approachforcedcheckposition" ) then
-                    return
-                elseif self:CanBashLockedDoor( toPos, 800 ) then
-                    self:BashLockedDoor( "movement_approachforcedcheckposition" )
-                -- cant get to them
-                elseif data.Unreachable and givenItAChance then
-                    self:TaskFail( "movement_approachforcedcheckposition" )
-                    if toPos then
-                        self:StartTask( "movement_perch", { requiredTarget = toPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( toPos ) * 1.5, distanceWeight = 0.01 }, "i cant reach the pos, ill try looking at it?" )
-
-                    else
-                        self:StartTask( "movement_search", { searchWant = 5 }, "i never went anywhere in the first place" )
-
-                    end
-                    self.forcedCheckPositions[ data.forcedCheckKey ] = nil
-                -- i see you...
-                elseif goodEnemy then
-                    self:EnemyAcquired( "movement_approachforcedcheckposition" )
-                -- i got there and you're nowhere to be seen
-                elseif result == true and givenItAChance then
-                    self:TaskComplete( "movement_approachforcedcheckposition" )
-                    self:StartTask( "movement_search", { searchWant = 60 }, "i got there but nobody's here" )
-                    self.forcedCheckPositions[ data.forcedCheckKey ] = nil
-                    self.PreventShooting = nil
-                -- bad path
-                elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then
-                    self:TaskFail( "movement_approachforcedcheckposition" )
-                    self:StartTask( "movement_search", { searchWant = 80 }, "my path doesn't exist" )
-                    self.PreventShooting = nil
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- approach the last known enemy position
-        ["movement_approachlastseen"] = {
-            OnStart = function( self, data )
-                data.startTime = CurTime()
-                data.approachAfter = CurTime() + 0.5
-                data.dontGetWepsForASec = data.dontGetWepsForASec or CurTime() + 1
-                if not self.isUnstucking then
-                    self:InvalidatePath( "approaching last seen, killing old path" )
-                end
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local enemy = self:GetEnemy()
-                local toPos = data.pos
-                if not toPos then
-                    toPos = self.EnemyLastPos
-
-                elseif self.LastEnemySpotTime > data.startTime then
-                    toPos = self.EnemyLastPos
-
-                end
-                local goodEnemy = self.IsSeeEnemy and IsValid( enemy )
-                local givenItAChance = data.approachAfter < CurTime() -- this schedule didn't JUST start.
-
-                if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then
-                    local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
-                    local posOnNav = snappedResult.pos
-
-                    local reachable = self:areaIsReachable( snappedResult.area )
-                    if not reachable then data.Unreachable = true return end
-
-                    self:InvalidatePath( "new approachlastseen path" )
-
-                    -- BOX IT IN
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-                    if otherHuntersHalfwayPoint then
-                        local flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.5
-                        flankBubble = math.Clamp( flankBubble, 0, 3000 )
-                        self:AddAreasToAvoid( self.hazardousAreas, 50 )
-                        self:SetupFlankingPath( posOnNav, snappedResult.area, flankBubble )
-                        coroutine_yield()
-                        if not self:primaryPathIsValid() then data.Unreachable = true return end
-
-                    else
-                        self:AddAreasToAvoid( self.hazardousAreas, 50 )
-                        self:SetupPathShell( posOnNav )
-                        if not self:primaryPathIsValid() then data.Unreachable = true return end
-
-                    end
-                end
-                coroutine_yield()
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                -- get WEAP
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and data.dontGetWepsForASec < CurTime() and self:getTheWeapon( "movement_approachlastseen", potentialWep, "movement_approachlastseen" ) then
-                    return
-
-                elseif self:CanBashLockedDoor( toPos, 800 ) then
-                    self:BashLockedDoor( "movement_approachlastseen" )
-
-                elseif self:interceptIfWeCan( "movement_approachlastseen", data ) then
-                    return
-
-                elseif self:beatupVehicleIfWeCan( "movement_approachlastseen" ) then
-                    return
-
-                elseif data.Unreachable and givenItAChance then -- cant get to them
-                    self:TaskFail( "movement_approachlastseen" )
-                    self:GetTheBestWeapon()
-                    self:StartTask( "movement_perch", { requiredTarget = toPos, earlyQuitIfSeen = true }, "i cant reach the pos, ill try looking at it?" )
-
-                elseif goodEnemy then -- i see you...
-                    self:EnemyAcquired( "movement_approachlastseen" )
-
-                elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then -- catch bot bugging out at an unreachable spot or something
-                    self:TaskFail( "movement_approachlastseen" )
-                    self:StartTask( "movement_search", { searchWant = 80 }, "something failed" )
-                    self.PreventShooting = nil
-
-                elseif result == true and givenItAChance then -- i got there and you're nowhere to be seen
-                    if self.forcedCheckPositions and table.Count( self.forcedCheckPositions ) >= 1 then
-                        self:TaskComplete( "movement_approachlastseen" )
-                        self:StartTask( "movement_approachforcedcheckposition", nil, "i reached the goal and there's another spot i can check" )
-
-                    else
-                        self:TaskComplete( "movement_approachlastseen" )
-                        self:StartTask( "movement_search", { searchCenter = toPos, searchWant = 30 }, "i reached the goal, ill just look around" )
+                        self:StartTask( "movement_search", nil, "time to look for em" )
+                        self.WasHidden = nil
                         self.PreventShooting = nil
 
                     end
                 end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- path directly towards the enemy
-        ["movement_followenemy"] = {
-            OnStart = function( self, data )
-                if not self.isUnstucking then
-                    self:InvalidatePath( "followenemy" )
+                return
+            end
+
+            local enemyBearingToMeAbs = math.huge
+            local maxHealth = self:Health() == self:GetMaxHealth()
+            if IsValid( enemy ) then
+                enemyBearingToMeAbs = self:enemyBearingToMeAbs()
+            end
+            local theyLookin = enemyBearingToMeAbs < 15
+            -- they saw me!
+            local exposed = self.IsSeeEnemy and theyLookin
+            if not exposed then
+                local hiddenCount = data.hiddenCount or 0
+                data.hiddenCount = hiddenCount + 1
+                if data.hiddenCount > 5 then
+                    self.WasHidden = true
 
                 end
-                data.tryCreepingUpToEnemy = self:EnemyIsLethalInMelee()
+            end
 
-            end,
-            BehaveUpdateMotion = function( self, data )
+            if self.PreventShooting then
+                if self.IsSeeEnemy and enemyBearingToMeAbs < 5 and self:Health() < self:GetMaxHealth() then
+                    self.PreventShooting = nil
 
-                local enemy = self:GetEnemy()
-                local validEnemy = IsValid( enemy )
-                local enemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPosOffsetted
-                local aliveOrHp = ( validEnemy and enemy.Alive and enemy:Alive() ) or ( validEnemy and enemy.Health and enemy:Health() > 0 )
-                local GoodEnemy = self.IsSeeEnemy and validEnemy and aliveOrHp
-                local toPos = enemyPos
-
-                if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then -- HACK
-                    self:InvalidatePath( "new followenemy path time" )
-
-                    local result = terminator_Extras.getNearestPosOnNav( toPos )
-                    local reachable = self:areaIsReachable( result.area )
-                    if not reachable then data.Unreachable = true return end
-
-                    -- split up!
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-                    local splitUpResult
-                    local splitUpPos
-                    local splitUpBubble
-                    if otherHuntersHalfwayPoint then
-                        splitUpPos = otherHuntersHalfwayPoint
-                        splitUpBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
-                        splitUpResult = terminator_Extras.getNearestPosOnNav( splitUpPos )
-
-                    end
-
-                    if splitUpResult and self:areaIsReachable( splitUpResult.area ) then
-                        -- flank em!
-                        self:SetupFlankingPath( enemyPos, splitUpResult.area, splitUpBubble )
-                        coroutine_yield()
-
-                    end
-                    -- cant flank
-                    if not self:primaryPathIsValid() then
-                        self:SetupPathShell( result.pos )
-
-                    end
-                    if not self:primaryPathIsValid() then data.Unreachable = true return end
+                elseif tooDangerousToApproach then
+                    self.PreventShooting = nil
 
                 end
+            end
 
-                local distToExit = self.DuelEnemyDist
-                if data.baitcrouching or data.tryCreepingUpToEnemy then
-                    distToExit = 200
+            if data.distMul and not self.IsSeeEnemy then
+                data.distMul = 1
+            end
+
+            local myPath = self:GetPath()
+            local pathEndNav = terminator_Extras.getNearestPosOnNav( myPath:GetEnd() ).area
+            local enemySeesDestination
+            local enemySeesMiddle
+
+            coroutine_yield()
+
+            if IsValid( pathEndNav ) and IsValid( enemyNav ) then
+                local enemOffsetted = enemyPos + vecFiftyZ
+                enemySeesDestination = terminator_Extras.PosCanSeeComplex( pathEndNav:GetCenter() + vecFiftyZ, enemOffsetted, self )
+                if self:PathIsValid() then
+                    local segments = self:getCachedPathSegments( entMeta.GetTable( self ) )
+                    local middleIndex = math.Round( #segments / 2 )
+                    local middleSegment = segments[middleIndex]
+                    if IsValid( middleSegment.area ) then
+                        enemySeesMiddle = terminator_Extras.PosCanSeeComplex( middleSegment.area:GetCenter() + vecFiftyZ, enemOffsetted, self )
+
+                    end
+                end
+            end
+
+            if data.KilledEnemy then
+                local old = data.KilledEnemyNoEnemCount or 0
+                data.KilledEnemyNoEnemCount = old + 1
+
+            end
+            if data.KilledEnemyNoEnemCount and self.IsSeeEnemy then
+                data.KilledEnemy = nil
+                data.KilledEnemyNoEnemCount = nil
+
+            end
+
+            local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
+
+            local tooCloseToDangerous = 900 + distAddedByKiller
+            local tooCloseDistance = ( 900 * data.distMul ) + distAddedByKiller
+            local farTooCloseDistance = ( 700 * data.distMul ) + distAddedByKiller
+            local farFarTooCloseDistance = math.Clamp( 200 * data.distMul, 100, 800 ) + distAddedByKiller
+
+            farTooCloseDistance = math.Clamp( farTooCloseDistance, 100, math.huge )
+
+            local notLookingOrBeenAWhile = not theyLookin or data.stalksSinceLastSeen > 2
+
+            local scary = ( self:inSeriousDanger() and IsValid( enemy ) and not self:IsReallyAngry() ) or self:EnemyIsLethalInMelee( enemy )
+
+            local behindEnemyBearing = 90 + data.bearingAdded
+            local watch = notLookingOrBeenAWhile and IsValid( enemy ) and self.IsSeeEnemy and self.WasHidden and not self.boredOfWatching and maxHealth and self.DistToEnemy > 1000
+            local ambush = enemyBearingToMeAbs > behindEnemyBearing and IsValid( enemy ) and self.IsSeeEnemy and not exposed and reachable and not scary
+
+            local tooClose = self.DistToEnemy < tooCloseDistance and self.IsSeeEnemy and reachable
+            local farTooClose = self.DistToEnemy < farTooCloseDistance
+            local farFarTooClose = self.DistToEnemy < farFarTooCloseDistance
+
+            local intercept = self.lastInterceptPos or data.lastKnownStalkPos or myPos
+            local newLocationCompare = data.lastKnownStalkPos or self.EnemyLastPos
+            local interceptIsVeryGood = SqrDistGreaterThan( newLocationCompare:DistToSqr( intercept ), 1500 )
+
+
+            local pathGoal = self:GetPath():GetCurrentGoal()
+            local posImHeadingTo
+            if pathGoal then
+                local dirToGoal = terminator_Extras.dirToPos( myPos, pathGoal.pos )
+                posImHeadingTo = myPos + dirToGoal * 100
+
+            end
+            local tooCloseToDangerousAndGettingCloser = tooDangerousToApproach and self.DistToEnemy < tooCloseToDangerous and posImHeadingTo and enemyPos and SqrDistLessThan( posImHeadingTo:DistToSqr( enemyPos ), self.DistToEnemy )
+
+            local canGetWeap, potentialWep = self:canGetWeapon()
+            local unholstering = potentialWep and potentialWep:GetParent() == self
+            local hiddenOrUnholstering = self.IsSeeEnemy or unholstering
+
+            coroutine_yield()
+
+            local result = self:ControlPath2( not self.IsSeeEnemy and self.WasHidden )
+
+            coroutine_yield()
+
+            -- weap
+            if canGetWeap and hiddenOrUnholstering and self:getTheWeapon( "movement_stalkenemy", potentialWep, "movement_stalkenemy" ) then
+                exit = true
+
+            elseif ( self.WasHidden or interceptIsVeryGood ) and self:interceptIfWeCan( "movement_stalkenemy", data ) then
+                exit = true
+
+            elseif not self.IsSeeEnemy and self.WasHidden and self:beatupVehicleIfWeCan( "movement_stalkenemy" ) then
+                exit = true
+
+            elseif data.KilledEnemy and data.KilledEnemyNoEnemCount and data.KilledEnemyNoEnemCount > 30 then
+                self:TaskComplete( "movement_stalkenemy" )
+                self:StartTask( "movement_approachlastseen", { pos = data.lastKnownStalkPos or self.EnemyLastPos }, "i killed the enemy and nobody else showed up, checkin their body" )
+                exit = true
+
+            elseif tooCloseToDangerousAndGettingCloser then
+                self:TaskFail( "movement_stalkenemy" )
+                self:GetTheBestWeapon()
+                self:StartTask( "movement_backthehellup", "im too close to it!!" )
+                exit = true
+
+            elseif self:CanBashLockedDoor( nil, 800 ) then
+                self:BashLockedDoor( "movement_stalkenemy" )
+                exit = true
+
+            -- really lame to get close and have it run away
+            elseif self.NothingOrBreakableBetweenEnemy and farFarTooClose and reachable and not tooDangerousToApproach and self:CanMoveRightUpToEnemy( enemy ) then
+                self:TaskComplete( "movement_stalkenemy" )
+                self:StartTask( "movement_duelenemy_near", { wasStalk = true }, "hey pal, you're way too close" )
+                exit = true
+
+            -- really lame to get close and have it run away
+            elseif farTooClose and reachable and not tooDangerousToApproach then
+                self:TaskComplete( "movement_stalkenemy" )
+                self:StartTask( "movement_flankenemy", { Time = 0.1, wasStalk = true }, "too close pal" )
+                exit = true
+
+            -- we are too close and we just jumped out of somewhere hidden
+            elseif tooClose and self.WasHidden and reachable and not tooDangerousToApproach then
+                self:TaskComplete( "movement_stalkenemy" )
+                self:StartTask( "movement_flankenemy", { Time = 0.3, wasStalk = true }, "too close" )
+                exit = true
+
+            -- enemy isnt looking at us so we can observe them
+            elseif watch then
+                -- AAH! shoot them and do another stalk!
+                if enemy.isTerminatorHunterKiller then
+                    self.PreventShooting = nil
+                    if result ~= nil then
+                        valid = true
+
+                    end
+                -- watch
+                else
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_watch", nil, "i want to watch" )
+                    exit = true
 
                 end
+            -- we ended up behind the enemy and they haven't seen us yet
+            elseif ambush then
+                self:TaskComplete( "movement_stalkenemy" )
+                if maxHealth and not self.boredOfWatching then
+                    self:StartTask( "movement_watch", nil, "im behind the enemy! but im not bored of watching yet" )
 
-                self:HandleFakeCrouching( data, enemy )
+                elseif enemyBearingToMeAbs < 90 then
+                    self:ReallyAnger( 30 )
+                    self:resetLostHealth()
+                    self:StartTask( "movement_followenemy", nil, "they aren't paying attention to me, gotta rush em!" )
 
-                if data.baitcrouching and enemy and self:getLostHealth() > 1 then
-                    enemy.terminator_CantConvinceImFriendly = true
+                else
+                    self:StartTask( "movement_followenemy", nil, "im behind the enemy!" )
+
+                end
+                exit = true
+            -- we are exposed and we're about to walk even further into the enemy
+            elseif exposed and ( enemySeesDestination or enemySeesMiddle ) then
+                self.WasHidden = false
+                valid = true
+
+            -- we just exited from being hidden, and the enemy sees us
+            elseif exposed and self.WasHidden then
+                self.WasHidden = false
+                valid = true
+
+            -- we hit the end of our path, keep stalking
+            elseif result then
+                valid = true
+
+            -- invalid path, keep stalking
+            elseif result == false then
+                valid = true
+
+            -- invalid path again
+            elseif not self:primaryPathIsValid() then
+                valid = true
+
+            end
+            if exit then -- we done
+                self.WasHidden = nil
+                self.PreventShooting = nil
+
+            elseif valid then -- keep stalking
+                coroutine_yield()
+                self.PreventShooting = true
+                local myHp = self:Health()
+                local myMaxHp = self:GetMaxHealth()
+                local ratio = 0
+                if myHp == myMaxHp then
+                    ratio = 1
+
+                else
+                    ratio = myHp / myMaxHp
+                    ratio = math.abs( ratio - 1 )
+                    ratio = ratio + 2
+
+                end
+                local watchCount = self.watchCount or 0
+
+                if watchCount > 2 or myHp < ( myMaxHp * 0.95 ) or self:IsAngry() then
+                    local lastKnownStalkDist = data.lastKnownStalkDist or self.DistToEnemy
+                    data.lastKnownStalkDist = math.Clamp( lastKnownStalkDist + -self.MoveSpeed, 0, math.huge )
 
                 end
 
@@ -6719,1855 +5799,2332 @@ function ENT:DoDefaultTasks()
 
                 end
 
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and not GoodEnemy and self:getTheWeapon( "movement_followenemy", potentialWep, "movement_followenemy" ) then
-                    return
-                elseif self:enemyBearingToMeAbs() < 90 and ( ( self:inSeriousDanger() and GoodEnemy and not ( self:IsReallyAngry() or self:Health() < self:GetMaxHealth() * 0.5 ) ) or self:EnemyIsLethalInMelee( enemy ) ) then
-                    self:TaskFail( "movement_followenemy" )
-                    self:GetTheBestWeapon()
-                    self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5, quickFlank = true }, "i dont want to die" )
+                local shouldPerchBecauseTheyTooDeadly = self:GetWeaponRange() > self.DistToEnemy and tooDangerousToApproach
+
+                if data.quickFlank then
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_flankenemy", nil, "im gonna try another way" )
+
+                -- this activates when ply is somewhere impossible to reach
+                elseif self.WasHidden and ( data.perchWhenHidden or shouldPerchBecauseTheyTooDeadly ) then
+                    local whereWeNeedToSee = data.perchWhenHiddenPos or self.EnemyLastPos
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_perch", { requiredTarget = whereWeNeedToSee, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( whereWeNeedToSee ) * 1.5, distanceWeight = 0.01 }, "i cant reach ya, time to snipe!" )
+
+                -- if bot is low health then it does perching
+                elseif not self:IsMeleeWeapon() and ratio < 1 and data.stalksSinceLastSeen > 2 then
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( self.EnemyLastPos ) * 1.5, distanceWeight = 0.01 }, "time to snipe!" )
+
                 elseif self.IsSeeEnemy and self:getLostHealth() <= 1 and self.NothingOrBreakableBetweenEnemy and self.DistToEnemy > 1000 and ( self:EnemyIsLethalInMelee() or enemy.isTerminatorHunterKiller or coolWep ) and self:GetWeaponRange() > 1250 then
-                    self:TaskFail( "movement_followenemy" )
+                    self:TaskFail( "movement_stalkenemy" )
                     self:StartTask( "movement_camp", nil, "im gonna camp this guy!" )
-                elseif self:CanBashLockedDoor( self:GetPos(), 1000 ) then
-                    self:BashLockedDoor( "movement_followenemy" )
-                elseif data.Unreachable and GoodEnemy then
-                    self:TaskFail( "movement_followenemy" )
-                    self:GetTheBestWeapon()
-                    if self.IsSeeEnemy and self:IsFists() then
-                        self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "i cant get to them" )
 
-                    else
-                        self:StartTask( "movement_perch", { requiredTarget = enemyPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( enemyPos ) * 1.5, distanceWeight = 0.01 }, "i cant get to them, lets see if i can get LOS" )
+                elseif ( data.stalksSinceLastSeen or 0 ) < ( ratio * 5 ) then
+                    local newDat = {}
+                    newDat.distMul = data.distMul
+                    newDat.stalksSinceLastSeen = data.stalksSinceLastSeen
+                    newDat.lastStalkFromPos = data.lastStalkFromPos
+                    newDat.lastKnownStalkDist = data.lastKnownStalkDist
+                    newDat.lastKnownStalkDir = data.lastKnownStalkDir
+                    newDat.lastKnownStalkPos = data.lastKnownStalkPos
+                    newDat.perchWhenHidden = data.perchWhenHidden
+                    newDat.perchWhenHiddenPos = data.perchWhenHiddenPos
+                    newDat.bearingAdded = data.bearingAdded
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_stalkenemy", newDat, "i did a good stalk and i want to do more" )
 
-                    end
-                elseif data.Unreachable and not GoodEnemy then
-                    self:TaskFail( "movement_followenemy" )
-                    self:GetTheBestWeapon()
-                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 10 }, "i cant get there, and they're gone" )
-                elseif GoodEnemy and self.NothingOrBreakableBetweenEnemy and self.DistToEnemy < distToExit and ( self:MyPathLength() * 0.5 ) < self.DistToEnemy and self:CanMoveRightUpToEnemy( enemy ) then
-                    if data.baitcrouching then
-                        enemy.terminator_CantConvinceImFriendly = true
-                        self.PreventShooting = nil
-                        self.forcedShouldWalk = 0
-
-                    end
-                    self:TaskComplete( "movement_followenemy" )
-                    self:StartTask( "movement_duelenemy_near", nil, "i gotta punch em" )
-                    if self:Health() < self:GetMaxHealth() then
-                        self:Anger( 10 )
-
-                    end
-                elseif self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 then
-                    self:TaskFail( "movement_followenemy" )
-                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 80 }, "got there, but no enemy" )
-                elseif result and not GoodEnemy then
-                    self:TaskComplete( "movement_followenemy" )
-                    self:StartTask( "movement_approachlastseen", nil, "where did they go" )
-                elseif not GoodEnemy and not self:primaryPathIsValid() then
-                    self:TaskFail( "movement_followenemy" )
-                    self:StartTask( "movement_approachlastseen", nil, "they're gone and im done" )
-                end
-            end,
-            ShouldRun = function( self, data )
-                if data.tryCreepingUpToEnemy then return false end
-                return self:canDoRun()
-            end,
-            ShouldCrouch = function( self, data )
-                if data.tryCreepingUpToEnemy then return true end
-            end,
-            ShouldWalk = function( self, data )
-                local creeping = data.tryCreepingUpToEnemy
-                if creeping and self:EnemyIsLethalInMelee() and self:enemyBearingToMeAbs() > 90 then return true end -- creep up to them...
-                data.tryCreepingUpToEnemy = nil
-                return self:shouldDoWalk()
-            end,
-        },
-        -- shoot the enemy, or punch them to death
-        ["movement_duelenemy_near"] = {
-            OnStart = function( self, data )
-                data.duelQuitCount = self.duelQuitCount or 0
-                local quitEat = -data.duelQuitCount * 4
-                if self:IsAngry() then
-                    quitEat = quitEat + -4
+                else -- all done!
+                    self:TaskComplete( "movement_stalkenemy" )
+                    self:StartTask( "movement_approachlastseen", { pos = data.lastKnownStalkPos or self.EnemyLastPos }, "im all done stalking" )
 
                 end
-                -- bot just chasing people feels like crap, so depending on dynamic stuff, just stop chasing people
-                local duelEnemyTimeoutMul = self.duelEnemyTimeoutMul or 1
-                local startingVal = 15 * duelEnemyTimeoutMul
-                data.quitTime = CurTime() + math.Clamp( startingVal + quitEat, 4, 8 )
-                data.wasReallyCloseToEnemy = nil
-                data.failedToTakeCover = 0
-
-                data.minNewPathTime = 0
-                data.NextRandPathAtt = 0
-
-                data.marchingOnDamagedNumber = 1
-                data.askedForNewWepSearch = false
-                data.killCount = 0
-                data.lastEnemyKill = 0
-
-                local add = math.huge
-                if self.HasBrains then
-                    add = math.Rand( 1, 40 )
-
-                end
-                data.nextWalkingGestureCheck = CurTime() + add
-
-            end,
-            OnDamaged = function( self, data, dmg )
-                data.marchingOnDamagedNumber = data.marchingOnDamagedNumber + dmg:GetDamage()
-
-            end,
-            OnKillEnemy = function( self, data )
-                data.killCount = data.killCount + 1
-                data.lastEnemyKill = CurTime()
-
-                if data.askedForNewWepSearch then self:NextWeapSearch( -1 ) return end
-                self:ResetWeaponSearchTimers()
-                data.askedForNewWepSearch = true
-
-            end,
-            OnInstantKillEnemy = function( self, data )
-                data.killCount = data.killCount + 1
-                data.lastEnemyKill = CurTime()
-
-                if data.askedForNewWepSearch then self:NextWeapSearch( -1 ) return end
-                self:ResetWeaponSearchTimers()
-                data.askedForNewWepSearch = true
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local onDamagedMarcher = data.marchingOnDamagedNumber
-                if onDamagedMarcher > 1 then
-                    data.marchingOnDamagedNumber = onDamagedMarcher * 0.9
-
-                end
-
-                local pathResult = self:ControlPath2( not self.IsSeeEnemy )
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+        OnKillEnemy = function( self, data )
+            data.KilledEnemy = true
+        end,
+        OnInstantKillEnemy = function( self, data )
+            data.KilledEnemy = true
+        end,
+    },
+    -- path towards the enemy, without taking the shortest route
+    ["movement_flankenemy"] = {
+        BehaveUpdateMotion = function( self, data )
+            if not ( data.InvalidAfterwards or data.setupPath ) then
+                -- wait!
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
 
                 local enemy = self:GetEnemy()
-                local enemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPosOffsetted
-                local myPos = self:GetPos()
-                local maxDuelDist = self.DuelEnemyDist + 200
-                local enemyNavArea = terminator_Extras.getNearestNav( enemyPos ) or NULL
-                local enemyIsReachable = data.AlwaysReachable or self:areaIsReachable( enemyNavArea )
+                local bearingToMeAbs = self:enemyBearingToMeAbs()
+                local enemySeesMe = bearingToMeAbs < 70
 
-                local badEnemy
-                local badEnemyCounts = data.badEnemyCounts or 0
-                local myMyMaxHealth
-                local myHealth
-                local lowHealth
-                local reallyLowHealth
-                local scaryEnemy
-                local wep = self:GetActiveWeapon()
+                if not IsValid( enemy ) then
+                    data.InvalidAfterwards = true
+                    return
+                end
+                local enemyPos = self:GetLastEnemyPosition( enemy ) or nil
 
-                local wepIsOk = true
-                local wepIsReallyGood
-                local rangedWep
+                local flankAroundPos = enemyPos
+                local flankBubble
 
-                local canCover
-
-                if IsValid( enemy ) and enemy:IsPlayer() then
-                    data.fightingPlayer = true
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                if otherHuntersHalfwayPoint then
+                    flankAroundPos = otherHuntersHalfwayPoint
+                    flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
 
                 end
-                if IsValid( enemy ) then
-                    scaryEnemy = self:EnemyIsLethalInMelee( enemy ) or self:inSeriousDanger()
-                    myMyMaxHealth = self:GetMaxHealth()
-                    myHealth = self:Health()
-                    lowHealth = myHealth < ( myMyMaxHealth * 0.5 )
-                    reallyLowHealth = myHealth < ( myMyMaxHealth * 0.25 )
+                local result = terminator_Extras.getNearestPosOnNav( flankAroundPos )
 
-                    canCover = self:IsRangedWeapon( wep ) and ( scaryEnemy or lowHealth ) and data.failedToTakeCover < 2
+                if enemyPos and self:areaIsReachable( result.area ) then
+                    -- flank em!
+                    self:SetupFlankingPath( enemyPos, result.area, flankBubble )
+                    coroutine_yield()
 
-                    if canCover then
-                        maxDuelDist = maxDuelDist * 2
+                end
+                if self:primaryPathIsValid() then
+                    data.setupPath = true
+                    self.PreventShooting = ( not enemySeesMe and self.WasHidden ) and not enemy.isTerminatorHunterKiller
+
+                else
+                    data.InvalidAfterwards = true
+
+                end
+            end
+
+            local exit = nil
+            local keepHidden = nil
+            local duelEnemyDistInt = self.DuelEnemyDist
+            if data.InvalidAfterwards then
+                self.WasHidden = nil
+                self.PreventShooting = nil
+                if self:EnemyIsReachable() then
+                    self:TaskFail( "movement_flankenemy" )
+                    self:StartTask( "movement_followenemy", nil, "nope couldnt flank em" )
+
+                elseif self:TimeSinceEnemySpotted() < 15 then
+                    self:TaskFail( "movement_flankenemy" )
+                    self:StartTask( "movement_stalkenemy", nil, "i cant reach them, stalking instead" )
+
+                else
+                    self:TaskFail( "movement_flankenemy" )
+                    self:StartTask( "movement_handler", nil, "i cant reach them, im just gonna do something else" )
+
+                end
+                --print( "flankquit" )
+                return
+
+            end
+
+            local enemy = self:GetEnemy()
+            local goodEnemy = IsValid( enemy ) and self.IsSeeEnemy
+            local enemyBearingToMeAbs = math.huge
+            if IsValid( enemy ) then
+                enemyBearingToMeAbs = self:enemyBearingToMeAbs()
+                if enemy.terminator_TerminatorsWatching and #enemy.terminator_TerminatorsWatching >= 1 and not self:IsAngry() then
+                    duelEnemyDistInt = duelEnemyDistInt / 2
+
+                end
+            end
+            local goodBearing = enemyBearingToMeAbs < 30
+            local exposed = self.IsSeeEnemy and goodBearing
+
+            if not exposed then
+                self.WasHidden = true
+                if not self.IsSeeEnemy then
+                    self.PreventShooting = true
+
+                end
+            else
+                self.PreventShooting = nil
+            end
+
+            local belowHalfHealth = ( self:Health() < self:GetMaxHealth() * 0.5 )
+            local tooDangerousToApproach = ( belowHalfHealth and self:inSeriousDanger() ) or self:EnemyIsLethalInMelee( enemy )
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and not self.IsSeeEnemy and self:getTheWeapon( "movement_flankenemy", potentialWep, "movement_flankenemy" ) then
+                exit = true
+
+            elseif tooDangerousToApproach and not data.wasStalk and enemyBearingToMeAbs < 80 then -- scary enemy and they can see us!
+                self:TaskComplete( "movement_flankenemy" )
+                self:GetTheBestWeapon()
+                self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "that hurt!" )
+                exit = true
+
+            elseif self:CanBashLockedDoor( nil, 800 ) then
+                self:BashLockedDoor( "movement_flankenemy" )
+                exit = true
+
+            elseif self.NothingOrBreakableBetweenEnemy and self.DistToEnemy < duelEnemyDistInt and ( self:MyPathLength() * 0.5 ) < self.DistToEnemy and self:CanMoveRightUpToEnemy( enemy ) then
+                self:TaskComplete( "movement_flankenemy" )
+                self:StartTask( "movement_duelenemy_near", nil, "im close enough!" )
+                exit = true
+
+            elseif not self.IsSeeEnemy and self.WasHidden and self:interceptIfWeCan( "movement_flankenemy", data ) then
+                exit = true
+
+            elseif not self.IsSeeEnemy and self.WasHidden and self:beatupVehicleIfWeCan( "movement_flankenemy" ) then
+                exit = true
+
+            elseif exposed and self.WasHidden then
+                self:TaskFail( "movement_flankenemy" )
+                self:StartTask( "movement_flankenemy", nil, "they saw me sneaking" )
+                exit = true
+
+            elseif result == true and goodEnemy then
+                self:TaskComplete( "movement_flankenemy" )
+                self:StartTask( "movement_flankenemy", nil, "i got to my path's goal" )
+                exit = true
+                keepHidden = true
+
+            elseif result == true and not goodEnemy then
+                --print( "bap" )
+                self:TaskComplete( "movement_flankenemy" )
+                self:StartTask( "movement_approachlastseen", nil, "i got to my goal, but they aren't here" )
+
+            elseif result == false then
+                --print( "bap2" )
+                self:TaskFail( "movement_flankenemy" )
+                self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 10, Time = 1.5 }, "my path failed for some reason" )
+                exit = true
+
+            end
+            if exit then
+                if not keepHidden then
+                    self.WasHidden = nil
+                end
+                self.PreventShooting = nil
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- make sure that bot goes to specific positions, eg, valuable sounds, old enemy positions
+    -- basically the bot going "oh crap, did i leave the stove on?"
+    ["movement_approachforcedcheckposition"] = {
+        OnStart = function( self, data )
+            --print( "forcedcheck!" )
+            data.approachAfter = CurTime() + 0.1
+            if not self.isUnstucking then
+                self:InvalidatePath( "approaching a forced check pos, killing old path" )
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local toPos = data.forcedCheckPosition
+            if not toPos then
+                data.forcedCheckPosition, data.forcedCheckKey = table.Random( self.forcedCheckPositions )
+                toPos = data.forcedCheckPosition
+
+            end
+
+            local enemy = self:GetEnemy()
+            local goodEnemy = self.IsSeeEnemy and IsValid( enemy )
+            local givenItAChance = data.approachAfter < CurTime() -- this schedule didn't JUST start.
+
+            if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then
+                local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
+
+                local reachable = self:areaIsReachable( snappedResult.area )
+                if not reachable then data.Unreachable = true return end
+
+                local posOnNav = snappedResult.pos
+
+                coroutine_yield()
+
+                -- BOX IT IN
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                if otherHuntersHalfwayPoint then
+                    local flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.5
+                    self:SetupFlankingPath( posOnNav, snappedResult.area, flankBubble )
+                    if not self:primaryPathIsValid() then data.Unreachable = true return end
+
+                else
+                    self:SetupPathShell( posOnNav )
+                    if not self:primaryPathIsValid() then data.Unreachable = true return end
+
+                end
+            elseif not toPos then
+                data.Unreachable = true
+
+            end
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            -- get WEAP
+            local canWep, potentialWep = self:canGetWeapon()
+            if not data.forcedCheckKey then
+                self:TaskFail( "movement_approachforcedcheckposition" )
+                self:StartTask( "movement_handler", nil, "no pos to check!" )
+
+            elseif canWep and self:getTheWeapon( "movement_approachforcedcheckposition", potentialWep, "movement_approachforcedcheckposition" ) then
+                return
+            elseif self:CanBashLockedDoor( toPos, 800 ) then
+                self:BashLockedDoor( "movement_approachforcedcheckposition" )
+            -- cant get to them
+            elseif data.Unreachable and givenItAChance then
+                self:TaskFail( "movement_approachforcedcheckposition" )
+                if toPos then
+                    self:StartTask( "movement_perch", { requiredTarget = toPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( toPos ) * 1.5, distanceWeight = 0.01 }, "i cant reach the pos, ill try looking at it?" )
+
+                else
+                    self:StartTask( "movement_search", { searchWant = 5 }, "i never went anywhere in the first place" )
+
+                end
+                self.forcedCheckPositions[ data.forcedCheckKey ] = nil
+            -- i see you...
+            elseif goodEnemy then
+                self:EnemyAcquired( "movement_approachforcedcheckposition" )
+            -- i got there and you're nowhere to be seen
+            elseif result == true and givenItAChance then
+                self:TaskComplete( "movement_approachforcedcheckposition" )
+                self:StartTask( "movement_search", { searchWant = 60 }, "i got there but nobody's here" )
+                self.forcedCheckPositions[ data.forcedCheckKey ] = nil
+                self.PreventShooting = nil
+            -- bad path
+            elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then
+                self:TaskFail( "movement_approachforcedcheckposition" )
+                self:StartTask( "movement_search", { searchWant = 80 }, "my path doesn't exist" )
+                self.PreventShooting = nil
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- approach the last known enemy position
+    ["movement_approachlastseen"] = {
+        OnStart = function( self, data )
+            data.startTime = CurTime()
+            data.approachAfter = CurTime() + 0.5
+            data.dontGetWepsForASec = data.dontGetWepsForASec or CurTime() + 1
+            if not self.isUnstucking then
+                self:InvalidatePath( "approaching last seen, killing old path" )
+            end
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local enemy = self:GetEnemy()
+            local toPos = data.pos
+            if not toPos then
+                toPos = self.EnemyLastPos
+
+            elseif self.LastEnemySpotTime > data.startTime then
+                toPos = self.EnemyLastPos
+
+            end
+            local goodEnemy = self.IsSeeEnemy and IsValid( enemy )
+            local givenItAChance = data.approachAfter < CurTime() -- this schedule didn't JUST start.
+
+            if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then
+                local snappedResult = terminator_Extras.getNearestPosOnNav( toPos )
+                local posOnNav = snappedResult.pos
+
+                local reachable = self:areaIsReachable( snappedResult.area )
+                if not reachable then data.Unreachable = true return end
+
+                self:InvalidatePath( "new approachlastseen path" )
+
+                -- BOX IT IN
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                if otherHuntersHalfwayPoint then
+                    local flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.5
+                    flankBubble = math.Clamp( flankBubble, 0, 3000 )
+                    self:AddAreasToAvoid( self.hazardousAreas, 50 )
+                    self:SetupFlankingPath( posOnNav, snappedResult.area, flankBubble )
+                    coroutine_yield()
+                    if not self:primaryPathIsValid() then data.Unreachable = true return end
+
+                else
+                    self:AddAreasToAvoid( self.hazardousAreas, 50 )
+                    self:SetupPathShell( posOnNav )
+                    if not self:primaryPathIsValid() then data.Unreachable = true return end
+
+                end
+            end
+            coroutine_yield()
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            -- get WEAP
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and data.dontGetWepsForASec < CurTime() and self:getTheWeapon( "movement_approachlastseen", potentialWep, "movement_approachlastseen" ) then
+                return
+
+            elseif self:CanBashLockedDoor( toPos, 800 ) then
+                self:BashLockedDoor( "movement_approachlastseen" )
+
+            elseif self:interceptIfWeCan( "movement_approachlastseen", data ) then
+                return
+
+            elseif self:beatupVehicleIfWeCan( "movement_approachlastseen" ) then
+                return
+
+            elseif data.Unreachable and givenItAChance then -- cant get to them
+                self:TaskFail( "movement_approachlastseen" )
+                self:GetTheBestWeapon()
+                self:StartTask( "movement_perch", { requiredTarget = toPos, earlyQuitIfSeen = true }, "i cant reach the pos, ill try looking at it?" )
+
+            elseif goodEnemy then -- i see you...
+                self:EnemyAcquired( "movement_approachlastseen" )
+
+            elseif ( self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 ) and givenItAChance then -- catch bot bugging out at an unreachable spot or something
+                self:TaskFail( "movement_approachlastseen" )
+                self:StartTask( "movement_search", { searchWant = 80 }, "something failed" )
+                self.PreventShooting = nil
+
+            elseif result == true and givenItAChance then -- i got there and you're nowhere to be seen
+                if self.forcedCheckPositions and table.Count( self.forcedCheckPositions ) >= 1 then
+                    self:TaskComplete( "movement_approachlastseen" )
+                    self:StartTask( "movement_approachforcedcheckposition", nil, "i reached the goal and there's another spot i can check" )
+
+                else
+                    self:TaskComplete( "movement_approachlastseen" )
+                    self:StartTask( "movement_search", { searchCenter = toPos, searchWant = 30 }, "i reached the goal, ill just look around" )
+                    self.PreventShooting = nil
+
+                end
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- path directly towards the enemy
+    ["movement_followenemy"] = {
+        OnStart = function( self, data )
+            if not self.isUnstucking then
+                self:InvalidatePath( "followenemy" )
+
+            end
+            data.tryCreepingUpToEnemy = self:EnemyIsLethalInMelee()
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+
+            local enemy = self:GetEnemy()
+            local validEnemy = IsValid( enemy )
+            local enemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPosOffsetted
+            local aliveOrHp = ( validEnemy and enemy.Alive and enemy:Alive() ) or ( validEnemy and enemy.Health and enemy:Health() > 0 )
+            local GoodEnemy = self.IsSeeEnemy and validEnemy and aliveOrHp
+            local toPos = enemyPos
+
+            if toPos and not data.Unreachable and self:primaryPathInvalidOrOutdated( toPos ) then -- HACK
+                self:InvalidatePath( "new followenemy path time" )
+
+                local result = terminator_Extras.getNearestPosOnNav( toPos )
+                local reachable = self:areaIsReachable( result.area )
+                if not reachable then data.Unreachable = true return end
+
+                -- split up!
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                local splitUpResult
+                local splitUpPos
+                local splitUpBubble
+                if otherHuntersHalfwayPoint then
+                    splitUpPos = otherHuntersHalfwayPoint
+                    splitUpBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
+                    splitUpResult = terminator_Extras.getNearestPosOnNav( splitUpPos )
+
+                end
+
+                if splitUpResult and self:areaIsReachable( splitUpResult.area ) then
+                    -- flank em!
+                    self:SetupFlankingPath( enemyPos, splitUpResult.area, splitUpBubble )
+                    coroutine_yield()
+
+                end
+                -- cant flank
+                if not self:primaryPathIsValid() then
+                    self:SetupPathShell( result.pos )
+
+                end
+                if not self:primaryPathIsValid() then data.Unreachable = true return end
+
+            end
+
+            local distToExit = self.DuelEnemyDist
+            if data.baitcrouching or data.tryCreepingUpToEnemy then
+                distToExit = 200
+
+            end
+
+            self:HandleFakeCrouching( data, enemy )
+
+            if data.baitcrouching and enemy and self:getLostHealth() > 1 then
+                enemy.terminator_CantConvinceImFriendly = true
+
+            end
+
+            local currWep = self:GetActiveWeapon()
+            local coolWep
+            if IsValid( currWep ) then
+                local dmgTracker = self:Term_GetDamageTrackerOf( entMeta.GetTable( self ), currWep )
+                coolWep = dmgTracker.reallyLikesThisOne or dmgTracker.noLeading
+
+            end
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and not GoodEnemy and self:getTheWeapon( "movement_followenemy", potentialWep, "movement_followenemy" ) then
+                return
+            elseif self:enemyBearingToMeAbs() < 90 and ( ( self:inSeriousDanger() and GoodEnemy and not ( self:IsReallyAngry() or self:Health() < self:GetMaxHealth() * 0.5 ) ) or self:EnemyIsLethalInMelee( enemy ) ) then
+                self:TaskFail( "movement_followenemy" )
+                self:GetTheBestWeapon()
+                self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5, quickFlank = true }, "i dont want to die" )
+            elseif self.IsSeeEnemy and self:getLostHealth() <= 1 and self.NothingOrBreakableBetweenEnemy and self.DistToEnemy > 1000 and ( self:EnemyIsLethalInMelee() or enemy.isTerminatorHunterKiller or coolWep ) and self:GetWeaponRange() > 1250 then
+                self:TaskFail( "movement_followenemy" )
+                self:StartTask( "movement_camp", nil, "im gonna camp this guy!" )
+            elseif self:CanBashLockedDoor( self:GetPos(), 1000 ) then
+                self:BashLockedDoor( "movement_followenemy" )
+            elseif data.Unreachable and GoodEnemy then
+                self:TaskFail( "movement_followenemy" )
+                self:GetTheBestWeapon()
+                if self.IsSeeEnemy and self:IsFists() then
+                    self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "i cant get to them" )
+
+                else
+                    self:StartTask( "movement_perch", { requiredTarget = enemyPos, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( enemyPos ) * 1.5, distanceWeight = 0.01 }, "i cant get to them, lets see if i can get LOS" )
+
+                end
+            elseif data.Unreachable and not GoodEnemy then
+                self:TaskFail( "movement_followenemy" )
+                self:GetTheBestWeapon()
+                self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 10 }, "i cant get there, and they're gone" )
+            elseif GoodEnemy and self.NothingOrBreakableBetweenEnemy and self.DistToEnemy < distToExit and ( self:MyPathLength() * 0.5 ) < self.DistToEnemy and self:CanMoveRightUpToEnemy( enemy ) then
+                if data.baitcrouching then
+                    enemy.terminator_CantConvinceImFriendly = true
+                    self.PreventShooting = nil
+                    self.forcedShouldWalk = 0
+
+                end
+                self:TaskComplete( "movement_followenemy" )
+                self:StartTask( "movement_duelenemy_near", nil, "i gotta punch em" )
+                if self:Health() < self:GetMaxHealth() then
+                    self:Anger( 10 )
+
+                end
+            elseif self:MyPathLength() < 50 and Distance2D( self:GetPos(), self:GetPath():GetEnd() ) < 300 then
+                self:TaskFail( "movement_followenemy" )
+                self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 80 }, "got there, but no enemy" )
+            elseif result and not GoodEnemy then
+                self:TaskComplete( "movement_followenemy" )
+                self:StartTask( "movement_approachlastseen", nil, "where did they go" )
+            elseif not GoodEnemy and not self:primaryPathIsValid() then
+                self:TaskFail( "movement_followenemy" )
+                self:StartTask( "movement_approachlastseen", nil, "they're gone and im done" )
+            end
+        end,
+        ShouldRun = function( self, data )
+            if data.tryCreepingUpToEnemy then return false end
+            return self:canDoRun()
+        end,
+        ShouldCrouch = function( self, data )
+            if data.tryCreepingUpToEnemy then return true end
+        end,
+        ShouldWalk = function( self, data )
+            local creeping = data.tryCreepingUpToEnemy
+            if creeping and self:EnemyIsLethalInMelee() and self:enemyBearingToMeAbs() > 90 then return true end -- creep up to them...
+            data.tryCreepingUpToEnemy = nil
+            return self:shouldDoWalk()
+        end,
+    },
+    -- shoot the enemy, or punch them to death
+    ["movement_duelenemy_near"] = {
+        OnStart = function( self, data )
+            data.duelQuitCount = self.duelQuitCount or 0
+            local quitEat = -data.duelQuitCount * 4
+            if self:IsAngry() then
+                quitEat = quitEat + -4
+
+            end
+            -- bot just chasing people feels like crap, so depending on dynamic stuff, just stop chasing people
+            local duelEnemyTimeoutMul = self.duelEnemyTimeoutMul or 1
+            local startingVal = 15 * duelEnemyTimeoutMul
+            data.quitTime = CurTime() + math.Clamp( startingVal + quitEat, 4, 8 )
+            data.wasReallyCloseToEnemy = nil
+            data.failedToTakeCover = 0
+
+            data.minNewPathTime = 0
+            data.NextRandPathAtt = 0
+
+            data.marchingOnDamagedNumber = 1
+            data.askedForNewWepSearch = false
+            data.killCount = 0
+            data.lastEnemyKill = 0
+
+            local add = math.huge
+            if self.HasBrains then
+                add = math.Rand( 1, 40 )
+
+            end
+            data.nextWalkingGestureCheck = CurTime() + add
+
+        end,
+        OnDamaged = function( self, data, dmg )
+            data.marchingOnDamagedNumber = data.marchingOnDamagedNumber + dmg:GetDamage()
+
+        end,
+        OnKillEnemy = function( self, data )
+            data.killCount = data.killCount + 1
+            data.lastEnemyKill = CurTime()
+
+            if data.askedForNewWepSearch then self:NextWeapSearch( -1 ) return end
+            self:ResetWeaponSearchTimers()
+            data.askedForNewWepSearch = true
+
+        end,
+        OnInstantKillEnemy = function( self, data )
+            data.killCount = data.killCount + 1
+            data.lastEnemyKill = CurTime()
+
+            if data.askedForNewWepSearch then self:NextWeapSearch( -1 ) return end
+            self:ResetWeaponSearchTimers()
+            data.askedForNewWepSearch = true
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local onDamagedMarcher = data.marchingOnDamagedNumber
+            if onDamagedMarcher > 1 then
+                data.marchingOnDamagedNumber = onDamagedMarcher * 0.9
+
+            end
+
+            local pathResult = self:ControlPath2( not self.IsSeeEnemy )
+
+            local enemy = self:GetEnemy()
+            local enemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPosOffsetted
+            local myPos = self:GetPos()
+            local maxDuelDist = self.DuelEnemyDist + 200
+            local enemyNavArea = terminator_Extras.getNearestNav( enemyPos ) or NULL
+            local enemyIsReachable = data.AlwaysReachable or self:areaIsReachable( enemyNavArea )
+
+            local badEnemy
+            local badEnemyCounts = data.badEnemyCounts or 0
+            local myMyMaxHealth
+            local myHealth
+            local lowHealth
+            local reallyLowHealth
+            local scaryEnemy
+            local wep = self:GetActiveWeapon()
+
+            local wepIsOk = true
+            local wepIsReallyGood
+            local rangedWep
+
+            local canCover
+
+            if IsValid( enemy ) and enemy:IsPlayer() then
+                data.fightingPlayer = true
+
+            end
+            if IsValid( enemy ) then
+                scaryEnemy = self:EnemyIsLethalInMelee( enemy ) or self:inSeriousDanger()
+                myMyMaxHealth = self:GetMaxHealth()
+                myHealth = self:Health()
+                lowHealth = myHealth < ( myMyMaxHealth * 0.5 )
+                reallyLowHealth = myHealth < ( myMyMaxHealth * 0.25 )
+
+                canCover = self:IsRangedWeapon( wep ) and ( scaryEnemy or lowHealth ) and data.failedToTakeCover < 2
+
+                if canCover then
+                    maxDuelDist = maxDuelDist * 2
+
+                end
+            end
+            if IsValid( wep ) then
+                wepIsOk = self:GetWeightOfWeapon( wep ) >= 4
+                wepIsReallyGood = self:GetWeightOfWeapon( wep ) >= 100
+                rangedWep = self:IsRangedWeapon( wep )
+
+            end
+
+            if IsValid( enemy ) and enemy:Health() <= 0 then
+                badEnemy = true
+
+            elseif
+                not IsValid( enemy )
+                or ( not canCover and not self.NothingOrBreakableBetweenEnemy )
+                or ( canCover and not self.IsSeeEnemy )
+                or ( not rangedWep and not self:CanMoveRightUpToEnemy( enemy ) )
+
+            then
+                badEnemy = true
+
+            end
+
+            local waterFight
+
+            if not badEnemy then
+                data.badEnemyCounts = nil
+                waterFight = enemy:WaterLevel() >= 1 and not enemy:OnGround() and self:WaterLevel() >= 2
+                if waterFight and self.loco:IsOnGround() then
+                    self:StartSwimming()
+
+                end
+            end
+
+            local fisticuffsDist = 135
+            local getWepDist = fisticuffsDist + 10
+            local canWep, potentialWep = self:canGetWeapon()
+            local distToWeapSqr = math.huge
+            local wepDistToEnemySqr = math.huge
+
+            if IsValid( potentialWep ) and IsValid( enemy ) then
+                distToWeapSqr = myPos:DistToSqr( potentialWep:GetPos() )
+                wepDistToEnemySqr = enemyPos:DistToSqr( potentialWep:GetPos() )
+
+            end
+
+            if badEnemy then
+                data.badEnemyCounts = badEnemyCounts + 1
+                if data.badEnemyCounts > 6 or data.fightingPlayer then
+                    -- find weapons NOW!
+                    if self:IsReallyAngry() then
+                        self:understandSurroundings( entMeta.GetTable( self ) )
+                        canWep, potentialWep = self:canGetWeapon()
+
+                    end
+
+                    if canWep and self:getTheWeapon( "movement_duelenemy_near", potentialWep, "movement_handler" ) then
+                        return
+
+                    elseif enemyIsReachable then
+                        self:TaskComplete( "movement_duelenemy_near" )
+                        self:StartTask( "movement_approachlastseen", { dontGetWepsForASec = 0 }, "my enemy wasnt engagable!" )
+
+                    else
+                        self:TaskComplete( "movement_duelenemy_near" )
+                        self:GetTheBestWeapon()
+                        self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 20, searchRadius = 2000 }, "my enemy is gone and i cant get to where they were" )
 
                     end
                 end
-                if IsValid( wep ) then
-                    wepIsOk = self:GetWeightOfWeapon( wep ) >= 4
-                    wepIsReallyGood = self:GetWeightOfWeapon( wep ) >= 100
-                    rangedWep = self:IsRangedWeapon( wep )
+            elseif ( not enemyIsReachable or data.Unreachable ) and enemy then
+                if data.wasStalk then
+                    self:TaskFail( "movement_duelenemy_near" )
+                    self:GetTheBestWeapon()
+                    self:StartTask( "movement_perch", { requiredTarget = enemyPos }, "i cant reach them" )
+
+                else
+                    self:TaskFail( "movement_duelenemy_near" )
+                    self:GetTheBestWeapon()
+                    self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "i cant reach them" )
 
                 end
+            elseif self.DistToEnemy > maxDuelDist and enemyIsReachable then
+                self:EnemyAcquired( "movement_duelenemy_near" )
+                --print("dist" )
 
-                if IsValid( enemy ) and enemy:Health() <= 0 then
-                    badEnemy = true
+            -- the dueling in question
+            elseif IsValid( enemy ) and self.IsSeeEnemy then
+                local enemyBearingToMe = self:enemyBearingToMeAbs()
+                local myNavArea = self:GetCurrentNavArea()
+                local canDoNewPath = data.minNewPathTime < CurTime()
+                local reallyCloseToEnemy = self.DistToEnemy < 350
 
-                elseif
-                    not IsValid( enemy )
-                    or ( not canCover and not self.NothingOrBreakableBetweenEnemy )
-                    or ( canCover and not self.IsSeeEnemy )
-                    or ( not rangedWep and not self:CanMoveRightUpToEnemy( enemy ) )
-
-                then
-                    badEnemy = true
-
-                end
-
-                local waterFight
-
-                if not badEnemy then
-                    data.badEnemyCounts = nil
-                    waterFight = enemy:WaterLevel() >= 1 and not enemy:OnGround() and self:WaterLevel() >= 2
-                    if waterFight and self.loco:IsOnGround() then
-                        self:StartSwimming()
-
-                    end
-                end
-
-                local fisticuffsDist = 135
-                local getWepDist = fisticuffsDist + 10
-                local canWep, potentialWep = self:canGetWeapon()
-                local distToWeapSqr = math.huge
-                local wepDistToEnemySqr = math.huge
-
-                if IsValid( potentialWep ) and IsValid( enemy ) then
-                    distToWeapSqr = myPos:DistToSqr( potentialWep:GetPos() )
-                    wepDistToEnemySqr = enemyPos:DistToSqr( potentialWep:GetPos() )
-
-                end
-
-                if badEnemy then
-                    data.badEnemyCounts = badEnemyCounts + 1
-                    if data.badEnemyCounts > 6 or data.fightingPlayer then
-                        -- find weapons NOW!
-                        if self:IsReallyAngry() then
-                            self:understandSurroundings( entMeta.GetTable( self ) )
-                            canWep, potentialWep = self:canGetWeapon()
-
-                        end
-
-                        if canWep and self:getTheWeapon( "movement_duelenemy_near", potentialWep, "movement_handler" ) then
-                            return
-
-                        elseif enemyIsReachable then
-                            self:TaskComplete( "movement_duelenemy_near" )
-                            self:StartTask( "movement_approachlastseen", { dontGetWepsForASec = 0 }, "my enemy wasnt engagable!" )
+                -- drop our weap because fists will serve us better!
+                if self.DistToEnemy < 500 and wep and self:IsRangedWeapon( wep ) then
+                    local fistiCuffs = self.DistToEnemy < fisticuffsDist or ( data.quitTime < CurTime() and ( math.random( 0, 100 ) < 25 ) )
+                    fistiCuffs = fistiCuffs and not ( wepIsReallyGood or self:inSeriousDanger() )
+                    fistiCuffs = fistiCuffs and not ( reallyLowHealth and wepIsOk )
+                    if fistiCuffs and self.TERM_FISTS then
+                        if self:EnemyIsLethalInMelee( enemy ) and not data.wasStalk then
+                            self:TaskFail( "movement_duelenemy_near" )
+                            self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 2 }, "i wanted to punch them, but ill back up instead" )
 
                         else
-                            self:TaskComplete( "movement_duelenemy_near" )
-                            self:GetTheBestWeapon()
-                            self:StartTask( "movement_search", { searchCenter = self.EnemyLastPosOffsetted, searchWant = 20, searchRadius = 2000 }, "my enemy is gone and i cant get to where they were" )
+                            -- put weap on back
+                            self:DropWeapon( false )
+                            -- do this after dropweapon so we can set it a bit bigger!
+                            self.terminator_NextWeaponPickup = CurTime() + math.Rand( 1.5, 3 )
 
                         end
                     end
-                elseif ( not enemyIsReachable or data.Unreachable ) and enemy then
-                    if data.wasStalk then
+                end
+
+                local finishedOrInvalid = ( pathResult == true or not self:primaryPathIsValid() or not terminator_Extras.PosCanSeeComplex( self:EyePos(), enemy:EyePos(), self ) )
+                local needsToPathNow = enemyBearingToMe < 20 and not self:primaryPathIsValid() and self:IsReallyAngry()
+
+                canDoNewPath = canDoNewPath and ( finishedOrInvalid or reallyCloseToEnemy )
+                canDoNewPath = canDoNewPath or needsToPathNow
+
+                -- ranged weap
+                if not waterFight and canDoNewPath and ( wepIsOk or canCover ) and rangedWep and IsValid( myNavArea ) then
+                    local adjAreas = myNavArea:GetAdjacentAreas()
+                    table.Shuffle( adjAreas )
+
+                    local enemysShootPos = self:EntShootPos( enemy )
+                    local successfulPath
+
+                    local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
+
+                    local tooClose = maxDuelDist / 4
+                    tooClose = tooClose + distAddedByKiller
+
+                    -- mowing thru a horde?
+                    if ( ( data.lastEnemyKill + 4 ) < CurTime() ) and ( data.killCount >= 2 ) and ( not scaryEnemy ) and ( wep:Clip1() > 0 ) then
+                        self:InvalidatePath( "horde! im gonna hold my ground and mow them down" )
+                        goto SkipRemainingCriteria
+
+                    end
+
+                    local tooFar = maxDuelDist + distAddedByKiller
+                    local shootPosOffset = self:GetViewOffset()
+                    local trFilter = { self, enemy }
+                    local trMask = MASK_SOLID
+
+                    -- pick an adjacent area
+                    for _, area in ipairs( adjAreas ) do
+                        if not area then continue end
+                        coroutine_yield()
+                        if area == enemyNavArea then continue end -- dont go to the enemy's area!
+
+                        local areasCenter = area:GetCenter()
+                        local howCloseWellGetToEnemy = util.DistanceToLine( myPos, areasCenter, enemysShootPos )
+                        if howCloseWellGetToEnemy < tooClose then continue end -- dont go there if we'll get too close to the enemy
+
+                        local visible, _trace
+                        local potVisiblePos
+                        if area:GetSizeX() + area:GetSizeY() > 200 then
+                            for _ = 1, 10 do
+                                potVisiblePos = area:GetRandomPoint()
+                                visible, _trace = terminator_Extras.PosCanSeeComplex( potVisiblePos + shootPosOffset, enemysShootPos, trFilter, trMask )
+                                if visible then break end
+
+                            end
+                        else
+                            potVisiblePos = areasCenter
+                            visible = terminator_Extras.PosCanSeeComplex( potVisiblePos + shootPosOffset, enemysShootPos, trFilter, trMask )
+
+                        end
+                        if not visible then continue end -- dont go behind corners!
+                        local pathPos = potVisiblePos
+
+                        local newsDistToEnemy = pathPos:DistToSqr( enemysShootPos )
+                        if not canCover and SqrDistGreaterThan( newsDistToEnemy, tooFar ) then continue end
+                        if SqrDistLessThan( newsDistToEnemy, tooClose ) then continue end
+
+                        --debugoverlay.Cross( pathPos, 5, 5, color_white, true )
+
+                        local footCanSee = terminator_Extras.PosCanSeeComplex( pathPos + plus15Z, enemysShootPos, trFilter, trMask )
+                        if canCover and footCanSee then
+                            --debugoverlay.Line( pathPos + plus15Z, enemysShootPos, 1, Color( 255, 0, 0 ), true )
+                            continue
+                        --elseif canCover then
+                            --debugoverlay.Line( pathPos + plus15Z, enemysShootPos, 1, color_white, true )
+
+                        end
+                        if not canCover and not footCanSee then continue end -- stand in the open!
+
+                        self:SetupPathShell( pathPos )
+                        if not self:primaryPathIsValid() then break end
+
+                        successfulPath = true
+                        local add = self.DistToEnemy / ( self.DuelEnemyDist * 0.25 )
+                        data.minNewPathTime = CurTime() + add
+                        break
+
+                    end
+                    if not successfulPath then
+                        if canCover then
+                            data.failedToTakeCover = data.failedToTakeCover + 1
+
+                        end
+                        goto SkipRemainingCriteria
+
+                    end
+                    if successfulPath then
+                        data.failedToTakeCover = math.max( 0, data.failedToTakeCover - 1 )
+
+                    end
+                --melee
+                elseif canDoNewPath or waterFight then
+                    data.minNewPathTime = CurTime() + 0.05
+
+                    local enemVel = enemy:GetVelocity()
+                    local enemSpeed = enemVel:Length()
+                    enemVel.z = enemVel.z * 0.15
+                    local velProduct = math.Clamp( enemVel:Length() * 1.4, 0, self.DistToEnemy * 0.8 )
+                    local offset = enemVel:GetNormalized() * velProduct
+
+                    -- determine where player CAN go
+                    -- dont build path to somewhere behind walls
+                    local mymins, mymaxs = self:GetCollisionBounds()
+                    mymins = Vector( mymins.x, mymins.y, mymins.z )
+                    mymaxs = Vector( mymaxs.x, mymaxs.y, mymaxs.z )
+                    mymins = mymins * 0.5
+                    mymaxs = mymaxs * 0.5
+
+                    local pathHull = {}
+                    pathHull.start = enemyPos
+                    pathHull.endpos = enemyPos + offset
+                    pathHull.mask = MASK_SOLID_BRUSHONLY
+                    pathHull.mins = mymins
+                    pathHull.maxs = mymaxs
+
+                    local whereToInterceptTr = util.TraceHull( pathHull )
+
+                    local range = self:GetWeaponRange()
+                    local zDist = math.abs( myPos.z - enemyPos.z )
+                    -- enemy is above us!
+                    local highUp = zDist > range
+                    -- closerToWeapon is more lenient, so bot gets weapons more often
+                    local closerToWeapon = distToWeapSqr^2 < self.DistToEnemy^2
+                    local weaponToMeLessThanWeaponToEnemy = distToWeapSqr < wepDistToEnemySqr
+                    local badDist = ( closerToWeapon and weaponToMeLessThanWeaponToEnemy and self.DistToEnemy > getWepDist and not reallyLowHealth ) or highUp
+                    local unholster = math.random( 1, 100 ) < 15 and self.DistToEnemy > getWepDist and self:IsHolsteredWeap( potentialWep )
+
+                    local quitEat = 10
+                    if enemyBearingToMe < 30 then -- i stop running sooner when they lookin at me
+                        quitEat = -4
+                    end
+                    local quitTime = data.quitTime + quitEat
+                    local tooAngryToQuit = enemy.isTerminatorHunterKiller or self:IsReallyAngry()
+
+                    -- i got close! im not giving up.
+                    if self.DistToEnemy < 75 and terminator_Extras.PosCanSeeComplex( self:GetShootPos(), self:EntShootPos( enemy ), self ) then
+                        data.quitTime = CurTime() + 10
+
+                    end
+
+                    -- enemy isn't moving, don't quit!
+                    if enemy:GetVelocity():Length2DSqr() < 1600 then
+                        data.quitTime = data.quitTime + 0.5
+
+                    end
+
+                    local bored = quitTime <= CurTime()
+                    local wepIsGoodIdea = unholster or badDist or bored or ( reallyLowHealth and self:inSeriousDanger() )
+
+                    if wepIsGoodIdea and canWep and self:getTheWeapon( "movement_duelenemy_near", potentialWep, "movement_handler" ) then
+                        return
+
+                    -- super close to enemy, use gotopossimple
+                    elseif reallyCloseToEnemy and ( not IsValid( self.LastShootBlocker ) or self.LastShootBlocker == enemy ) and enemyPos then
+                        if self:primaryPathIsValid() then
+                            self:InvalidatePath( "im close enough to go to enemy's pos simple" )
+
+                        end
+                        local maxOffsetFromEnem = range / 2 + onDamagedMarcher
+                        local lostHealth = self:getLostHealth()
+                        local fearful = ( ( enemy.Health and enemy:Health() > 500 ) or self:EnemyIsLethalInMelee( enemy ) or self:Health() < self:GetMaxHealth() * 0.5 )
+                        local gotoPos
+                        local angy = self:IsAngry()
+                        -- try and go behind
+                        if angy and onDamagedMarcher > 1 and enemSpeed <= 100 and fearful then
+                            local flat = terminator_Extras.dirToPos( myPos, enemyPos )
+                            flat.z = 0
+                            flat:Normalize()
+                            gotoPos = enemyPos + VectorRand() * onDamagedMarcher + flat * maxOffsetFromEnem
+
+                        -- if we're mad and enemy is not moving, go for the head
+                        elseif angy and self.DistToEnemy < 200 and enemSpeed <= 50 then
+                            gotoPos = self:EntShootPos( enemy )
+
+                        -- we mad and they're moving, predict where they will go, and surprise them
+                        elseif angy then
+                            gotoPos = whereToInterceptTr.HitPos
+
+                        -- if we lost a bit of health, back up a bit and strafe to the side
+                        elseif lostHealth > 5 then
+                            local flat = self:GetAimVector()
+                            flat.z = 0
+                            flat:Normalize()
+                            gotoPos = enemyPos + -flat * maxOffsetFromEnem
+                            gotoPos = gotoPos + VectorRand() * onDamagedMarcher
+
+                        -- default, just run up to enemy
+                        else
+                            gotoPos = enemyPos
+
+                        end
+
+                        local myTbl = entMeta.GetTable( self )
+
+                        -- the spots around them can be across a pit, or off a ledge
+                        if gotoPos ~= enemyPos and not myTbl.CanGoStraightTo( self, myTbl, gotoPos ) then
+                            gotoPos = enemyPos
+
+                        end
+
+                        --debugoverlay.Cross( gotoPos, 10, 1, Color( 255,255,0 ) )
+                        --print( self, duelType )
+
+                        myTbl.GotoPosSimple( self, myTbl, gotoPos, 10 )
+                        if self.DistToEnemy < 100 then
+                            self:crouchToGetCloserTo( self:EntShootPos( enemy ) )
+
+                        end
+
+                    -- far from enemy, build real melee paths
+                    elseif not bored or tooAngryToQuit then
+                        local pathPos = whereToInterceptTr.HitPos
+
+                        --debugoverlay.Cross( pathPos, 10, 1, Color( 255,255,0 ) )
+                        local interceptResult = terminator_Extras.getNearestPosOnNav( pathPos )
+                        local reachable = self:areaIsReachable( interceptResult.area )
+                        if not reachable then return end
+
+                        local timeAdd = math.Clamp( velProduct / 200, 0.1, 1 )
+
+                        data.minNewPathTime = CurTime() + timeAdd
+                        --print( timeAdd )
+                        if not self:nextNewPathIsGood() then return end
+
+                        self:SetupPathShell( interceptResult.pos )
+                        if self:primaryPathIsValid() then goto SkipRemainingCriteria end
+                        data.Unreachable = true
+
+                    -- the bot isnt just gonna follow you around like a lobotimised lemming
+                    else
+                        self.duelQuitCount = data.duelQuitCount + 1
                         self:TaskFail( "movement_duelenemy_near" )
-                        self:GetTheBestWeapon()
-                        self:StartTask( "movement_perch", { requiredTarget = enemyPos }, "i cant reach them" )
+                        self:StartTask( "movement_watch", { tooCloseDist = 150 }, "they're just running" )
+
+                    end
+                end
+
+                ::SkipRemainingCriteria::
+                if data.Unreachable and data.NextRandPathAtt < CurTime() then
+                    if IsValid( myNavArea ) then
+                        data.NextRandPathAtt = CurTime() + math.random( 1, 2 )
+                        self:SetupPathShell( myNavArea:GetRandomPoint() )
 
                     else
                         self:TaskFail( "movement_duelenemy_near" )
-                        self:GetTheBestWeapon()
-                        self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 1.5 }, "i cant reach them" )
+                        self:StartTask( "movement_handler", nil, "FAIL" )
 
                     end
-                elseif self.DistToEnemy > maxDuelDist and enemyIsReachable then
-                    self:EnemyAcquired( "movement_duelenemy_near" )
-                    --print("dist" )
+                end
+            end
+        end,
+        ShouldRun = function( self, data )
+            local killerrr = IsValid( self:GetEnemy() ) and self:GetEnemy().isTerminatorHunterKiller
+            local isRandomOrIsMelee = ( CurTime() + self:GetCreationID() ) % 10 > 8 or self:IsMeleeWeapon()
+            local randomOrMeleeOrDamaged = isRandomOrIsMelee or self:getLostHealth() > 3 or killerrr -- if player is engaging us, dont walk
+            return randomOrMeleeOrDamaged and self:canDoRun()
 
-                -- the dueling in question
-                elseif IsValid( enemy ) and self.IsSeeEnemy then
-                    local enemyBearingToMe = self:enemyBearingToMeAbs()
-                    local myNavArea = self:GetCurrentNavArea()
-                    local canDoNewPath = data.minNewPathTime < CurTime()
-                    local reallyCloseToEnemy = self.DistToEnemy < 350
+        end,
+        ShouldWalk = function( self, data )
+            local shouldWalk = self:shouldDoWalk()
+            if shouldWalk and self.IsSeeEnemy then
+                local nextGesture = data.nextWalkingGestureCheck or 0
+                if nextGesture < CurTime() then
+                    data.nextWalkingGestureCheck = CurTime() + math.Rand( 10, 20 )
+                    local enemy = self:GetEnemy()
+                    if not self:IsReallyAngry() and enemy.GetEyeTrace and enemy:GetEyeTrace().Entity == self then
+                        local gestures = {
+                            ACT_GMOD_GESTURE_WAVE,
+                            ACT_GMOD_GESTURE_BECON,
+                            ACT_SIGNAL_HALT,
+                            ACT_SIGNAL_FORWARD,
+                            ACT_SIGNAL_GROUP,
+                            ACT_GMOD_GESTURE_DISAGREE,
+                        }
 
-                    -- drop our weap because fists will serve us better!
-                    if self.DistToEnemy < 500 and wep and self:IsRangedWeapon( wep ) then
-                        local fistiCuffs = self.DistToEnemy < fisticuffsDist or ( data.quitTime < CurTime() and ( math.random( 0, 100 ) < 25 ) )
-                        fistiCuffs = fistiCuffs and not ( wepIsReallyGood or self:inSeriousDanger() )
-                        fistiCuffs = fistiCuffs and not ( reallyLowHealth and wepIsOk )
-                        if fistiCuffs and self.TERM_FISTS then
-                            if self:EnemyIsLethalInMelee( enemy ) and not data.wasStalk then
-                                self:TaskFail( "movement_duelenemy_near" )
-                                self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = self.DistToEnemy * 2 }, "i wanted to punch them, but ill back up instead" )
+                        local gesture = gestures[math.random( 1, #gestures )]
 
-                            else
-                                -- put weap on back
-                                self:DropWeapon( false )
-                                -- do this after dropweapon so we can set it a bit bigger!
-                                self.terminator_NextWeaponPickup = CurTime() + math.Rand( 1.5, 3 )
+                        self:DoGesture( gesture, 1.25, false )
 
-                            end
-                        end
+                    end
+                end
+            end
+
+            return shouldWalk
+        end,
+    },
+    -- simple wander
+    ["movement_inertia"] = {
+        OnStart = function( self, data )
+            if not isnumber( data.Want ) then
+                data.Want = 30
+            end
+            data.PathStart = self:GetPos()
+            data.Want = data.Want + -1
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            if not ( data.InvalidateAfterwards or data.setupPath ) then
+                local canDoUnderWater = self:isUnderWater()
+                local wanderPos = nil
+                local myNavArea = self:GetCurrentNavArea()
+
+                if not IsValid( myNavArea ) then
+                    data.InvalidateAfterwards = true
+                    return
+
+                end
+
+                --normal path
+                local Dir = data.Dir or self:GetForward()
+                local scoreData = {}
+                scoreData.canDoUnderWater = canDoUnderWater
+                scoreData.self = self
+                scoreData.forward = Dir:Angle()
+                scoreData.startArea = myNavArea
+                scoreData.startPos = scoreData.startArea:GetCenter()
+
+                local scoreFunction = function( scoreData, area1, area2 )
+                    local dropToArea = area2:ComputeAdjacentConnectionHeightChange( area1 )
+                    local score = area2:GetCenter():DistToSqr( scoreData.startPos ) * math.Rand( 0.8, 1.4 )
+                    if dropToArea >= 1 then
+                        score = score / dropToArea
+
+                    end
+                    if scoreData.self.walkedAreas[area2:GetID()] then
+                        return 1
+                    end
+                    if not scoreData.self:areaIsReachable( area2 ) then
+                        return 1
+                    end
+                    if not area2:IsPotentiallyVisible( scoreData.startArea ) then
+                        score = score * 2
+                    end
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = score * 0.001
+                    end
+                    if dropToArea > self.loco:GetMaxJumpHeight() then
+                        score = score * 0.001
                     end
 
-                    local finishedOrInvalid = ( pathResult == true or not self:primaryPathIsValid() or not terminator_Extras.PosCanSeeComplex( self:EyePos(), enemy:EyePos(), self ) )
-                    local needsToPathNow = enemyBearingToMe < 20 and not self:primaryPathIsValid() and self:IsReallyAngry()
+                    --debugoverlay.Text( area2:GetCenter(), tostring( math.Round( math.sqrt( score ) ) ), 8 )
 
-                    canDoNewPath = canDoNewPath and ( finishedOrInvalid or reallyCloseToEnemy )
-                    canDoNewPath = canDoNewPath or needsToPathNow
+                    return score
 
-                    -- ranged weap
-                    if not waterFight and canDoNewPath and ( wepIsOk or canCover ) and rangedWep and IsValid( myNavArea ) then
-                        local adjAreas = myNavArea:GetAdjacentAreas()
-                        table.Shuffle( adjAreas )
+                end
 
-                        local enemysShootPos = self:EntShootPos( enemy )
-                        local successfulPath
+                wanderPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 3000, 4000 ), scoreFunction )
 
-                        local distAddedByKiller = self:DistAddedByKillerEnemy( enemy )
+                if wanderPos then
+                    self:SetupPathShell( wanderPos )
 
-                        local tooClose = maxDuelDist / 4
-                        tooClose = tooClose + distAddedByKiller
+                    if not self:primaryPathIsValid() then
+                        data.InvalidateAfterwards = true
 
-                        -- mowing thru a horde?
-                        if ( ( data.lastEnemyKill + 4 ) < CurTime() ) and ( data.killCount >= 2 ) and ( not scaryEnemy ) and ( wep:Clip1() > 0 ) then
-                            self:InvalidatePath( "horde! im gonna hold my ground and mow them down" )
-                            goto SkipRemainingCriteria
+                    else
+                        data.setupPath = true
+
+                    end
+                else
+                    data.InvalidateAfterwards = true
+
+                end
+            end
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+
+            local canWep, potentialWep = self:canGetWeapon()
+            coroutine_yield()
+
+            if data.InvalidateAfterwards then
+                self:TaskFail( "movement_inertia" )
+                coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+                self:StartTask( "movement_biginertia", nil, "i couldnt find somewhere to wander" )
+                return
+
+            elseif canWep and self:getTheWeapon( "movement_inertia", potentialWep, "movement_inertia" ) then
+                return
+
+            elseif self:interceptIfWeCan( "movement_inertia", data ) then
+                return
+
+            elseif self:beatupVehicleIfWeCan( "movement_inertia" ) then
+                return
+
+            elseif self.IsSeeEnemy then
+                self:EnemyAcquired( "movement_inertia" )
+
+            elseif self:validSoundHint() then
+                self:TaskComplete( "movement_inertia" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+
+            elseif IsValid( self.awarenessUnknown[1]  ) then
+                self:TaskComplete( "movement_inertia" )
+                self:StartTask( "movement_understandobject", nil, "im curious" )
+
+            elseif result == true then
+                if data.Want > 0 then
+                    self:TaskComplete( "movement_inertia" )
+                    self:StartTask( "movement_inertia", { Want = data.Want, Dir = terminator_Extras.dirToPos( data.PathStart, self:GetPos() ) }, "i still want to wander" )
+
+                elseif ( data.Want or 0 ) <= 0 then -- no want, end the inertia
+                    self:TaskComplete( "movement_inertia" )
+                    self:StartTask( "movement_biginertia", { Want = 20 }, "im bored of small wandering" )
+
+                end
+            elseif not self:primaryPathIsValid() then
+                data.Want = data.Want - 1
+                data.setupPath = false
+
+            elseif result == false then
+                self:TaskFail( "movement_inertia" )
+                self:StartTask( "movement_inertia", { Want = data.Want, Dir = -self:GetForward() }, "my path failed, ill try wandering behind me" )
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- complex wander, preserves areas already explored, makes bot cross entire map pretty much
+    ["movement_biginertia"] = {
+        OnStart = function( self, data )
+            if not isnumber( data.Want ) then
+                data.Want = 30
+            end
+            data.PathStart = self:GetPos()
+            data.Want = data.Want + -1
+
+            -- continue, or start where we left off, or don't throw errors
+            data.beenAreas = data.beenAreas or self.bigInertiaPreserveBeenAreas or {}
+            self.bigInertiaPreserveBeenAreas = nil -- gobble it up
+
+        end,
+
+        -- gives up on self.bigInertiaPreserveBeenAreas if we know for a fact that the enemy has moved
+        BehaveUpdateMotion = function( self, data )
+            if not data.setupPath then
+                -- wait!
+                while not self:nextNewPathIsGood() do
+                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+                end
+
+                local canDoUnderWater = self:isUnderWater()
+                local wanderPos = nil
+                local myNavArea = self:GetCurrentNavArea()
+
+                if not IsValid( myNavArea ) then
+                    self:TaskFail( "movement_biginertia" )
+                    self:StartTask( "movement_wait", nil, "i dont know where i am" )
+                    return
+
+                end
+
+                local foundSomewhereNotBeen = nil
+                local anotherHuntersPos = self:GetOtherHuntersProbableEntrance()
+
+                --normal path
+                local dir = data.dir or self:GetForward()
+                dir = -dir
+                local scoreData = {}
+                scoreData.canDoUnderWater = canDoUnderWater
+                scoreData.self = self
+                scoreData.forward = dir:Angle()
+                scoreData.startArea = myNavArea
+                scoreData.startPos = scoreData.startArea:GetCenter()
+                scoreData.beenAreas = data.beenAreas
+                if anotherHuntersPos then
+                    scoreData.doSpreadOut = true
+                    scoreData.spreadOutAvoidAreas = {}
+                    local areasFound = navmesh.Find( anotherHuntersPos, 1500, 100, 100 )
+
+                    for _, currArea in ipairs( areasFound ) do
+                        scoreData.spreadOutAvoidAreas[currArea:GetID()] = true
+
+                    end
+                end
+
+                local scoreFunction = function( scoreData, area1, area2 ) -- this is the function that determines the score of a navarea
+                    local dropToArea = area2:ComputeAdjacentConnectionHeightChange( area1 )
+                    local area2sCenter = area2:GetCenter()
+                    local score = area2sCenter:DistToSqr( scoreData.startPos ) * math.Rand( 0.8, 1.4 )
+
+                    if dropToArea > self.loco:GetJumpHeight() then
+                        return 0
+
+                    end
+                    local area2sId = area2:GetID()
+
+                    if scoreData.beenAreas[area2sId] then -- avoid already been areas
+                        score = score * 0.00001
+                    else
+                        foundSomewhereNotBeen = true
+                    end
+                    -- dont group up!
+                    if scoreData.doSpreadOut and scoreData.spreadOutAvoidAreas[area2sId] then
+                        score = score * 0.00001
+                    end
+                    -- go forward
+                    if math.abs( terminator_Extras.BearingToPos( scoreData.startPos, scoreData.forward, area2sCenter, scoreData.forward ) ) < 22.5 then
+                        score = score^1.4
+                    end
+                    if not scoreData.canDoUnderWater and area2:IsUnderwater() then
+                        score = score * 0.000001
+                    end
+                    if math.abs( dropToArea ) > 100 then
+                        score = score * 0.000001
+                    end
+
+                    --debugoverlay.Text( area2sCenter, tostring( math.Round( score ) ), 8, false )
+
+                    return score
+
+                end
+
+                wanderPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 5000, 6000 ), scoreFunction )
+
+                if foundSomewhereNotBeen == nil then
+                    data.beenAreas = nil
+                    local fails = data.fails or 0
+                    if self.IsSeeEnemy then
+                        self:EnemyAcquired( "movement_biginertia" )
+                        return
+
+                    elseif not self:IsMeleeWeapon( self:GetWeapon() ) and self:GetWeaponRange() > 2000 then
+                        self:TaskFail( "movement_biginertia" )
+                        self:StartTask( "movement_perch", nil, "i ran out of places, and i have a real weapon" )
+                        return
+
+                    elseif fails < 10 then
+                        self:TaskFail( "movement_biginertia" )
+                        coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+
+                        self:StartTask( "movement_biginertia", { fails = fails + 1 }, "i ran out of unreached spots, going back" )
+                        return
+
+                    else
+                        self.overrideVeryStuck = true
+                        self:TaskFail( "movement_biginertia" )
+                        self:StartTask( "movement_handler", nil, "my biginertia ended up in a death spiral" )
+                        return
+
+                    end
+
+                elseif wanderPos then
+                    self:SetupPathShell( wanderPos )
+
+                    if not self:primaryPathIsValid() then
+                        self:TaskFail( "movement_biginertia" )
+                        self:StartTask( "movement_wait", nil, "i couldnt make a path" )
+                        if self:AreaIsOrphan( myNavArea, true ) then -- uh oh
+                            self.overrideVeryStuck = true
+
+                        end
+                        self.bigInertiaPreserveBeenAreas = data.beenAreas
+                        return
+
+                    else
+                        data.setupPath = true
+
+                    end
+                else
+                    self:TaskFail( "movement_biginertia" )
+                    self:StartTask( "movement_search", nil, "i couldnt find somewhere to wander to" ) -- just do something!
+                    self.bigInertiaPreserveBeenAreas = data.beenAreas
+                    return
+
+                end
+            end
+
+            local want = data.Want or 0
+            local canWep, potentialWep = self:canGetWeapon()
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            if canWep and self:getTheWeapon( "movement_biginertia", potentialWep, "movement_biginertia" ) then
+                self.bigInertiaPreserveBeenAreas = data.beenAreas
+                return
+
+            elseif self:interceptIfWeCan( "movement_biginertia", data ) then
+                self.bigInertiaPreserveBeenAreas = nil
+
+            elseif self:beatupVehicleIfWeCan( "movement_biginertia" ) then
+                return
+
+            elseif self.IsSeeEnemy then
+                self:EnemyAcquired( "movement_biginertia" )
+                self.bigInertiaPreserveBeenAreas = nil
+
+            elseif self:validSoundHint() then
+                self:TaskComplete( "movement_biginertia" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, " i heard something" )
+                if self.lastHeardSoundHint and self.lastHeardSoundHint.valuable then
+                    self.bigInertiaPreserveBeenAreas = nil
+
+                end
+            elseif not data.blockUnderstanding and IsValid( self.awarenessUnknown[1] ) and self:nextNewPathIsGood() then
+                self:TaskComplete( "movement_biginertia" )
+                self:StartTask( "movement_understandobject", nil, "im curious" )
+                self.bigInertiaPreserveBeenAreas = data.beenAreas
+
+            elseif want > 0 then
+                coroutine_yield()
+
+                if result ~= nil then
+                    local myPos = self:GetPos()
+                    local pathStart = data.PathStart
+                    local potentiallyBeenAreas = navmesh.Find( pathStart, myPos:Distance( pathStart ), self.loco:GetStepHeight() * 2, self.loco:GetStepHeight() )
+
+                    for _, potentiallyBeenArea in ipairs( potentiallyBeenAreas ) do
+                        local areaId = potentiallyBeenArea:GetID()
+                        if not data.beenAreas[ areaId ] then
+                            data.beenAreas[ areaId ] = true
+                            --debugoverlay.Text( potentiallyBeenArea:GetCenter(), "IBEEN", 20 )
+
+                        end
+                    end
+                end
+
+                if result == true then
+                    self:TaskComplete( "movement_biginertia" )
+                    local wepRange = self:GetWeaponRange()
+                    local chanceNeeded = 15
+                    if wepRange == math.huge or SqrDistGreaterThan( wepRange, 2500 ) then
+                        chanceNeeded = 85
+
+                    end
+                    if self:WeaponIsPlacable() then
+                        self:StartTask( "movement_placeweapon", nil, "i want to place my wep" )
+                        return
+
+                    elseif table.Count( data.beenAreas ) > self.RunSpeed * 3 and math.random( 0, 100 ) < chanceNeeded then
+                        self:StartTask( "movement_perch", nil, "i wandered a long time, ill wait here" )
+                        self.bigInertiaPreserveBeenAreas = nil
+
+                    else
+                        self:StartTask( "movement_biginertia", { Want = want, dir = terminator_Extras.dirToPos( data.PathStart, self:GetPos() ), beenAreas = data.beenAreas }, "i still want to wander" )
+                        self.bigInertiaPreserveBeenAreas = data.beenAreas
+
+                    end
+                elseif not self.Unstucking and result == false and not self:primaryPathIsValid() then
+                    self:TaskComplete( "movement_biginertia" )
+                    self:StartTask( "movement_biginertia", { Want = want, beenAreas = data.beenAreas }, "my path failed, but i still want to wander" )
+                    self.bigInertiaPreserveBeenAreas = data.beenAreas
+
+                elseif not self:primaryPathIsValid() then
+                    data.setupPath = false
+
+                end
+            else -- no want, end the inertia
+                self:TaskComplete( "movement_biginertia" )
+                self:StartTask( "movement_handler", nil, "im all done wandering" )
+                self.bigInertiaPreserveBeenAreas = data.beenAreas
+
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+    -- enemy dependant, stand totally still and shoot them
+    -- basically sniping behaviour
+    ["movement_camp"] = {
+        OnStart = function( self, data )
+            local enemy = self:GetEnemy()
+            data.neverSeenEnemy = true
+
+            -- static enemy pos
+            data.startingEnemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPos
+
+            if not self.isUnstucking then
+                self:InvalidatePath( "camping, killing old path" )
+
+            end
+
+            self.campingFailures = self.campingFailures or 0
+
+            data.campingStaringTolerance = math.Clamp( 50 + -( self.campingFailures * 2 ), 10, 50 ) -- increases if the player gets wise to our camping
+            data.maxNoSeeing = data.maxNoSeeing or self:campingTolerance()
+            data.tooCloseDist = data.tooCloseDist or 750
+            data.campingCounter = 0
+            data.lookinRightAtMeCount = 0
+            data.notSeeCount = 0
+            data.notSeeToLookAround = 0
+            data.campingTarget = math.random( 40, 90 )
+            data.targetModulo = data.campingTarget
+
+            -- where we look at
+            data.campingStarePos = self.EnemyLastPos
+
+            if IsValid( enemy ) and self:enemyBearingToMeAbs() < 15 then
+                -- we aint foolin nobody!
+                data.startedAsSeen = true
+
+            end
+
+            self.totalCampingCount = self.totalCampingCount or 0
+
+            if self:Health() < ( self:GetMaxHealth() * 0.9 ) or data.startedAsSeen then
+                data.campingTarget = data.campingTarget * 0.15
+
+            end
+
+            local notGonnaBeSurprised = enemy and ( enemy.isTerminatorHunterKiller or self:EnemyIsLethalInMelee( enemy ) )
+            if notGonnaBeSurprised then
+                self.PreventShooting = nil
+
+            else
+                self.PreventShooting = true -- this IS a SNIPING behaviour, not a "fire everything we have" behaviour!
+
+            end
+            data.ItShotMe = function( self )
+                return self:getLostHealth() > 10 or self:inSeriousDanger()
+
+            end
+            data.StartedShotAt = data.ItShotMe( self )
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local enemy = self:GetEnemy()
+            local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
+            local enemyBearingToMeAbs = math.huge
+            local enemStandingStill = nil
+            local standingSortaStillAndBored = nil
+            local veryBored = nil
+            local internalStaringTolerance = data.campingStaringTolerance
+            local isFists = self:IsFists()
+            if isFists then
+                internalStaringTolerance = math.Clamp( internalStaringTolerance, 0, 5 )
+
+            end
+
+            if IsValid( enemy ) then
+                data.campingStarePos = self.EnemyLastPos
+
+                local velLengSqr = enemy:GetVelocity():Length2DSqr()
+                enemyBearingToMeAbs = self:enemyBearingToMeAbs()
+                enemStandingStill = velLengSqr < 15^2
+
+                local walkSpeed = 0
+                if enemy.GetWalkSpeed then walkSpeed = enemy:GetWalkSpeed() end
+
+                standingSortaStillAndBored = velLengSqr <= walkSpeed and self.totalCampingCount > 500
+                -- get it over with already!
+                veryBored = self.totalCampingCount > 1000
+
+            end
+
+            self:RunTask( "NotReallyStuck" )
+
+            if self.IsSeeEnemy then
+                data.neverSeenEnemy = nil
+
+                -- oh sh-
+                if not data.StartedShotAt and data.ItShotMe( self ) then
+                    self:TaskComplete( "movement_camp" )
+                    self:StartTask( "movement_stalkenemy", { perchWhenHidden = true }, "it shot me" )
+                    self.PreventShooting = nil
+                    return
+
+                end
+
+                local killerr = enemy and enemy.isTerminatorHunterKiller
+
+                data.wasEnemy = true
+                data.notSeeCount = 0
+                data.notSeeToLookAround = 0
+                self.totalCampingCount = self.totalCampingCount + 3
+                if enemyBearingToMeAbs < 10 then
+                    if killerr then
+                        -- nopenope
+                        data.lookinRightAtMeCount = data.lookinRightAtMeCount + 10
+                        data.campingCounter = data.campingCounter + -20
+
+                    else
+                        -- they see us!
+                        data.lookinRightAtMeCount = data.lookinRightAtMeCount + 1
+                        data.campingCounter = data.campingCounter + -2
+
+                    end
+                    self.PreventShooting = nil
+
+                elseif enemyBearingToMeAbs > 20 or standingSortaStillAndBored or veryBored then
+                    if enemStandingStill or standingSortaStillAndBored or veryBored or data.startedAsSeen then
+                        if data.startedAsSeen and data.campingCounter < data.campingTarget then
+                            data.campingCounter = data.campingCounter + 8
+
+                        else
+                            data.campingCounter = data.campingCounter + 4
 
                         end
 
-                        local tooFar = maxDuelDist + distAddedByKiller
-                        local shootPosOffset = self:GetViewOffset()
-                        local trFilter = { self, enemy }
-                        local trMask = MASK_SOLID
+                        if enemy and enemy.isTerminatorHunterKiller then
+                            self.PrevenetShooting = nil
 
-                        -- pick an adjacent area
-                        for _, area in ipairs( adjAreas ) do
-                            if not area then continue end
-                            coroutine_yield()
-                            if area == enemyNavArea then continue end -- dont go to the enemy's area!
+                        elseif data.campingCounter >= data.campingTarget then
+                            self.PreventShooting = ( data.campingCounter % data.targetModulo * 0.5 ) > data.targetModulo * 0.25
 
-                            local areasCenter = area:GetCenter()
-                            local howCloseWellGetToEnemy = util.DistanceToLine( myPos, areasCenter, enemysShootPos )
-                            if howCloseWellGetToEnemy < tooClose then continue end -- dont go there if we'll get too close to the enemy
+                        else
+                            self.PreventShooting = true
 
-                            local visible, _trace
-                            local potVisiblePos
-                            if area:GetSizeX() + area:GetSizeY() > 200 then
-                                for _ = 1, 10 do
-                                    potVisiblePos = area:GetRandomPoint()
-                                    visible, _trace = terminator_Extras.PosCanSeeComplex( potVisiblePos + shootPosOffset, enemysShootPos, trFilter, trMask )
-                                    if visible then break end
+                        end
+                    else
+                        data.campingCounter = data.campingCounter + 1
 
-                                end
-                            else
-                                potVisiblePos = areasCenter
-                                visible = terminator_Extras.PosCanSeeComplex( potVisiblePos + shootPosOffset, enemysShootPos, trFilter, trMask )
+                    end
+                else
+                    -- don't reveal our pos!
+                    data.campingCounter = 0
 
-                            end
-                            if not visible then continue end -- dont go behind corners!
-                            local pathPos = potVisiblePos
+                end
+            else
+                local myShootPos = self:GetShootPos()
 
-                            local newsDistToEnemy = pathPos:DistToSqr( enemysShootPos )
-                            if not canCover and SqrDistGreaterThan( newsDistToEnemy, tooFar ) then continue end
-                            if SqrDistLessThan( newsDistToEnemy, tooClose ) then continue end
-
-                            --debugoverlay.Cross( pathPos, 5, 5, color_white, true )
-
-                            local footCanSee = terminator_Extras.PosCanSeeComplex( pathPos + plus15Z, enemysShootPos, trFilter, trMask )
-                            if canCover and footCanSee then
-                                --debugoverlay.Line( pathPos + plus15Z, enemysShootPos, 1, Color( 255, 0, 0 ), true )
-                                continue
-                            --elseif canCover then
-                                --debugoverlay.Line( pathPos + plus15Z, enemysShootPos, 1, color_white, true )
-
-                            end
-                            if not canCover and not footCanSee then continue end -- stand in the open!
-
-                            self:SetupPathShell( pathPos )
-                            if not self:primaryPathIsValid() then break end
-
-                            successfulPath = true
-                            local add = self.DistToEnemy / ( self.DuelEnemyDist * 0.25 )
-                            data.minNewPathTime = CurTime() + add
+                if not data.campingStarePos or ( data.notSeeCount > data.notSeeToLookAround ) then
+                    local didOne
+                    for _ = 1, 5 do
+                        local offset = VectorRand()
+                        offset.z = math.Clamp( offset.z, -0.1, 0.1 )
+                        offset:Normalize()
+                        offset = offset * 500
+                        local offsetted = myShootPos + offset
+                        if terminator_Extras.PosCanSeeComplex( myShootPos, offsetted, self ) then
+                            --debugoverlay.Line( myShootPos, offsetted, 10, color_white, true )
+                            data.campingStarePos = offsetted
+                            didOne = true
                             break
 
                         end
-                        if not successfulPath then
-                            if canCover then
-                                data.failedToTakeCover = data.failedToTakeCover + 1
-
-                            end
-                            goto SkipRemainingCriteria
-
-                        end
-                        if successfulPath then
-                            data.failedToTakeCover = math.max( 0, data.failedToTakeCover - 1 )
-
-                        end
-                    --melee
-                    elseif canDoNewPath or waterFight then
-                        data.minNewPathTime = CurTime() + 0.05
-
-                        local enemVel = enemy:GetVelocity()
-                        local enemSpeed = enemVel:Length()
-                        enemVel.z = enemVel.z * 0.15
-                        local velProduct = math.Clamp( enemVel:Length() * 1.4, 0, self.DistToEnemy * 0.8 )
-                        local offset = enemVel:GetNormalized() * velProduct
-
-                        -- determine where player CAN go
-                        -- dont build path to somewhere behind walls
-                        local mymins, mymaxs = self:GetCollisionBounds()
-                        mymins = Vector( mymins.x, mymins.y, mymins.z )
-                        mymaxs = Vector( mymaxs.x, mymaxs.y, mymaxs.z )
-                        mymins = mymins * 0.5
-                        mymaxs = mymaxs * 0.5
-
-                        local pathHull = {}
-                        pathHull.start = enemyPos
-                        pathHull.endpos = enemyPos + offset
-                        pathHull.mask = MASK_SOLID_BRUSHONLY
-                        pathHull.mins = mymins
-                        pathHull.maxs = mymaxs
-
-                        local whereToInterceptTr = util.TraceHull( pathHull )
-
-                        local range = self:GetWeaponRange()
-                        local zDist = math.abs( myPos.z - enemyPos.z )
-                        -- enemy is above us!
-                        local highUp = zDist > range
-                        -- closerToWeapon is more lenient, so bot gets weapons more often
-                        local closerToWeapon = distToWeapSqr^2 < self.DistToEnemy^2
-                        local weaponToMeLessThanWeaponToEnemy = distToWeapSqr < wepDistToEnemySqr
-                        local badDist = ( closerToWeapon and weaponToMeLessThanWeaponToEnemy and self.DistToEnemy > getWepDist and not reallyLowHealth ) or highUp
-                        local unholster = math.random( 1, 100 ) < 15 and self.DistToEnemy > getWepDist and self:IsHolsteredWeap( potentialWep )
-
-                        local quitEat = 10
-                        if enemyBearingToMe < 30 then -- i stop running sooner when they lookin at me
-                            quitEat = -4
-                        end
-                        local quitTime = data.quitTime + quitEat
-                        local tooAngryToQuit = enemy.isTerminatorHunterKiller or self:IsReallyAngry()
-
-                        -- i got close! im not giving up.
-                        if self.DistToEnemy < 75 and terminator_Extras.PosCanSeeComplex( self:GetShootPos(), self:EntShootPos( enemy ), self ) then
-                            data.quitTime = CurTime() + 10
-
-                        end
-
-                        -- enemy isn't moving, don't quit!
-                        if enemy:GetVelocity():Length2DSqr() < 1600 then
-                            data.quitTime = data.quitTime + 0.5
-
-                        end
-
-                        local bored = quitTime <= CurTime()
-                        local wepIsGoodIdea = unholster or badDist or bored or ( reallyLowHealth and self:inSeriousDanger() )
-
-                        if wepIsGoodIdea and canWep and self:getTheWeapon( "movement_duelenemy_near", potentialWep, "movement_handler" ) then
-                            return
-
-                        -- super close to enemy, use gotopossimple
-                        elseif reallyCloseToEnemy and ( not IsValid( self.LastShootBlocker ) or self.LastShootBlocker == enemy ) and enemyPos then
-                            if self:primaryPathIsValid() then
-                                self:InvalidatePath( "im close enough to go to enemy's pos simple" )
-
-                            end
-                            local maxOffsetFromEnem = range / 2 + onDamagedMarcher
-                            local lostHealth = self:getLostHealth()
-                            local fearful = ( ( enemy.Health and enemy:Health() > 500 ) or self:EnemyIsLethalInMelee( enemy ) or self:Health() < self:GetMaxHealth() * 0.5 )
-                            local gotoPos
-                            local angy = self:IsAngry()
-                            -- try and go behind
-                            if angy and onDamagedMarcher > 1 and enemSpeed <= 100 and fearful then
-                                local flat = terminator_Extras.dirToPos( myPos, enemyPos )
-                                flat.z = 0
-                                flat:Normalize()
-                                gotoPos = enemyPos + VectorRand() * onDamagedMarcher + flat * maxOffsetFromEnem
-
-                            -- if we're mad and enemy is not moving, go for the head
-                            elseif angy and self.DistToEnemy < 200 and enemSpeed <= 50 then
-                                gotoPos = self:EntShootPos( enemy )
-
-                            -- we mad and they're moving, predict where they will go, and surprise them
-                            elseif angy then
-                                gotoPos = whereToInterceptTr.HitPos
-
-                            -- if we lost a bit of health, back up a bit and strafe to the side
-                            elseif lostHealth > 5 then
-                                local flat = self:GetAimVector()
-                                flat.z = 0
-                                flat:Normalize()
-                                gotoPos = enemyPos + -flat * maxOffsetFromEnem
-                                gotoPos = gotoPos + VectorRand() * onDamagedMarcher
-
-                            -- default, just run up to enemy
-                            else
-                                gotoPos = enemyPos
-
-                            end
-
-                            local myTbl = entMeta.GetTable( self )
-
-                            -- the spots around them can be across a pit, or off a ledge
-                            if gotoPos ~= enemyPos and not myTbl.CanGoStraightTo( self, myTbl, gotoPos ) then
-                                gotoPos = enemyPos
-
-                            end
-
-                            --debugoverlay.Cross( gotoPos, 10, 1, Color( 255,255,0 ) )
-                            --print( self, duelType )
-
-                            myTbl.GotoPosSimple( self, myTbl, gotoPos, 10 )
-                            if self.DistToEnemy < 100 then
-                                self:crouchToGetCloserTo( self:EntShootPos( enemy ) )
-
-                            end
-
-                        -- far from enemy, build real melee paths
-                        elseif not bored or tooAngryToQuit then
-                            local pathPos = whereToInterceptTr.HitPos
-
-                            --debugoverlay.Cross( pathPos, 10, 1, Color( 255,255,0 ) )
-                            local interceptResult = terminator_Extras.getNearestPosOnNav( pathPos )
-                            local reachable = self:areaIsReachable( interceptResult.area )
-                            if not reachable then return end
-
-                            local timeAdd = math.Clamp( velProduct / 200, 0.1, 1 )
-
-                            data.minNewPathTime = CurTime() + timeAdd
-                            --print( timeAdd )
-                            if not self:nextNewPathIsGood() then return end
-
-                            self:SetupPathShell( interceptResult.pos )
-                            if self:primaryPathIsValid() then goto SkipRemainingCriteria end
-                            data.Unreachable = true
-
-                        -- the bot isnt just gonna follow you around like a lobotimised lemming
-                        else
-                            self.duelQuitCount = data.duelQuitCount + 1
-                            self:TaskFail( "movement_duelenemy_near" )
-                            self:StartTask( "movement_watch", { tooCloseDist = 150 }, "they're just running" )
-
-                        end
                     end
+                    if not didOne then
+                        data.notSeeToLookAround = data.notSeeToLookAround + math.random( 10, 20 )
 
-                    ::SkipRemainingCriteria::
-                    if data.Unreachable and data.NextRandPathAtt < CurTime() then
-                        if IsValid( myNavArea ) then
-                            data.NextRandPathAtt = CurTime() + math.random( 1, 2 )
-                            self:SetupPathShell( myNavArea:GetRandomPoint() )
-
-                        else
-                            self:TaskFail( "movement_duelenemy_near" )
-                            self:StartTask( "movement_handler", nil, "FAIL" )
-
-                        end
-                    end
-                end
-            end,
-            ShouldRun = function( self, data )
-                local killerrr = IsValid( self:GetEnemy() ) and self:GetEnemy().isTerminatorHunterKiller
-                local isRandomOrIsMelee = ( CurTime() + self:GetCreationID() ) % 10 > 8 or self:IsMeleeWeapon()
-                local randomOrMeleeOrDamaged = isRandomOrIsMelee or self:getLostHealth() > 3 or killerrr -- if player is engaging us, dont walk
-                return randomOrMeleeOrDamaged and self:canDoRun()
-
-            end,
-            ShouldWalk = function( self, data )
-                local shouldWalk = self:shouldDoWalk()
-                if shouldWalk and self.IsSeeEnemy then
-                    local nextGesture = data.nextWalkingGestureCheck or 0
-                    if nextGesture < CurTime() then
-                        data.nextWalkingGestureCheck = CurTime() + math.Rand( 10, 20 )
-                        local enemy = self:GetEnemy()
-                        if not self:IsReallyAngry() and enemy.GetEyeTrace and enemy:GetEyeTrace().Entity == self then
-                            local gestures = {
-                                ACT_GMOD_GESTURE_WAVE,
-                                ACT_GMOD_GESTURE_BECON,
-                                ACT_SIGNAL_HALT,
-                                ACT_SIGNAL_FORWARD,
-                                ACT_SIGNAL_GROUP,
-                                ACT_GMOD_GESTURE_DISAGREE,
-                            }
-
-                            local gesture = gestures[math.random( 1, #gestures )]
-
-                            self:DoGesture( gesture, 1.25, false )
-
-                        end
-                    end
-                end
-
-                return shouldWalk
-            end,
-        },
-        -- simple wander
-        ["movement_inertia"] = {
-            OnStart = function( self, data )
-                if not isnumber( data.Want ) then
-                    data.Want = 30
-                end
-                data.PathStart = self:GetPos()
-                data.Want = data.Want + -1
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                if not ( data.InvalidateAfterwards or data.setupPath ) then
-                    local canDoUnderWater = self:isUnderWater()
-                    local wanderPos = nil
-                    local myNavArea = self:GetCurrentNavArea()
-
-                    if not IsValid( myNavArea ) then
-                        data.InvalidateAfterwards = true
-                        return
-
-                    end
-
-                    --normal path
-                    local Dir = data.Dir or self:GetForward()
-                    local scoreData = {}
-                    scoreData.canDoUnderWater = canDoUnderWater
-                    scoreData.self = self
-                    scoreData.forward = Dir:Angle()
-                    scoreData.startArea = myNavArea
-                    scoreData.startPos = scoreData.startArea:GetCenter()
-
-                    local scoreFunction = function( scoreData, area1, area2 )
-                        local dropToArea = area2:ComputeAdjacentConnectionHeightChange( area1 )
-                        local score = area2:GetCenter():DistToSqr( scoreData.startPos ) * math.Rand( 0.8, 1.4 )
-                        if dropToArea >= 1 then
-                            score = score / dropToArea
-
-                        end
-                        if scoreData.self.walkedAreas[area2:GetID()] then
-                            return 1
-                        end
-                        if not scoreData.self:areaIsReachable( area2 ) then
-                            return 1
-                        end
-                        if not area2:IsPotentiallyVisible( scoreData.startArea ) then
-                            score = score * 2
-                        end
-                        if not scoreData.canDoUnderWater and area2:IsUnderwater() then
-                            score = score * 0.001
-                        end
-                        if dropToArea > self.loco:GetMaxJumpHeight() then
-                            score = score * 0.001
-                        end
-
-                        --debugoverlay.Text( area2:GetCenter(), tostring( math.Round( math.sqrt( score ) ) ), 8 )
-
-                        return score
-
-                    end
-
-                    wanderPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 3000, 4000 ), scoreFunction )
-
-                    if wanderPos then
-                        self:SetupPathShell( wanderPos )
-
-                        if not self:primaryPathIsValid() then
-                            data.InvalidateAfterwards = true
-
-                        else
-                            data.setupPath = true
-
-                        end
                     else
-                        data.InvalidateAfterwards = true
+                        local prod = terminator_Extras.dirToPos( myShootPos, self.EnemyLastPos ):Dot( terminator_Extras.dirToPos( myShootPos, data.campingStarePos ) )
+                        if prod > 0.75 then -- look for longer if the enemy was this direction
+                            data.notSeeToLookAround = data.notSeeToLookAround + math.random( 30, 70 )
 
-                    end
-                end
-
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-
-                local canWep, potentialWep = self:canGetWeapon()
-                coroutine_yield()
-
-                if data.InvalidateAfterwards then
-                    self:TaskFail( "movement_inertia" )
-                    coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                    self:StartTask( "movement_biginertia", nil, "i couldnt find somewhere to wander" )
-                    return
-
-                elseif canWep and self:getTheWeapon( "movement_inertia", potentialWep, "movement_inertia" ) then
-                    return
-
-                elseif self:interceptIfWeCan( "movement_inertia", data ) then
-                    return
-
-                elseif self:beatupVehicleIfWeCan( "movement_inertia" ) then
-                    return
-
-                elseif self.IsSeeEnemy then
-                    self:EnemyAcquired( "movement_inertia" )
-
-                elseif self:validSoundHint() then
-                    self:TaskComplete( "movement_inertia" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
-
-                elseif IsValid( self.awarenessUnknown[1]  ) then
-                    self:TaskComplete( "movement_inertia" )
-                    self:StartTask( "movement_understandobject", nil, "im curious" )
-
-                elseif result == true then
-                    if data.Want > 0 then
-                        self:TaskComplete( "movement_inertia" )
-                        self:StartTask( "movement_inertia", { Want = data.Want, Dir = terminator_Extras.dirToPos( data.PathStart, self:GetPos() ) }, "i still want to wander" )
-
-                    elseif ( data.Want or 0 ) <= 0 then -- no want, end the inertia
-                        self:TaskComplete( "movement_inertia" )
-                        self:StartTask( "movement_biginertia", { Want = 20 }, "im bored of small wandering" )
-
-                    end
-                elseif not self:primaryPathIsValid() then
-                    data.Want = data.Want - 1
-                    data.setupPath = false
-
-                elseif result == false then
-                    self:TaskFail( "movement_inertia" )
-                    self:StartTask( "movement_inertia", { Want = data.Want, Dir = -self:GetForward() }, "my path failed, ill try wandering behind me" )
-
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- complex wander, preserves areas already explored, makes bot cross entire map pretty much
-        ["movement_biginertia"] = {
-            OnStart = function( self, data )
-                if not isnumber( data.Want ) then
-                    data.Want = 30
-                end
-                data.PathStart = self:GetPos()
-                data.Want = data.Want + -1
-
-                -- continue, or start where we left off, or don't throw errors
-                data.beenAreas = data.beenAreas or self.bigInertiaPreserveBeenAreas or {}
-                self.bigInertiaPreserveBeenAreas = nil -- gobble it up
-
-            end,
-
-            -- gives up on self.bigInertiaPreserveBeenAreas if we know for a fact that the enemy has moved
-            BehaveUpdateMotion = function( self, data )
-                if not data.setupPath then
-                    -- wait!
-                    while not self:nextNewPathIsGood() do
-                        coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                    end
-
-                    local canDoUnderWater = self:isUnderWater()
-                    local wanderPos = nil
-                    local myNavArea = self:GetCurrentNavArea()
-
-                    if not IsValid( myNavArea ) then
-                        self:TaskFail( "movement_biginertia" )
-                        self:StartTask( "movement_wait", nil, "i dont know where i am" )
-                        return
-
-                    end
-
-                    local foundSomewhereNotBeen = nil
-                    local anotherHuntersPos = self:GetOtherHuntersProbableEntrance()
-
-                    --normal path
-                    local dir = data.dir or self:GetForward()
-                    dir = -dir
-                    local scoreData = {}
-                    scoreData.canDoUnderWater = canDoUnderWater
-                    scoreData.self = self
-                    scoreData.forward = dir:Angle()
-                    scoreData.startArea = myNavArea
-                    scoreData.startPos = scoreData.startArea:GetCenter()
-                    scoreData.beenAreas = data.beenAreas
-                    if anotherHuntersPos then
-                        scoreData.doSpreadOut = true
-                        scoreData.spreadOutAvoidAreas = {}
-                        local areasFound = navmesh.Find( anotherHuntersPos, 1500, 100, 100 )
-
-                        for _, currArea in ipairs( areasFound ) do
-                            scoreData.spreadOutAvoidAreas[currArea:GetID()] = true
-
-                        end
-                    end
-
-                    local scoreFunction = function( scoreData, area1, area2 ) -- this is the function that determines the score of a navarea
-                        local dropToArea = area2:ComputeAdjacentConnectionHeightChange( area1 )
-                        local area2sCenter = area2:GetCenter()
-                        local score = area2sCenter:DistToSqr( scoreData.startPos ) * math.Rand( 0.8, 1.4 )
-
-                        if dropToArea > self.loco:GetJumpHeight() then
-                            return 0
-
-                        end
-                        local area2sId = area2:GetID()
-
-                        if scoreData.beenAreas[area2sId] then -- avoid already been areas
-                            score = score * 0.00001
-                        else
-                            foundSomewhereNotBeen = true
-                        end
-                        -- dont group up!
-                        if scoreData.doSpreadOut and scoreData.spreadOutAvoidAreas[area2sId] then
-                            score = score * 0.00001
-                        end
-                        -- go forward
-                        if math.abs( terminator_Extras.BearingToPos( scoreData.startPos, scoreData.forward, area2sCenter, scoreData.forward ) ) < 22.5 then
-                            score = score^1.4
-                        end
-                        if not scoreData.canDoUnderWater and area2:IsUnderwater() then
-                            score = score * 0.000001
-                        end
-                        if math.abs( dropToArea ) > 100 then
-                            score = score * 0.000001
-                        end
-
-                        --debugoverlay.Text( area2sCenter, tostring( math.Round( score ) ), 8, false )
-
-                        return score
-
-                    end
-
-                    wanderPos = self:findValidNavResult( scoreData, self:GetPos(), math.random( 5000, 6000 ), scoreFunction )
-
-                    if foundSomewhereNotBeen == nil then
-                        data.beenAreas = nil
-                        local fails = data.fails or 0
-                        if self.IsSeeEnemy then
-                            self:EnemyAcquired( "movement_biginertia" )
-                            return
-
-                        elseif not self:IsMeleeWeapon( self:GetWeapon() ) and self:GetWeaponRange() > 2000 then
-                            self:TaskFail( "movement_biginertia" )
-                            self:StartTask( "movement_perch", nil, "i ran out of places, and i have a real weapon" )
-                            return
-
-                        elseif fails < 10 then
-                            self:TaskFail( "movement_biginertia" )
-                            coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-
-                            self:StartTask( "movement_biginertia", { fails = fails + 1 }, "i ran out of unreached spots, going back" )
-                            return
+                        elseif prod > 0.55 then
+                            data.notSeeToLookAround = data.notSeeToLookAround + math.random( 10, 30 )
 
                         else
-                            self.overrideVeryStuck = true
-                            self:TaskFail( "movement_biginertia" )
-                            self:StartTask( "movement_handler", nil, "my biginertia ended up in a death spiral" )
-                            return
+                            data.notSeeToLookAround = data.notSeeToLookAround + math.random( 5, 10 )
 
                         end
+                    end
+                end
+                if data.campingStarePos then
+                    self:justLookAt( data.campingStarePos )
+                    self.lastShootingType = "camp_lookaround"
 
-                    elseif wanderPos then
-                        self:SetupPathShell( wanderPos )
+                end
+                self.totalCampingCount = self.totalCampingCount + 1
+                if data.wasEnemy then
+                    if data.killedEnemy then -- no more enemy, cause i killed them!
+                        data.wasEnemy = nil
 
-                        if not self:primaryPathIsValid() then
-                            self:TaskFail( "movement_biginertia" )
-                            self:StartTask( "movement_wait", nil, "i couldnt make a path" )
-                            if self:AreaIsOrphan( myNavArea, true ) then -- uh oh
-                                self.overrideVeryStuck = true
+                    elseif enemy and enemy.isTerminatorHunterKiller then
+                        -- dont let them run away!
+                        data.notSeeCount = data.notSeeCount + 15
 
-                            end
-                            self.bigInertiaPreserveBeenAreas = data.beenAreas
-                            return
-
-                        else
-                            data.setupPath = true
-
-                        end
                     else
-                        self:TaskFail( "movement_biginertia" )
-                        self:StartTask( "movement_search", nil, "i couldnt find somewhere to wander to" ) -- just do something!
-                        self.bigInertiaPreserveBeenAreas = data.beenAreas
-                        return
+                        -- get bored faster
+                        data.notSeeCount = data.notSeeCount + 8
+
+                    end
+                elseif self:interceptIfWeCan( nil, data ) then
+                    data.notSeeCount = data.notSeeCount + 10
+
+                else
+                    data.notSeeCount = data.notSeeCount + 1
+
+                end
+
+                if isFists then
+                    data.campingCounter = data.campingCounter + -0.05
+
+                end
+            end
+
+            local enemyMovedReallyFar = nil
+
+            if data.startingEnemyPos then
+                enemyMovedReallyFar = SqrDistGreaterThan( data.startingEnemyPos:DistToSqr( self.EnemyLastPos ), 1000 )
+
+            end
+
+            local tooCloseDist = data.tooCloseDist + self:DistAddedByKillerEnemy( enemy )
+
+            if self.IsSeeEnemy and self.DistToEnemy < tooCloseDist then
+                self:TaskComplete( "movement_camp" )
+                if tooDangerousToApproach then
+                    if self.DistToEnemy < self.RunSpeed * 2 and data.lookinRightAtMeCount < 25 and self:enemyBearingToMeAbs() < 90 then
+                        self:StartTask( "movement_followenemy", nil, "scary guy is getting close, but they dont see me" )
+
+                    else
+                        self:StartTask( "movement_backthehellup", nil, "they got too close, and they scary!" )
+
+                    end
+                else
+                    self:StartTask( "movement_flankenemy", nil, "they got too close to me" )
+
+                end
+                self.PreventShooting = nil
+
+            -- where'd you go...
+            elseif enemyMovedReallyFar or ( data.neverSeenEnemy and not self.IsSeeEnemy and data.notSeeCount > data.maxNoSeeing ) then
+                local term_DontPerchAgain = self.term_DontPerchAgain or 0
+
+                if term_DontPerchAgain > CurTime() then -- we already did a perch with tight criteria
+                    self:Anger( 30 )
+                    self.term_DontPerchAgain = nil
+                    self:TaskComplete( "movement_camp" )
+                    self:StartTask( "movement_search", { searchCenter = self.EnemyLastPos, searchWant = 20, searchRadius = 1000 }, "i lost sight of them, and i was already perching hard" )
+
+                else -- start a new perching where we pick a pos with tighter criteria
+                    --print( data.notSeeCount, data.maxNoSeeing, enemyMovedReallyFar, data.neverSeenEnemy, not self.IsSeeEnemy )
+                    self.term_DontPerchAgain = CurTime() + 10
+                    self:TaskComplete( "movement_camp" )
+                    self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 0.1 }, "i lost sight of them" )
+
+                end
+
+                self.PreventShooting = nil
+
+            elseif not self.IsSeeEnemy and data.notSeeCount > ( data.maxNoSeeing / 8 ) then
+                self:TaskComplete( "movement_camp" )
+                self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 1 }, "i saw them before, and lost sight of them" )
+
+            elseif data.lookinRightAtMeCount > 150 then
+                self:TaskComplete( "movement_camp" )
+                self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 1 }, "THEY SEE MEE!" )
+
+            -- exit if we took damage, or if we haven't seen an enemy 
+            elseif ( not self.IsSeeEnemy and ( self:getLostHealth() > 1 and ( data.wasEnemy or data.neverSeenEnemy ) ) ) or data.campingCounter < -internalStaringTolerance then
+
+                self.campingFailures = self.campingFailures + 1
+
+                self:TaskComplete( "movement_camp" )
+                self:StartTask( "movement_stalkenemy", { perchWhenHidden = true }, "im bored" )
+                self.PreventShooting = nil
+
+            end
+        end,
+        OnKillEnemy = function( self, data )
+            data.campingCounter = data.campingCounter + 25
+            data.killedEnemy = true
+
+        end,
+        OnInstantKillEnemy = function( self, data ) -- my new favourite spot
+            data.campingCounter = data.campingCounter + 1000
+            data.killedEnemy = true
+
+        end,
+        ShouldCrouch = function( self )
+            local enemy = self:GetEnemy()
+            if not IsValid( enemy ) then return true end
+            return terminator_Extras.PosCanSeeComplex( self:GetCrouchingShootPos(), self:EntShootPos( enemy ), self )
+        end,
+    },
+
+    -- place hardcoded "trap" weapons
+    -- needs these 2 functions on wep's table ( see 'weapon_slam_term' for example )
+        -- wep.termPlace_ScoringFunc -- takes navarea and returns value, higher value for better placement
+        -- wep.termPlace_PlacingFunc -- returns pos that terminator should aim at before primary attacking
+
+    -- optional variables
+        -- wep.Range, bot only checks areas that are closer to it than this.
+        -- wep.termPlace_MaxAreaSize, won't pick areas with a getsize x or y bigger than this.
+        -- wep.termPlace_PlacingRange, for the placing half, not area choosing, this is the range from bot's shootpos, to where the weapon is placed on a surface
+
+    ["movement_placeweapon"] = {
+        OnStart = function( self, data )
+            local wep = self:GetWeapon()
+            local range = wep.Range or 2500
+            data.potentialPlaceables = navmesh.Find( self:GetPos(), range, 100, 100 )
+            data.scoredPlaceables = {}
+            data.scoredAreas = {}
+            data.hazardousAreas = self.hazardousAreas
+            data.oldDistToBestPos = math.huge
+            data.startingHealth = self:Health()
+            self:InvalidatePath( "placing wep, remove old path!" )
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local wep = self:GetWeapon()
+            local armed = self:IsFists()
+
+            local arePlaceableVecsToProcess = #data.potentialPlaceables >= 1
+            local foundTheBestOne = isvector( data.bestPos )
+
+            local unstucking = self.isUnstucking and not armed
+            local notPlacing = not ( isfunction( wep.termPlace_ScoringFunc ) and isfunction( wep.termPlace_PlacingFunc ) )
+
+            local canWep, potentialWep = self:canGetWeapon()
+            if canWep and not self:primaryPathIsValid() and self:getTheWeapon( "movement_placeweapon", potentialWep, "movement_placeweapon" ) then
+                return
+
+            elseif ( notPlacing and not unstucking ) or data.failed then
+                self:TaskFail( "movement_placeweapon" )
+                self:StartTask( "movement_handler", nil, "i placed it!" )
+
+            elseif self:getLostHealth() > 10 or self:inSeriousDanger() then
+                self:resetLostHealth()
+                self:TaskComplete( "movement_placeweapon" )
+                self:StartTask( "movement_handler", nil, "something hurt me!" )
+
+            elseif self.IsSeeEnemy and self.DistToEnemy < 1500 then
+                self:EnemyAcquired( "movement_placeweapon" )
+
+            elseif self:interceptIfWeCan( "movement_placeweapon", data ) then
+                return
+
+            elseif self:validSoundHint() then
+                self:TaskComplete( "movement_placeweapon" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+
+            elseif arePlaceableVecsToProcess then
+                local maxSize = wep.termPlace_MaxAreaSize or 200
+                local scoringFunc = wep.termPlace_ScoringFunc
+                if not data.nearestVolatileIds then
+                    data.nearestVolatileIds = {}
+                    data.nextVolatileUpdate = CurTime() + 0.25
+
+                end
+
+                if self.awarenessDamaging and data.nextVolatileUpdate < CurTime() then
+                    local damagingAreas = self:DamagingAreas()
+                    for _, volatileArea in ipairs( damagingAreas ) do
+                        data.nearestVolatileIds[volatileArea:GetID()] = true
 
                     end
                 end
+                for _ = 1, 20 do
+                    if #data.potentialPlaceables == 0 then break end
+                    local toPlaceArea = table.remove( data.potentialPlaceables, 1 )
+                    if not IsValid( toPlaceArea ) then continue end
 
-                local want = data.Want or 0
-                local canWep, potentialWep = self:canGetWeapon()
+                    local areasId = toPlaceArea:GetID()
+                    if data.hazardousAreas[toPlaceArea] then continue end
+                    if data.nearestVolatileIds[areasId] then continue end
+                    if self.failedPlacingAreas[areasId] then continue end
+                    if self.unreachableAreas[areasId] then continue end
 
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                if canWep and self:getTheWeapon( "movement_biginertia", potentialWep, "movement_biginertia" ) then
-                    self.bigInertiaPreserveBeenAreas = data.beenAreas
-                    return
+                    if math.max( toPlaceArea:GetSizeX(), toPlaceArea:GetSizeY() ) > maxSize then continue end
 
-                elseif self:interceptIfWeCan( "movement_biginertia", data ) then
-                    self.bigInertiaPreserveBeenAreas = nil
+                    local checkPositions = terminator_Extras.GetUsefulAreaPerchPositions( toPlaceArea )
 
-                elseif self:beatupVehicleIfWeCan( "movement_biginertia" ) then
-                    return
+                    for _, checkPos in ipairs( checkPositions ) do
+                        -- floor the pos
+                        checkPos = checkPos + vectorUp * 5
+                        local dat = {
+                            start = checkPos,
+                            endpos = checkPos + negativeFiveHundredZ,
+                            mask = MASK_SOLID
+                        }
+                        local trace = util.TraceLine( dat )
+                        local flooredPos = trace.HitPos
 
-                elseif self.IsSeeEnemy then
-                    self:EnemyAcquired( "movement_biginertia" )
-                    self.bigInertiaPreserveBeenAreas = nil
+                        -- get final checkpos 
+                        checkPos = flooredPos + plus25Z
+                        -- ask wep for score
+                        local scoreOfPos = scoringFunc( wep, self, checkPos )
 
-                elseif self:validSoundHint() then
-                    self:TaskComplete( "movement_biginertia" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, " i heard something" )
-                    if self.lastHeardSoundHint and self.lastHeardSoundHint.valuable then
-                        self.bigInertiaPreserveBeenAreas = nil
+                        data.scoredPlaceables[ scoreOfPos ] = checkPos
+                        data.scoredAreas[ scoreOfPos ] = toPlaceArea
 
                     end
-                elseif not data.blockUnderstanding and IsValid( self.awarenessUnknown[1] ) and self:nextNewPathIsGood() then
-                    self:TaskComplete( "movement_biginertia" )
-                    self:StartTask( "movement_understandobject", nil, "im curious" )
-                    self.bigInertiaPreserveBeenAreas = data.beenAreas
+                end
+            elseif not foundTheBestOne then
+                if not data.scoredPlaceables then
+                    self:TaskComplete( "movement_placeweapon" )
+                    self:StartTask( "movement_handler", nil, "nowhere to place stuff" )
 
-                elseif want > 0 then
-                    coroutine_yield()
+                else
+                    data.bestPosScore = table.maxn( data.scoredPlaceables )
+                    data.bestPos = data.scoredPlaceables[ data.bestPosScore ]
+                    data.bestArea = data.scoredAreas[ data.bestPosScore ]
 
-                    if result ~= nil then
-                        local myPos = self:GetPos()
-                        local pathStart = data.PathStart
-                        local potentiallyBeenAreas = navmesh.Find( pathStart, myPos:Distance( pathStart ), self.loco:GetStepHeight() * 2, self.loco:GetStepHeight() )
+                    data.scoredPlaceables = nil
+                    --debugoverlay.Text( data.bestPos, "a" .. data.bestPosScore, 10, false )
 
-                        for _, potentiallyBeenArea in ipairs( potentiallyBeenAreas ) do
-                            local areaId = potentiallyBeenArea:GetID()
-                            if not data.beenAreas[ areaId ] then
-                                data.beenAreas[ areaId ] = true
-                                --debugoverlay.Text( potentiallyBeenArea:GetCenter(), "IBEEN", 20 )
+                end
 
-                            end
-                        end
+            -- get to the pos
+            else
+                local myShootPos = self:GetShootPos()
+                local oldDist = data.oldDistToBestPos
+                local newDist = myShootPos:Distance( data.bestPos )
+                data.oldDistToBestPos = newDist
+
+                local progressMade = oldDist - newDist
+
+                local placingDist = wep.termPlace_PlacingRange or 45
+                local canSeePos, trResult = terminator_Extras.PosCanSeeComplex( myShootPos, data.bestPos, self )
+                local doPlace = progressMade < 4 and canSeePos and trResult.HitPos:DistToSqr( myShootPos ) < placingDist^2
+
+                -- at the pos
+                if doPlace then
+                    if data.giveUpTime and data.giveUpTime < CurTime() then
+                        data.failed = true
+                        return
+
                     end
+                    self:crouchToGetCloserTo( data.bestPos )
+                    local placingAimSpot = wep:termPlace_PlacingFunc( self )
+                    self:shootAt( placingAimSpot, false )
+                    self.lastShootingType = "placeWeapon"
+
+                -- not there yet!
+                else
+                    if self:primaryPathInvalidOrOutdated( data.bestPos ) then
+                        self:SetupPathShell( data.bestPos )
+
+                    end
+                    local result = self:ControlPath2( not self.IsSeeEnemy )
 
                     if result == true then
-                        self:TaskComplete( "movement_biginertia" )
-                        local wepRange = self:GetWeaponRange()
-                        local chanceNeeded = 15
-                        if wepRange == math.huge or SqrDistGreaterThan( wepRange, 2500 ) then
-                            chanceNeeded = 85
+                        data.placing = true
 
-                        end
-                        if self:WeaponIsPlacable() then
-                            self:StartTask( "movement_placeweapon", nil, "i want to place my wep" )
-                            return
+                    elseif result == false then
+                        self:TaskFail( "movement_placeweapon" )
+                        self:StartTask( "movement_placeweapon", nil, "i couldnt path to the placing spot, try again please!" )
+                        self.failedPlacingAreas[ data.bestArea:GetID() ] = true
 
-                        elseif table.Count( data.beenAreas ) > self.RunSpeed * 3 and math.random( 0, 100 ) < chanceNeeded then
-                            self:StartTask( "movement_perch", nil, "i wandered a long time, ill wait here" )
-                            self.bigInertiaPreserveBeenAreas = nil
-
-                        else
-                            self:StartTask( "movement_biginertia", { Want = want, dir = terminator_Extras.dirToPos( data.PathStart, self:GetPos() ), beenAreas = data.beenAreas }, "i still want to wander" )
-                            self.bigInertiaPreserveBeenAreas = data.beenAreas
-
-                        end
-                    elseif not self.Unstucking and result == false and not self:primaryPathIsValid() then
-                        self:TaskComplete( "movement_biginertia" )
-                        self:StartTask( "movement_biginertia", { Want = want, beenAreas = data.beenAreas }, "my path failed, but i still want to wander" )
-                        self.bigInertiaPreserveBeenAreas = data.beenAreas
-
-                    elseif not self:primaryPathIsValid() then
-                        data.setupPath = false
+                    else
+                        data.giveUpTime = CurTime() + 1
 
                     end
-                else -- no want, end the inertia
-                    self:TaskComplete( "movement_biginertia" )
-                    self:StartTask( "movement_handler", nil, "im all done wandering" )
-                    self.bigInertiaPreserveBeenAreas = data.beenAreas
-
                 end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-        -- enemy dependant, stand totally still and shoot them
-        -- basically sniping behaviour
-        ["movement_camp"] = {
-            OnStart = function( self, data )
-                local enemy = self:GetEnemy()
-                data.neverSeenEnemy = true
+            end
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun() and not SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), 200 )
 
-                -- static enemy pos
-                data.startingEnemyPos = self:GetLastEnemyPosition( enemy ) or self.EnemyLastPos
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
 
-                if not self.isUnstucking then
-                    self:InvalidatePath( "camping, killing old path" )
+        end,
+    },
+    -- find somewhere to snipe from
+    ["movement_perch"] = {
+        OnStart = function( self, data )
+            data.perchRadius = data.perchRadius or 8000
+            data.perchRadius = math.Clamp( data.perchRadius, 0, 8000 )
+            data.distanceWeight = data.distanceWeight or 1
+            data.potentialPerchables = navmesh.Find( self:GetPos(), data.perchRadius, self.loco:GetMaxJumpHeight(), self.loco:GetMaxJumpHeight() )
+            data.nextPerchSort = CurTime() + 2
+            data.lastPerchSortedPos = nil
+            data.nextPath = CurTime() + 1
 
-                end
+            data.scoredPerchables = {}
+            data.nookOverrideDirections = {
+                -- cardinal directions with a bias downwards
+                -- Vector( 0.7, 0, -0.3 ),
+                -- Vector( -0.7, 0, -0.3 ),
+                -- Vector( 0, 0.7, -0.3 ),
+                -- Vector( 0, -0.7, -0.3 ),
 
-                self.campingFailures = self.campingFailures or 0
+                -- 45 degree directions with a bias downwards
+                Vector( -0.35, 0.35, -0.15 ),
+                Vector( -0.35, -0.35, -0.15 ),
+                Vector( 0.35, 0.35, -0.15 ),
+                Vector( 0.35, -0.35, -0.15 ),
 
-                data.campingStaringTolerance = math.Clamp( 50 + -( self.campingFailures * 2 ), 10, 50 ) -- increases if the player gets wise to our camping
-                data.maxNoSeeing = data.maxNoSeeing or self:campingTolerance()
-                data.tooCloseDist = data.tooCloseDist or 750
-                data.campingCounter = 0
-                data.lookinRightAtMeCount = 0
-                data.notSeeCount = 0
-                data.notSeeToLookAround = 0
-                data.campingTarget = math.random( 40, 90 )
-                data.targetModulo = data.campingTarget
+            }
 
-                -- where we look at
-                data.campingStarePos = self.EnemyLastPos
+        end,
+        BehaveUpdateMotion = function( self, data )
+            if self.IsSeeEnemy and IsValid( self:GetEnemy() ) and self:GetEnemy().isTerminatorHunterKiller then
+                self.PreventShooting = nil
 
-                if IsValid( enemy ) and self:enemyBearingToMeAbs() < 15 then
-                    -- we aint foolin nobody!
-                    data.startedAsSeen = true
+            end
 
-                end
+            local myPos = self:GetPos()
+            local canWep, potentialWep = self:canGetWeapon()
 
-                self.totalCampingCount = self.totalCampingCount or 0
+            local enemysLastPos = self.EnemyLastPos
+            local requiredTarget = data.requiredTarget
+            local preferredPos = requiredTarget or enemysLastPos
 
-                if self:Health() < ( self:GetMaxHealth() * 0.9 ) or data.startedAsSeen then
-                    data.campingTarget = data.campingTarget * 0.15
-
-                end
-
-                local notGonnaBeSurprised = enemy and ( enemy.isTerminatorHunterKiller or self:EnemyIsLethalInMelee( enemy ) )
-                if notGonnaBeSurprised then
-                    self.PreventShooting = nil
+            if not self.IsSeeEnemy then
+                if data.bestPosSoFar and ( CurTime() % 10 ) < 5 then
+                    self:justLookAt( data.bestPosSoFar )
 
                 else
-                    self.PreventShooting = true -- this IS a SNIPING behaviour, not a "fire everything we have" behaviour!
+                    self:justLookAt( preferredPos )
 
                 end
-                data.ItShotMe = function( self )
-                    return self:getLostHealth() > 10 or self:inSeriousDanger()
+                self.lastShootingType = "perch_looking"
 
-                end
-                data.StartedShotAt = data.ItShotMe( self )
+            end
 
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local enemy = self:GetEnemy()
-                local tooDangerousToApproach = self:EnemyIsLethalInMelee( enemy )
-                local enemyBearingToMeAbs = math.huge
-                local enemStandingStill = nil
-                local standingSortaStillAndBored = nil
-                local veryBored = nil
-                local internalStaringTolerance = data.campingStaringTolerance
-                local isFists = self:IsFists()
-                if isFists then
-                    internalStaringTolerance = math.Clamp( internalStaringTolerance, 0, 5 )
+            if canWep and self:getTheWeapon( "movement_perch", potentialWep, "movement_perch" ) then
+                return
 
-                end
+            elseif data.requiredTarget and self:interceptIfWeCan( "movement_perch", data ) then
+                return
 
-                if IsValid( enemy ) then
-                    data.campingStarePos = self.EnemyLastPos
+            elseif self.IsSeeEnemy and IsValid( self:GetEnemy() ) and not ( requiredTarget and self.EnemyLastPos:Distance( requiredTarget ) < data.perchRadius / 2 and self.DistToEnemy > self.DuelEnemyDist ) then
+                self:EnemyAcquired( "movement_perch" )
 
-                    local velLengSqr = enemy:GetVelocity():Length2DSqr()
-                    enemyBearingToMeAbs = self:enemyBearingToMeAbs()
-                    enemStandingStill = velLengSqr < 15^2
+            elseif self:validSoundHint() and not data.requiredTarget then
+                self:TaskComplete( "movement_perch" )
+                self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
 
-                    local walkSpeed = 0
-                    if enemy.GetWalkSpeed then walkSpeed = enemy:GetWalkSpeed() end
+            elseif #data.potentialPerchables >= 1 then
+                for _ = 1, 2 do
+                    if #data.potentialPerchables == 0 then break end
+                    local perchableArea = table.remove( data.potentialPerchables, 1 )
+                    if not IsValid( perchableArea ) then continue end
+                    local checkPositions = terminator_Extras.GetUsefulAreaPerchPositions( perchableArea )
 
-                    standingSortaStillAndBored = velLengSqr <= walkSpeed and self.totalCampingCount > 500
-                    -- get it over with already!
-                    veryBored = self.totalCampingCount > 1000
-
-                end
-
-                self:RunTask( "NotReallyStuck" )
-
-                if self.IsSeeEnemy then
-                    data.neverSeenEnemy = nil
-
-                    -- oh sh-
-                    if not data.StartedShotAt and data.ItShotMe( self ) then
-                        self:TaskComplete( "movement_camp" )
-                        self:StartTask( "movement_stalkenemy", { perchWhenHidden = true }, "it shot me" )
-                        self.PreventShooting = nil
-                        return
-
-                    end
-
-                    local killerr = enemy and enemy.isTerminatorHunterKiller
-
-                    data.wasEnemy = true
-                    data.notSeeCount = 0
-                    data.notSeeToLookAround = 0
-                    self.totalCampingCount = self.totalCampingCount + 3
-                    if enemyBearingToMeAbs < 10 then
-                        if killerr then
-                            -- nopenope
-                            data.lookinRightAtMeCount = data.lookinRightAtMeCount + 10
-                            data.campingCounter = data.campingCounter + -20
-
-                        else
-                            -- they see us!
-                            data.lookinRightAtMeCount = data.lookinRightAtMeCount + 1
-                            data.campingCounter = data.campingCounter + -2
-
-                        end
-                        self.PreventShooting = nil
-
-                    elseif enemyBearingToMeAbs > 20 or standingSortaStillAndBored or veryBored then
-                        if enemStandingStill or standingSortaStillAndBored or veryBored or data.startedAsSeen then
-                            if data.startedAsSeen and data.campingCounter < data.campingTarget then
-                                data.campingCounter = data.campingCounter + 8
-
-                            else
-                                data.campingCounter = data.campingCounter + 4
-
-                            end
-
-                            if enemy and enemy.isTerminatorHunterKiller then
-                                self.PrevenetShooting = nil
-
-                            elseif data.campingCounter >= data.campingTarget then
-                                self.PreventShooting = ( data.campingCounter % data.targetModulo * 0.5 ) > data.targetModulo * 0.25
-
-                            else
-                                self.PreventShooting = true
-
-                            end
-                        else
-                            data.campingCounter = data.campingCounter + 1
-
-                        end
-                    else
-                        -- don't reveal our pos!
-                        data.campingCounter = 0
-
-                    end
-                else
-                    local myShootPos = self:GetShootPos()
-
-                    if not data.campingStarePos or ( data.notSeeCount > data.notSeeToLookAround ) then
-                        local didOne
-                        for _ = 1, 5 do
-                            local offset = VectorRand()
-                            offset.z = math.Clamp( offset.z, -0.1, 0.1 )
-                            offset:Normalize()
-                            offset = offset * 500
-                            local offsetted = myShootPos + offset
-                            if terminator_Extras.PosCanSeeComplex( myShootPos, offsetted, self ) then
-                                --debugoverlay.Line( myShootPos, offsetted, 10, color_white, true )
-                                data.campingStarePos = offsetted
-                                didOne = true
-                                break
-
-                            end
-                        end
-                        if not didOne then
-                            data.notSeeToLookAround = data.notSeeToLookAround + math.random( 10, 20 )
-
-                        else
-                            local prod = terminator_Extras.dirToPos( myShootPos, self.EnemyLastPos ):Dot( terminator_Extras.dirToPos( myShootPos, data.campingStarePos ) )
-                            if prod > 0.75 then -- look for longer if the enemy was this direction
-                                data.notSeeToLookAround = data.notSeeToLookAround + math.random( 30, 70 )
-
-                            elseif prod > 0.55 then
-                                data.notSeeToLookAround = data.notSeeToLookAround + math.random( 10, 30 )
-
-                            else
-                                data.notSeeToLookAround = data.notSeeToLookAround + math.random( 5, 10 )
-
-                            end
-                        end
-                    end
-                    if data.campingStarePos then
-                        self:justLookAt( data.campingStarePos )
-                        self.lastShootingType = "camp_lookaround"
-
-                    end
-                    self.totalCampingCount = self.totalCampingCount + 1
-                    if data.wasEnemy then
-                        if data.killedEnemy then -- no more enemy, cause i killed them!
-                            data.wasEnemy = nil
-
-                        elseif enemy and enemy.isTerminatorHunterKiller then
-                            -- dont let them run away!
-                            data.notSeeCount = data.notSeeCount + 15
-
-                        else
-                            -- get bored faster
-                            data.notSeeCount = data.notSeeCount + 8
-
-                        end
-                    elseif self:interceptIfWeCan( nil, data ) then
-                        data.notSeeCount = data.notSeeCount + 10
-
-                    else
-                        data.notSeeCount = data.notSeeCount + 1
-
-                    end
-
-                    if isFists then
-                        data.campingCounter = data.campingCounter + -0.05
-
-                    end
-                end
-
-                local enemyMovedReallyFar = nil
-
-                if data.startingEnemyPos then
-                    enemyMovedReallyFar = SqrDistGreaterThan( data.startingEnemyPos:DistToSqr( self.EnemyLastPos ), 1000 )
-
-                end
-
-                local tooCloseDist = data.tooCloseDist + self:DistAddedByKillerEnemy( enemy )
-
-                if self.IsSeeEnemy and self.DistToEnemy < tooCloseDist then
-                    self:TaskComplete( "movement_camp" )
-                    if tooDangerousToApproach then
-                        if self.DistToEnemy < self.RunSpeed * 2 and data.lookinRightAtMeCount < 25 and self:enemyBearingToMeAbs() < 90 then
-                            self:StartTask( "movement_followenemy", nil, "scary guy is getting close, but they dont see me" )
-
-                        else
-                            self:StartTask( "movement_backthehellup", nil, "they got too close, and they scary!" )
-
-                        end
-                    else
-                        self:StartTask( "movement_flankenemy", nil, "they got too close to me" )
-
-                    end
-                    self.PreventShooting = nil
-
-                -- where'd you go...
-                elseif enemyMovedReallyFar or ( data.neverSeenEnemy and not self.IsSeeEnemy and data.notSeeCount > data.maxNoSeeing ) then
-                    local term_DontPerchAgain = self.term_DontPerchAgain or 0
-
-                    if term_DontPerchAgain > CurTime() then -- we already did a perch with tight criteria
-                        self:Anger( 30 )
-                        self.term_DontPerchAgain = nil
-                        self:TaskComplete( "movement_camp" )
-                        self:StartTask( "movement_search", { searchCenter = self.EnemyLastPos, searchWant = 20, searchRadius = 1000 }, "i lost sight of them, and i was already perching hard" )
-
-                    else -- start a new perching where we pick a pos with tighter criteria
-                        --print( data.notSeeCount, data.maxNoSeeing, enemyMovedReallyFar, data.neverSeenEnemy, not self.IsSeeEnemy )
-                        self.term_DontPerchAgain = CurTime() + 10
-                        self:TaskComplete( "movement_camp" )
-                        self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 0.1 }, "i lost sight of them" )
-
-                    end
-
-                    self.PreventShooting = nil
-
-                elseif not self.IsSeeEnemy and data.notSeeCount > ( data.maxNoSeeing / 8 ) then
-                    self:TaskComplete( "movement_camp" )
-                    self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 1 }, "i saw them before, and lost sight of them" )
-
-                elseif data.lookinRightAtMeCount > 150 then
-                    self:TaskComplete( "movement_camp" )
-                    self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, distanceWeight = 1 }, "THEY SEE MEE!" )
-
-                -- exit if we took damage, or if we haven't seen an enemy 
-                elseif ( not self.IsSeeEnemy and ( self:getLostHealth() > 1 and ( data.wasEnemy or data.neverSeenEnemy ) ) ) or data.campingCounter < -internalStaringTolerance then
-
-                    self.campingFailures = self.campingFailures + 1
-
-                    self:TaskComplete( "movement_camp" )
-                    self:StartTask( "movement_stalkenemy", { perchWhenHidden = true }, "im bored" )
-                    self.PreventShooting = nil
-
-                end
-            end,
-            OnKillEnemy = function( self, data )
-                data.campingCounter = data.campingCounter + 25
-                data.killedEnemy = true
-
-            end,
-            OnInstantKillEnemy = function( self, data ) -- my new favourite spot
-                data.campingCounter = data.campingCounter + 1000
-                data.killedEnemy = true
-
-            end,
-            ShouldCrouch = function( self )
-                local enemy = self:GetEnemy()
-                if not IsValid( enemy ) then return true end
-                return terminator_Extras.PosCanSeeComplex( self:GetCrouchingShootPos(), self:EntShootPos( enemy ), self )
-            end,
-        },
-
-        -- place hardcoded "trap" weapons
-        -- needs these 2 functions on wep's table ( see 'weapon_slam_term' for example )
-            -- wep.termPlace_ScoringFunc -- takes navarea and returns value, higher value for better placement
-            -- wep.termPlace_PlacingFunc -- returns pos that terminator should aim at before primary attacking
-
-        -- optional variables
-            -- wep.Range, bot only checks areas that are closer to it than this.
-            -- wep.termPlace_MaxAreaSize, won't pick areas with a getsize x or y bigger than this.
-            -- wep.termPlace_PlacingRange, for the placing half, not area choosing, this is the range from bot's shootpos, to where the weapon is placed on a surface
-
-        ["movement_placeweapon"] = {
-            OnStart = function( self, data )
-                local wep = self:GetWeapon()
-                local range = wep.Range or 2500
-                data.potentialPlaceables = navmesh.Find( self:GetPos(), range, 100, 100 )
-                data.scoredPlaceables = {}
-                data.scoredAreas = {}
-                data.hazardousAreas = self.hazardousAreas
-                data.oldDistToBestPos = math.huge
-                data.startingHealth = self:Health()
-                self:InvalidatePath( "placing wep, remove old path!" )
-            end,
-            BehaveUpdateMotion = function( self, data )
-                local wep = self:GetWeapon()
-                local armed = self:IsFists()
-
-                local arePlaceableVecsToProcess = #data.potentialPlaceables >= 1
-                local foundTheBestOne = isvector( data.bestPos )
-
-                local unstucking = self.isUnstucking and not armed
-                local notPlacing = not ( isfunction( wep.termPlace_ScoringFunc ) and isfunction( wep.termPlace_PlacingFunc ) )
-
-                local canWep, potentialWep = self:canGetWeapon()
-                if canWep and not self:primaryPathIsValid() and self:getTheWeapon( "movement_placeweapon", potentialWep, "movement_placeweapon" ) then
-                    return
-
-                elseif ( notPlacing and not unstucking ) or data.failed then
-                    self:TaskFail( "movement_placeweapon" )
-                    self:StartTask( "movement_handler", nil, "i placed it!" )
-
-                elseif self:getLostHealth() > 10 or self:inSeriousDanger() then
-                    self:resetLostHealth()
-                    self:TaskComplete( "movement_placeweapon" )
-                    self:StartTask( "movement_handler", nil, "something hurt me!" )
-
-                elseif self.IsSeeEnemy and self.DistToEnemy < 1500 then
-                    self:EnemyAcquired( "movement_placeweapon" )
-
-                elseif self:interceptIfWeCan( "movement_placeweapon", data ) then
-                    return
-
-                elseif self:validSoundHint() then
-                    self:TaskComplete( "movement_placeweapon" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
-
-                elseif arePlaceableVecsToProcess then
-                    local maxSize = wep.termPlace_MaxAreaSize or 200
-                    local scoringFunc = wep.termPlace_ScoringFunc
-                    if not data.nearestVolatileIds then
-                        data.nearestVolatileIds = {}
-                        data.nextVolatileUpdate = CurTime() + 0.25
-
-                    end
-
-                    if self.awarenessDamaging and data.nextVolatileUpdate < CurTime() then
-                        local damagingAreas = self:DamagingAreas()
-                        for _, volatileArea in ipairs( damagingAreas ) do
-                            data.nearestVolatileIds[volatileArea:GetID()] = true
-
-                        end
-                    end
-                    for _ = 1, 20 do
-                        if #data.potentialPlaceables == 0 then break end
-                        local toPlaceArea = table.remove( data.potentialPlaceables, 1 )
-                        if not IsValid( toPlaceArea ) then continue end
-
-                        local areasId = toPlaceArea:GetID()
-                        if data.hazardousAreas[toPlaceArea] then continue end
-                        if data.nearestVolatileIds[areasId] then continue end
-                        if self.failedPlacingAreas[areasId] then continue end
-                        if self.unreachableAreas[areasId] then continue end
-
-                        if math.max( toPlaceArea:GetSizeX(), toPlaceArea:GetSizeY() ) > maxSize then continue end
-
-                        local checkPositions = terminator_Extras.GetUsefulAreaPerchPositions( toPlaceArea )
-
+                    if preferredPos and #checkPositions > 1 then
+                        local bestDist = math.huge
+                        local bestPos
                         for _, checkPos in ipairs( checkPositions ) do
-                            -- floor the pos
-                            checkPos = checkPos + vectorUp * 5
-                            local dat = {
-                                start = checkPos,
-                                endpos = checkPos + negativeFiveHundredZ,
-                                mask = MASK_SOLID
-                            }
-                            local trace = util.TraceLine( dat )
-                            local flooredPos = trace.HitPos
+                            local dist = checkPos:DistToSqr( preferredPos )
+                            if dist < bestDist then
+                                bestDist = dist
+                                bestPos = checkPos
 
-                            -- get final checkpos 
-                            checkPos = flooredPos + plus25Z
-                            -- ask wep for score
-                            local scoreOfPos = scoringFunc( wep, self, checkPos )
-
-                            data.scoredPlaceables[ scoreOfPos ] = checkPos
-                            data.scoredAreas[ scoreOfPos ] = toPlaceArea
+                            end
+                        end
+                        if bestPos then
+                            --debugoverlay.Cross( bestPos, 10, 20, color_white, true )
+                            checkPositions = { bestPos }
 
                         end
                     end
-                elseif not foundTheBestOne then
-                    if not data.scoredPlaceables then
-                        self:TaskComplete( "movement_placeweapon" )
-                        self:StartTask( "movement_handler", nil, "nowhere to place stuff" )
 
-                    else
-                        data.bestPosScore = table.maxn( data.scoredPlaceables )
-                        data.bestPos = data.scoredPlaceables[ data.bestPosScore ]
-                        data.bestArea = data.scoredAreas[ data.bestPosScore ]
+                    for _, checkPos in ipairs( checkPositions ) do
+                        coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
+                        checkPos = checkPos + plus25Z
+                        local dat = {
+                            start = checkPos,
+                            endpos = checkPos + negativeFiveHundredZ,
+                            mask = MASK_SOLID
+                        }
 
-                        data.scoredPlaceables = nil
-                        --debugoverlay.Text( data.bestPos, "a" .. data.bestPosScore, 10, false )
+                        local trace = util.TraceLine( dat )
+                        local flooredPos = trace.HitPos
+                        checkPos = flooredPos + plus25Z
 
-                    end
-
-                -- get to the pos
-                else
-                    local myShootPos = self:GetShootPos()
-                    local oldDist = data.oldDistToBestPos
-                    local newDist = myShootPos:Distance( data.bestPos )
-                    data.oldDistToBestPos = newDist
-
-                    local progressMade = oldDist - newDist
-
-                    local placingDist = wep.termPlace_PlacingRange or 45
-                    local canSeePos, trResult = terminator_Extras.PosCanSeeComplex( myShootPos, data.bestPos, self )
-                    local doPlace = progressMade < 4 and canSeePos and trResult.HitPos:DistToSqr( myShootPos ) < placingDist^2
-
-                    -- at the pos
-                    if doPlace then
-                        if data.giveUpTime and data.giveUpTime < CurTime() then
-                            data.failed = true
-                            return
-
-                        end
-                        self:crouchToGetCloserTo( data.bestPos )
-                        local placingAimSpot = wep:termPlace_PlacingFunc( self )
-                        self:shootAt( placingAimSpot, false )
-                        self.lastShootingType = "placeWeapon"
-
-                    -- not there yet!
-                    else
-                        if self:primaryPathInvalidOrOutdated( data.bestPos ) then
-                            self:SetupPathShell( data.bestPos )
-
-                        end
-                        local result = self:ControlPath2( not self.IsSeeEnemy )
-
-                        if result == true then
-                            data.placing = true
-
-                        elseif result == false then
-                            self:TaskFail( "movement_placeweapon" )
-                            self:StartTask( "movement_placeweapon", nil, "i couldnt path to the placing spot, try again please!" )
-                            self.failedPlacingAreas[ data.bestArea:GetID() ] = true
-
-                        else
-                            data.giveUpTime = CurTime() + 1
-
-                        end
-                    end
-                end
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun() and not SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), 200 )
-
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- find somewhere to snipe from
-        ["movement_perch"] = {
-            OnStart = function( self, data )
-                data.perchRadius = data.perchRadius or 8000
-                data.perchRadius = math.Clamp( data.perchRadius, 0, 8000 )
-                data.distanceWeight = data.distanceWeight or 1
-                data.potentialPerchables = navmesh.Find( self:GetPos(), data.perchRadius, self.loco:GetMaxJumpHeight(), self.loco:GetMaxJumpHeight() )
-                data.nextPerchSort = CurTime() + 2
-                data.lastPerchSortedPos = nil
-                data.nextPath = CurTime() + 1
-
-                data.scoredPerchables = {}
-                data.nookOverrideDirections = {
-                    -- cardinal directions with a bias downwards
-                    -- Vector( 0.7, 0, -0.3 ),
-                    -- Vector( -0.7, 0, -0.3 ),
-                    -- Vector( 0, 0.7, -0.3 ),
-                    -- Vector( 0, -0.7, -0.3 ),
-
-                    -- 45 degree directions with a bias downwards
-                    Vector( -0.35, 0.35, -0.15 ),
-                    Vector( -0.35, -0.35, -0.15 ),
-                    Vector( 0.35, 0.35, -0.15 ),
-                    Vector( 0.35, -0.35, -0.15 ),
-
-                }
-
-            end,
-            BehaveUpdateMotion = function( self, data )
-                if self.IsSeeEnemy and IsValid( self:GetEnemy() ) and self:GetEnemy().isTerminatorHunterKiller then
-                    self.PreventShooting = nil
-
-                end
-
-                local myPos = self:GetPos()
-                local canWep, potentialWep = self:canGetWeapon()
-
-                local enemysLastPos = self.EnemyLastPos
-                local requiredTarget = data.requiredTarget
-                local preferredPos = requiredTarget or enemysLastPos
-
-                if not self.IsSeeEnemy then
-                    if data.bestPosSoFar and ( CurTime() % 10 ) < 5 then
-                        self:justLookAt( data.bestPosSoFar )
-
-                    else
-                        self:justLookAt( preferredPos )
+                        local score = terminator_Extras.PerchScore( {
+                            pos = checkPos,
+                            from = myPos,
+                            target = requiredTarget,
+                            filter = self,
+                            distanceWeight = data.distanceWeight,
+                            nookDirections = data.nookOverrideDirections,
+                        } )
+                        data.scoredPerchables[ score ] = checkPos
 
                     end
-                    self.lastShootingType = "perch_looking"
 
-                end
+                    local oldPathThink = data.oldPathThink or 0
+                    if CurTime() == oldPathThink then continue end
+                    data.oldPathThink = CurTime()
 
-                if canWep and self:getTheWeapon( "movement_perch", potentialWep, "movement_perch" ) then
-                    return
+                    local bestPosScore = table.maxn( data.scoredPerchables )
+                    if not bestPosScore then continue end
 
-                elseif data.requiredTarget and self:interceptIfWeCan( "movement_perch", data ) then
-                    return
+                    local bestPos = data.scoredPerchables[ bestPosScore ]
+                    if not bestPos then continue end
 
-                elseif self.IsSeeEnemy and IsValid( self:GetEnemy() ) and not ( requiredTarget and self.EnemyLastPos:Distance( requiredTarget ) < data.perchRadius / 2 and self.DistToEnemy > self.DuelEnemyDist ) then
-                    self:EnemyAcquired( "movement_perch" )
+                    data.bestPosSoFar = bestPos
+                    local earlyQuit = data.earlyQuitIfSeen and self.IsSeeEnemy
+                    coroutine_yield()
 
-                elseif self:validSoundHint() and not data.requiredTarget then
-                    self:TaskComplete( "movement_perch" )
-                    self:StartTask( "movement_followsound", { Sound = self.lastHeardSoundHint }, "i heard something" )
+                    if data.lastPerchSortedPos ~= bestPos and data.nextPerchSort < CurTime() then
+                        data.lastPerchSortedPos = bestPos
+                        data.nextPerchSort = CurTime() + 5
+                        local centers = {}
+                        local distToSqrInternal = distToSqr
+                        for _, area in ipairs( data.potentialPerchables ) do
+                            if IsValid( area ) then
+                                centers[area] = area:GetCenter()
 
-                elseif #data.potentialPerchables >= 1 then
-                    for _ = 1, 2 do
-                        if #data.potentialPerchables == 0 then break end
-                        local perchableArea = table.remove( data.potentialPerchables, 1 )
-                        if not IsValid( perchableArea ) then continue end
-                        local checkPositions = terminator_Extras.GetUsefulAreaPerchPositions( perchableArea )
-
-                        if preferredPos and #checkPositions > 1 then
-                            local bestDist = math.huge
-                            local bestPos
-                            for _, checkPos in ipairs( checkPositions ) do
-                                local dist = checkPos:DistToSqr( preferredPos )
-                                if dist < bestDist then
-                                    bestDist = dist
-                                    bestPos = checkPos
-
-                                end
-                            end
-                            if bestPos then
-                                --debugoverlay.Cross( bestPos, 10, 20, color_white, true )
-                                checkPositions = { bestPos }
+                            else
+                                return
 
                             end
                         end
+                        table.sort( data.potentialPerchables, function( a, b ) -- sort ents by distance to me 
+                            local ADist = distToSqrInternal( centers[a], bestPos )
+                            local BDist = distToSqrInternal( centers[b], bestPos )
+                            return ADist < BDist
 
-                        for _, checkPos in ipairs( checkPositions ) do
-                            coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
-                            checkPos = checkPos + plus25Z
-                            local dat = {
-                                start = checkPos,
-                                endpos = checkPos + negativeFiveHundredZ,
-                                mask = MASK_SOLID
-                            }
+                        end )
+                    end
 
-                            local trace = util.TraceLine( dat )
-                            local flooredPos = trace.HitPos
-                            checkPos = flooredPos + plus25Z
+                    if self:GetRangeTo( bestPos ) > 75 then
+                        local nextPath = data.nextPath or 0
 
-                            local score = terminator_Extras.PerchScore( {
-                                pos = checkPos,
-                                from = myPos,
-                                target = requiredTarget,
-                                filter = self,
-                                distanceWeight = data.distanceWeight,
-                                nookDirections = data.nookOverrideDirections,
-                            } )
-                            data.scoredPerchables[ score ] = checkPos
+                        if nextPath < CurTime() and self:primaryPathInvalidOrOutdated( bestPos ) then
+                            data.nextPath = CurTime() + 1
+                            self:SetupPathShell( bestPos )
+
+                        elseif self:PathIsValid() then
+                            self:ControlPath2()
 
                         end
+                    elseif self:IsOnGround() and ( earlyQuit or table.Count( data.scoredPerchables ) > #data.potentialPerchables * 0.15 ) then
+                        local myShoot = self:GetShootPos()
+                        local nookScore = terminator_Extras.GetNookScore( myShoot, 6000, data.nookOverrideDirections )
 
-                        local oldPathThink = data.oldPathThink or 0
-                        if CurTime() == oldPathThink then continue end
-                        data.oldPathThink = CurTime()
-
-                        local bestPosScore = table.maxn( data.scoredPerchables )
-                        if not bestPosScore then continue end
-
-                        local bestPos = data.scoredPerchables[ bestPosScore ]
-                        if not bestPos then continue end
-
-                        data.bestPosSoFar = bestPos
-                        local earlyQuit = data.earlyQuitIfSeen and self.IsSeeEnemy
-                        coroutine_yield()
-
-                        if data.lastPerchSortedPos ~= bestPos and data.nextPerchSort < CurTime() then
-                            data.lastPerchSortedPos = bestPos
-                            data.nextPerchSort = CurTime() + 5
-                            local centers = {}
-                            local distToSqrInternal = distToSqr
-                            for _, area in ipairs( data.potentialPerchables ) do
-                                if IsValid( area ) then
-                                    centers[area] = area:GetCenter()
-
-                                else
-                                    return
-
-                                end
-                            end
-                            table.sort( data.potentialPerchables, function( a, b ) -- sort ents by distance to me 
-                                local ADist = distToSqrInternal( centers[a], bestPos )
-                                local BDist = distToSqrInternal( centers[b], bestPos )
-                                return ADist < BDist
-
-                            end )
-                        end
-
-                        if self:GetRangeTo( bestPos ) > 75 then
-                            local nextPath = data.nextPath or 0
-
-                            if nextPath < CurTime() and self:primaryPathInvalidOrOutdated( bestPos ) then
-                                data.nextPath = CurTime() + 1
-                                self:SetupPathShell( bestPos )
-
-                            elseif self:PathIsValid() then
-                                self:ControlPath2()
-
-                            end
-                        elseif self:IsOnGround() and ( earlyQuit or table.Count( data.scoredPerchables ) > #data.potentialPerchables * 0.15 ) then
-                            local myShoot = self:GetShootPos()
-                            local nookScore = terminator_Extras.GetNookScore( myShoot, 6000, data.nookOverrideDirections )
-
-                            if requiredTarget then
-                                local _, canSeeTr = terminator_Extras.PosCanSeeComplex( myShoot, requiredTarget, self )
-                                local hitNearby = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( requiredTarget ), 150 )
-                                if hitNearby and ( earlyQuit or nookScore >= 3.25 ) then
-                                    data.potentialPerchables = {}
-                                    return
-
-                                end
-                            end
-                            if nookScore >= 2.5 then
+                        if requiredTarget then
+                            local _, canSeeTr = terminator_Extras.PosCanSeeComplex( myShoot, requiredTarget, self )
+                            local hitNearby = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( requiredTarget ), 150 )
+                            if hitNearby and ( earlyQuit or nookScore >= 3.25 ) then
                                 data.potentialPerchables = {}
                                 return
 
                             end
                         end
-                    end
-                elseif not data.bestPos then
-                    data.bestPosScore = table.maxn( data.scoredPerchables )
-                    data.bestPos = data.scoredPerchables[ data.bestPosScore ]
-
-                    if data.requiredTarget and data.bestPos then
-                        local _, canSeeTr = terminator_Extras.PosCanSeeComplex( data.bestPos, data.requiredTarget, self )
-                        local canSee = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( data.requiredTarget ), 200 )
-                        local targetsNav = terminator_Extras.getNearestNav( data.requiredTarget )
-                        if not canSee and IsValid( targetsNav ) then
-                            local areas = { targetsNav }
-                            terminator_Extras.tableAdd( areas, targetsNav:GetAdjacentAreas() )
-                            for _, area in ipairs( areas ) do
-                                if area:IsVisible( data.bestPos ) then
-                                    canSee = true
-                                    break
-
-                                end
-                            end
-
-                            -- if not reachable, we hard bail
-                            if not self:areaIsReachable( targetsNav ) then
-                                self:TaskFail( "movement_perch" )
-                                self:StartTask( "movement_inertia", nil, "i couldnt get to a spot that sees what i want" )
-                                return
-
-                            end
-                        end
-                        if not canSee then
-                            self:TaskFail( "movement_perch" )
-                            self:StartTask( "movement_approachlastseen", nil, "i couldnt find a spot that sees what i want" )
+                        if nookScore >= 2.5 then
+                            data.potentialPerchables = {}
                             return
 
                         end
-                    elseif not data.bestPos then
-                        self:TaskFail( "movement_perch" )
-                        self:StartTask( "movement_approachlastseen", nil, "i couldnt find a good spot" )
-
-                    end
-                    --debugoverlay.Text( data.bestPos, "a" .. data.bestPosScore, 10, false )
-
-                else
-                    local distToThere = myPos:Distance( data.bestPos )
-                    if distToThere < 200 then
-                        self.overrideCrouch = CurTime() + 0.5
-
-                    end
-                    if self:primaryPathInvalidOrOutdated( data.bestPos ) then
-                        self:SetupPathShell( data.bestPos )
-                        self.forcedShouldWalk = CurTime() + 1
-
-                    end
-                    local result = self:ControlPath2( not self.IsSeeEnemy )
-                    if result == true or distToThere < 50 then
-                        self:TaskComplete( "movement_perch" )
-                        self:StartTask( "movement_camp", nil, "i got to my camping spot" )
-
                     end
                 end
-            end,
-            ShouldRun = function( self, data )
-                local closeDist = self.RunSpeed * 0.75
-                local closeToTheEnd = SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), closeDist )
-                if closeToTheEnd then return false end
+            elseif not data.bestPos then
+                data.bestPosScore = table.maxn( data.scoredPerchables )
+                data.bestPos = data.scoredPerchables[ data.bestPosScore ]
 
-                return self:canDoRun()
+                if data.requiredTarget and data.bestPos then
+                    local _, canSeeTr = terminator_Extras.PosCanSeeComplex( data.bestPos, data.requiredTarget, self )
+                    local canSee = SqrDistLessThan( canSeeTr.HitPos:DistToSqr( data.requiredTarget ), 200 )
+                    local targetsNav = terminator_Extras.getNearestNav( data.requiredTarget )
+                    if not canSee and IsValid( targetsNav ) then
+                        local areas = { targetsNav }
+                        terminator_Extras.tableAdd( areas, targetsNav:GetAdjacentAreas() )
+                        for _, area in ipairs( areas ) do
+                            if area:IsVisible( data.bestPos ) then
+                                canSee = true
+                                break
 
-            end,
-            ShouldWalk = function( self, data )
-                local closeDist = self.RunSpeed * 0.75
-                local closeToTheEnd = SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), closeDist )
-                if closeToTheEnd then return true end
+                            end
+                        end
 
-                return self:shouldDoWalk()
-
-            end,
-        },
-        -- close in on an enemy someone on our .isTerminatorHunterChummy "team" spotted
-        -- lots of flanking and checks to make sure bots come in from all angles
-        ["movement_intercept"] = {
-            OnStart = function( self, data )
-                if not self.isUnstucking then
-                    self:InvalidatePath( "intercepting enemy, killing old path" )
-                end
-                data.gaveItAChanceTime = CurTime() + 4
-                data.time = CurTime() + math.Rand( 0.01, 0.2 )
-            end,
-            BehaveUpdateMotion = function( self, data )
-                if data.time and data.time > CurTime() then return end
-
-                local lastInterceptPos              = self.lastInterceptPos
-                local lastInterceptDir              = self.lastInterceptDir or vec_zero
-                local lastInterceptDist2            = data.lastInterceptDistance2 or 0
-
-                local nextPath = data.nextPath or 0
-                if lastInterceptPos and nextPath < CurTime() then
-                    data.nextPath = CurTime() + 0.4
-                    local lastInterceptPosOffsetted = lastInterceptPos + Vector( 0, 0, 20 )
-
-                    local predictedRelativeEnd = ( lastInterceptDir * math.random( 2500, 3500 ) )
-                    local predictedTraceStart = lastInterceptPosOffsetted + ( lastInterceptDir * 100 )
-                    local predictionTr = util.QuickTrace( predictedTraceStart, predictedRelativeEnd, nil )
-                    -- in wall
-                    if predictionTr.StartSolid or predictionTr.Entity:IsPlayer() then goto terminatorInterceptNewPathFail end
-                    local predictedPos = predictionTr.HitPos
-
-                    --debugoverlay.Line( predictedTraceStart, predictedPos, 20, Color( 255,255,255 ), true )
-                    -- bring it down to the the ground
-                    local floorTraceDat = {
-                        start = predictedPos,
-                        endpos = predictedPos + Vector( 0, 0, -2000 ),
-                    }
-                    local flooredTr = util.TraceLine( floorTraceDat )
-                    local predictedPosOnSamePlane = flooredTr.HitPos.z > ( predictedPos.z - self.loco:GetMaxJumpHeight() )
-
-                    -- limit silly behaviour where enemy is on a rooftop, and bots path to the streets below
-                    -- don't remove entirely because the enemy could jump down there yknow 
-                    if predictedPosOnSamePlane or ( flooredTr.Hit and math.random( 0, 100 ) < 25 ) then
-                        predictedPos = flooredTr.HitPos
-
-                    else
-                        predictedPos = lastInterceptPosOffsetted
-
-                    end
-
-                    -- first proper check
-                    if not self:primaryPathInvalidOrOutdated( predictedPos ) then goto terminatorInterceptNewPathFail end
-
-                    local currDist2 = predictedPos:DistToSqr( lastInterceptPosOffsetted )
-                    -- end here if this would place us closer to the enemy vs last time, we want to be far from the enemy if we can!
-                    if SqrDistGreaterThan( lastInterceptDist2, currDist2 + 50 ) then goto terminatorInterceptNewPathFail end
-
-                    self:InvalidatePath( "new intercept path time" )
-
-                    local gotoResult = terminator_Extras.getNearestPosOnNav( predictedPos )
-                    -- unreachable areas
-                    local reachable = self:areaIsReachable( gotoResult.area )
-                    if not reachable then
-                        self.interceptPeekTowardsEnemy  = nil
-                        self.lastInterceptTime          = nil
-                        self.lastInterceptPos           = nil
-
-                        data.Unreachable = true
-                        return
-
-                    end
-
-                    local flankAroundPos = lastInterceptPosOffsetted
-                    local flankBubble
-
-                    local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
-                    -- BOX THEM IN BOX THEM IN
-                    if otherHuntersHalfwayPoint then
-                        flankAroundPos = otherHuntersHalfwayPoint
-                        flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
-
-                    end
-
-                    local flankResult = terminator_Extras.getNearestPosOnNav( flankAroundPos )
-                    coroutine_yield()
-
-                    --debugoverlay.Cross( interceptResult.pos, 100, 5, color_white, true )
-
-                    if IsValid( flankResult.area ) then
-                        self:SetupFlankingPath( gotoResult.pos, flankResult.area, flankBubble )
-                        coroutine_yield()
-                        if self:primaryPathIsValid() then
-                            data.lastInterceptDistance2 = currDist2
+                        -- if not reachable, we hard bail
+                        if not self:areaIsReachable( targetsNav ) then
+                            self:TaskFail( "movement_perch" )
+                            self:StartTask( "movement_inertia", nil, "i couldnt get to a spot that sees what i want" )
+                            return
 
                         end
                     end
-
-                    -- flank failed, normal path!
-                    if not self:primaryPathIsValid() then
-                        self:SetupPathShell( gotoResult.pos )
-                        coroutine_yield()
-
-                    end
-                    if not self:primaryPathIsValid() then
-                        data.Unreachable = true
-                        self.interceptPeekTowardsEnemy  = nil
-                        self.lastInterceptTime          = nil
-                        self.lastInterceptPos           = nil
+                    if not canSee then
+                        self:TaskFail( "movement_perch" )
+                        self:StartTask( "movement_approachlastseen", nil, "i couldnt find a spot that sees what i want" )
                         return
 
-                    else
+                    end
+                elseif not data.bestPos then
+                    self:TaskFail( "movement_perch" )
+                    self:StartTask( "movement_approachlastseen", nil, "i couldnt find a good spot" )
+
+                end
+                --debugoverlay.Text( data.bestPos, "a" .. data.bestPosScore, 10, false )
+
+            else
+                local distToThere = myPos:Distance( data.bestPos )
+                if distToThere < 200 then
+                    self.overrideCrouch = CurTime() + 0.5
+
+                end
+                if self:primaryPathInvalidOrOutdated( data.bestPos ) then
+                    self:SetupPathShell( data.bestPos )
+                    self.forcedShouldWalk = CurTime() + 1
+
+                end
+                local result = self:ControlPath2( not self.IsSeeEnemy )
+                if result == true or distToThere < 50 then
+                    self:TaskComplete( "movement_perch" )
+                    self:StartTask( "movement_camp", nil, "i got to my camping spot" )
+
+                end
+            end
+        end,
+        ShouldRun = function( self, data )
+            local closeDist = self.RunSpeed * 0.75
+            local closeToTheEnd = SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), closeDist )
+            if closeToTheEnd then return false end
+
+            return self:canDoRun()
+
+        end,
+        ShouldWalk = function( self, data )
+            local closeDist = self.RunSpeed * 0.75
+            local closeToTheEnd = SqrDistLessThan( self:GetPos():DistToSqr( self:GetPath():GetEnd() ), closeDist )
+            if closeToTheEnd then return true end
+
+            return self:shouldDoWalk()
+
+        end,
+    },
+    -- close in on an enemy someone on our .isTerminatorHunterChummy "team" spotted
+    -- lots of flanking and checks to make sure bots come in from all angles
+    ["movement_intercept"] = {
+        OnStart = function( self, data )
+            if not self.isUnstucking then
+                self:InvalidatePath( "intercepting enemy, killing old path" )
+            end
+            data.gaveItAChanceTime = CurTime() + 4
+            data.time = CurTime() + math.Rand( 0.01, 0.2 )
+        end,
+        BehaveUpdateMotion = function( self, data )
+            if data.time and data.time > CurTime() then return end
+
+            local lastInterceptPos              = self.lastInterceptPos
+            local lastInterceptDir              = self.lastInterceptDir or vec_zero
+            local lastInterceptDist2            = data.lastInterceptDistance2 or 0
+
+            local nextPath = data.nextPath or 0
+            if lastInterceptPos and nextPath < CurTime() then
+                data.nextPath = CurTime() + 0.4
+                local lastInterceptPosOffsetted = lastInterceptPos + Vector( 0, 0, 20 )
+
+                local predictedRelativeEnd = ( lastInterceptDir * math.random( 2500, 3500 ) )
+                local predictedTraceStart = lastInterceptPosOffsetted + ( lastInterceptDir * 100 )
+                local predictionTr = util.QuickTrace( predictedTraceStart, predictedRelativeEnd, nil )
+                -- in wall
+                if predictionTr.StartSolid or predictionTr.Entity:IsPlayer() then goto terminatorInterceptNewPathFail end
+                local predictedPos = predictionTr.HitPos
+
+                --debugoverlay.Line( predictedTraceStart, predictedPos, 20, Color( 255,255,255 ), true )
+                -- bring it down to the the ground
+                local floorTraceDat = {
+                    start = predictedPos,
+                    endpos = predictedPos + Vector( 0, 0, -2000 ),
+                }
+                local flooredTr = util.TraceLine( floorTraceDat )
+                local predictedPosOnSamePlane = flooredTr.HitPos.z > ( predictedPos.z - self.loco:GetMaxJumpHeight() )
+
+                -- limit silly behaviour where enemy is on a rooftop, and bots path to the streets below
+                -- don't remove entirely because the enemy could jump down there yknow 
+                if predictedPosOnSamePlane or ( flooredTr.Hit and math.random( 0, 100 ) < 25 ) then
+                    predictedPos = flooredTr.HitPos
+
+                else
+                    predictedPos = lastInterceptPosOffsetted
+
+                end
+
+                -- first proper check
+                if not self:primaryPathInvalidOrOutdated( predictedPos ) then goto terminatorInterceptNewPathFail end
+
+                local currDist2 = predictedPos:DistToSqr( lastInterceptPosOffsetted )
+                -- end here if this would place us closer to the enemy vs last time, we want to be far from the enemy if we can!
+                if SqrDistGreaterThan( lastInterceptDist2, currDist2 + 50 ) then goto terminatorInterceptNewPathFail end
+
+                self:InvalidatePath( "new intercept path time" )
+
+                local gotoResult = terminator_Extras.getNearestPosOnNav( predictedPos )
+                -- unreachable areas
+                local reachable = self:areaIsReachable( gotoResult.area )
+                if not reachable then
+                    self.interceptPeekTowardsEnemy  = nil
+                    self.lastInterceptTime          = nil
+                    self.lastInterceptPos           = nil
+
+                    data.Unreachable = true
+                    return
+
+                end
+
+                local flankAroundPos = lastInterceptPosOffsetted
+                local flankBubble
+
+                local otherHuntersHalfwayPoint = self:GetOtherHuntersProbableEntrance()
+                -- BOX THEM IN BOX THEM IN
+                if otherHuntersHalfwayPoint then
+                    flankAroundPos = otherHuntersHalfwayPoint
+                    flankBubble = self:GetPos():Distance( otherHuntersHalfwayPoint ) * 0.7
+
+                end
+
+                local flankResult = terminator_Extras.getNearestPosOnNav( flankAroundPos )
+                coroutine_yield()
+
+                --debugoverlay.Cross( interceptResult.pos, 100, 5, color_white, true )
+
+                if IsValid( flankResult.area ) then
+                    self:SetupFlankingPath( gotoResult.pos, flankResult.area, flankBubble )
+                    coroutine_yield()
+                    if self:primaryPathIsValid() then
                         data.lastInterceptDistance2 = currDist2
 
                     end
+                end
+
+                -- flank failed, normal path!
+                if not self:primaryPathIsValid() then
+                    self:SetupPathShell( gotoResult.pos )
+                    coroutine_yield()
 
                 end
-                ::terminatorInterceptNewPathFail::
-
-                if not lastInterceptPos and not self:primaryPathIsValid() then
-                    self:TaskFail( "movement_intercept" )
-                    self:StartTask( "movement_handler", nil, "nothing to intercept!" )
+                if not self:primaryPathIsValid() then
+                    data.Unreachable = true
+                    self.interceptPeekTowardsEnemy  = nil
+                    self.lastInterceptTime          = nil
+                    self.lastInterceptPos           = nil
                     return
 
+                else
+                    data.lastInterceptDistance2 = currDist2
+
                 end
 
-                local myPos = self:GetPos()
-                local path = self:GetPath()
-                local pathIsMostlyDone = self:primaryPathIsValid( path ) and SqrDistLessThan( myPos:DistToSqr( path:GetEnd() ), self:MyPathLength( path ) / 2 )
+            end
+            ::terminatorInterceptNewPathFail::
 
-                local result = self:ControlPath2( not self.IsSeeEnemy )
-                local canWep, potentialWep = self:canGetWeapon()
-                if self.PreventShooting and ( self:inSeriousDanger() or self:getLostHealth() > 1 or self:IsReallyAngry() ) then
-                    self.PreventShooting = nil
-                -- get WEAP
-                elseif canWep and self:getTheWeapon( "movement_intercept", potentialWep, "movement_intercept" ) then
-                    return
-                elseif data.Unreachable then
-                    --print( "unreach" )
-                    self:TaskFail( "movement_intercept" )
-                    self:GetTheBestWeapon()
+            if not lastInterceptPos and not self:primaryPathIsValid() then
+                self:TaskFail( "movement_intercept" )
+                self:StartTask( "movement_handler", nil, "nothing to intercept!" )
+                return
 
-                    local target = lastInterceptPos or self.EnemyLastPos
-                    self:StartTask( "movement_perch", { requiredTarget = target, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( target ) * 1.5, distanceWeight = 0.01 }, "i cant reach ya, time to snipe!" )
+            end
 
-                elseif self.IsSeeEnemy and ( pathIsMostlyDone or self:inSeriousDanger() ) then
-                    self:EnemyAcquired( "movement_intercept" )
-                elseif pathIsMostlyDone and self:WeaponIsPlacable( self:GetWeapon() ) then
-                    self:TaskComplete( "movement_intercept" )
-                    self:StartTask( "movement_placeweapon", nil, "i can place my wep and im almost at the intercept!" )
-                elseif result then
-                    self:TaskComplete( "movement_intercept" )
-                    self:StartTask( "movement_approachlastseen", { pos = self.lastInterceptPos }, "i got to the intercept" )
-                end
-            end,
-            OnComplete = function( self, data )
-            end,
-            ShouldRun = function( self, data )
-                return self:canDoRun()
-            end,
-            ShouldWalk = function( self, data )
-                return self:shouldDoWalk()
-            end,
-        },
-    }
-end
+            local myPos = self:GetPos()
+            local path = self:GetPath()
+            local pathIsMostlyDone = self:primaryPathIsValid( path ) and SqrDistLessThan( myPos:DistToSqr( path:GetEnd() ), self:MyPathLength( path ) / 2 )
+
+            local result = self:ControlPath2( not self.IsSeeEnemy )
+            local canWep, potentialWep = self:canGetWeapon()
+            if self.PreventShooting and ( self:inSeriousDanger() or self:getLostHealth() > 1 or self:IsReallyAngry() ) then
+                self.PreventShooting = nil
+            -- get WEAP
+            elseif canWep and self:getTheWeapon( "movement_intercept", potentialWep, "movement_intercept" ) then
+                return
+            elseif data.Unreachable then
+                --print( "unreach" )
+                self:TaskFail( "movement_intercept" )
+                self:GetTheBestWeapon()
+
+                local target = lastInterceptPos or self.EnemyLastPos
+                self:StartTask( "movement_perch", { requiredTarget = target, earlyQuitIfSeen = true, perchRadius = self:GetRangeTo( target ) * 1.5, distanceWeight = 0.01 }, "i cant reach ya, time to snipe!" )
+
+            elseif self.IsSeeEnemy and ( pathIsMostlyDone or self:inSeriousDanger() ) then
+                self:EnemyAcquired( "movement_intercept" )
+            elseif pathIsMostlyDone and self:WeaponIsPlacable( self:GetWeapon() ) then
+                self:TaskComplete( "movement_intercept" )
+                self:StartTask( "movement_placeweapon", nil, "i can place my wep and im almost at the intercept!" )
+            elseif result then
+                self:TaskComplete( "movement_intercept" )
+                self:StartTask( "movement_approachlastseen", { pos = self.lastInterceptPos }, "i got to the intercept" )
+            end
+        end,
+        OnComplete = function( self, data )
+        end,
+        ShouldRun = function( self, data )
+            return self:canDoRun()
+        end,
+        ShouldWalk = function( self, data )
+            return self:shouldDoWalk()
+        end,
+    },
+}

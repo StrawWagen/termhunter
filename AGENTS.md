@@ -10,10 +10,10 @@ Usually in the user's own addon, not this repo. README.md documents what bots bu
 - Animations: "Overriding Animations".
 - Visuals stuck onto things: "ENT.MyExtraModels". It works on any entity, not just nextbots.
 - Class behaviour: "ENT.MyClassTask System". Attacks and actions: "ENT.MySpecialActions System".
-- Custom brains: "ENT:DoCustomTasks", then "Finding a spot nearby" and "Looping over navareas".
+- Custom brains, or changing who a bot fights: "ENT.MyTasks", then "Finding a spot nearby" and "Looping over navareas".
 - Perf debugging: the `term_debug_` convars, under "Convars".
 
-Building a custom brain? Read THE_SLOP_HOLE.md, "AI-written PRs" and "Hot loops", first. They apply to a brain as much as to the base.
+Building a custom brain? Read THE_SLOP_HOLE.md, "AI-written PRs", "Tasks", "Taking over who it fights" and "Hot loops", first. They apply to a brain as much as to the base.
 
 ## Changing the base itself
 
