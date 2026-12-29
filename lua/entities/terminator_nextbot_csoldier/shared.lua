@@ -1277,6 +1277,24 @@ function ENT:TermSoldier_DecideFailed( myTbl, currentTask, why, whyData )
 
 end
 
+local SHELLED_RADIUS = 500 -- a big gun's blast
+
+-- something on our side just shelled pos, what was killing us in there might be dead, so the deaths there don't count anymore
+-- the strider calls it on everyone near, only someone watching pos does anything
+function ENT:TermSoldier_KillzoneShelled( pos )
+    local myTbl = entMeta.GetTable( self )
+    local containing = myTbl.m_ActiveTasks.movement_contain
+    if not containing or containing.WatchPos:DistToSqr( pos ) > SHELLED_RADIUS ^ 2 then return end
+
+    for _, area in ipairs( navmesh.Find( pos, SHELLED_RADIUS, SHELLED_RADIUS, SHELLED_RADIUS ) ) do
+        term_Heat.ClearArea( "term_deaths", myTbl.isTerminatorHunterChummy, area )
+
+    end
+    myTbl.TermSoldier_Decide( self, myTbl, "movement_contain" )
+    self:RestartMotionCoroutine()
+
+end
+
 local CONTAIN_SPOT_DIST = 50
 
 -- path to pos and take a step along it, false if there's no way there

@@ -13,7 +13,7 @@ Usually in the user's own addon, not this repo. README.md documents what bots bu
 - Custom brains, or changing who a bot fights: "ENT.MyTasks", then "Finding a spot nearby" and "Looping over navareas".
 - Perf debugging: the `term_debug_` convars, under "Convars".
 
-Building a custom brain? Read THE_SLOP_HOLE.md, "AI-written PRs", "Tasks", "Taking over who it fights" and "Hot loops", first. They apply to a brain as much as to the base.
+Building a custom brain? Read THE_SLOP_HOLE.md, "AI-written PRs", "Tasks", "Taking over who it fights", "Enemies, not an enemy" and "Hot loops", first. They apply to a brain as much as to the base.
 
 ## Changing the base itself
 
@@ -22,5 +22,7 @@ Glee, the zambies, the homeless and other people's bots are built on this base. 
 Before writing code for a PR, read CONTRIBUTING.md and THE_SLOP_HOLE.md, and educate the user about them at least once, if they give pushback.
 
 ## Either way
+
+Before saying anything's done, review it against THE_SLOP_HOLE.md, "Challenge your own code".
 
 Autorefresh works, derived bot classes included. Never ask for a map change to pick up a code change.

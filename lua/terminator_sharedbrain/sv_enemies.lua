@@ -7,7 +7,7 @@
 --
 -- a base says how it does each of these, under its include
 --   ENT:EnemyCandidates( myTbl ), everyone worth looking at, ENT:TERM_GetRelationship( myTbl, ent ), how it feels about them
---   ENT:GetShootPos(), where it looks from, ENT:EntShootPos( ent ), where it aims at ent
+--   ENT:GetShootPos(), where it looks from, ENT:GetEyeAngles(), which way, where its body faces unless it says, ENT:EntShootPos( ent ), where it aims at ent
 --   ENT.MaxSeeEnemyDistance, ForgetEnemyTime, CloseEnemyDistance, Term_FOV
 --   ENT.SeesFarPlayers = true -- with nobody to fight it looks for players past MaxSeeEnemyDistance too
 --   ENT.GivesUpOnEnemies = true -- unseen for ForgetEnemyTime, it stops fighting them, a terminator never does
@@ -206,6 +206,20 @@ function methods:IsBeyondFog( dist )
     end
     if not fogRange then return end
     return dist > fogRange
+
+end
+
+--[[------------------------------------
+    Name: ENT:GetEyeAngles
+    Desc: Which way it's looking, its body's angles, with its aim's pitch if it aims apart from its body, as a terminator does.
+        The client's is in terminator_nextbot_base's shared.lua, smoothed for whoever's driving it.
+    Ret1: Angle |
+--]]------------------------------------
+function methods:GetEyeAngles()
+    local ang = entMeta.GetAngles( self )
+    local getAimPitch = entMeta.GetTable( self ).GetAimPitch
+    if getAimPitch then ang.p = getAimPitch( self ) end
+    return ang
 
 end
 
@@ -697,19 +711,21 @@ end
     Name: ENT:ThreatNear
     Desc: How dangerous everyone it knows of near pos is, together, each one's ENT:ThreatOf, less the further out they are, none at radius.
         Three stood together is nearly 3, three spread out isn't.
-        Only who it's seen in the last few seconds, someone it hasn't can still surprise it.
+        Only who it's seen lately, someone it hasn't can still surprise it.
     Arg1: Vector | pos |
     Arg2: number | radius |
     Arg3: Entity or nil | ignore | Leave them out, eg its enemy, for only who's round them.
+    Arg4: number or nil | seenWithin | Seen this many seconds ago or less, 5 by default. Something that keeps its distance wants longer, a squad behind a wall's still there.
     Ret1: number | 0 with nobody there.
 --]]------------------------------------
-function methods:ThreatNear( pos, radius, ignore )
+function methods:ThreatNear( pos, radius, ignore, seenWithin )
+    seenWithin = seenWithin or seenWithinSeconds
     local myTbl = entMeta.GetTable( self )
     local cur = CurTime()
     local threat = 0
     for ent, memory in pairs( myTbl.m_EnemiesMemory ) do
         if ent == ignore or not IsValid( ent ) then continue end
-        if cur - memory.lastupdate > seenWithinSeconds then continue end
+        if cur - memory.lastupdate > seenWithin then continue end
 
         local dist = vecMeta.Distance( memory.pos, pos )
         if dist >= radius then continue end

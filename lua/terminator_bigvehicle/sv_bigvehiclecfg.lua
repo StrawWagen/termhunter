@@ -49,6 +49,30 @@ define( "RouteWalk", {
     flagCosts = { 2, 10 },
 } )
 
+-- guessing where someone went inside, see sv_interior.lua
+define( "Interior", {
+    sliceSeconds = 0.001, -- a tick, each body looking for someone
+    mostCells = 3000, -- outdoors it'd never stop, each is a foothold, 35 across
+    headStartSeconds = 1.5, -- they got out of sight somehow, after that they'd have been seen crossing anywhere it's looking at
+    runSpeed = 300, -- how fast they'd get about in there
+    lostAgainWithin = 100, -- of somewhere it knows, seen and lost there again, it goes on with what it's worked out
+    refillShare = 0.1, -- of that, a cell it's looked in fills back up from the ones beside it
+    lookEverySeconds = 0.3, -- every cell's looked at again this often
+    lookForTries = 6, -- cells it traces to from one spot, likeliest first, before that spot sees nothing
+    -- each lookout looks out this many ways round, at each of these degrees up
+    peekWays = 24, -- a window's narrow, across a room 16 went either side of it
+    peekPitches = { 8, 22, 42 },
+    peekDistance = 3000, -- it's seen from no further than this
+    peekLeast = 400, -- a line shorter than this never got outside
+    peekOuts = { 450, 700, 1000, 1500, 2200 }, -- how far out along one's worth looking in from, see interior.PeekSpots
+    peekLookouts = 60, -- the likeliest, how many it finds spots for at once, a few rooms' worth is only ever one side of a house
+    strikeWithin = 150, -- this near a spot that didn't see in, neither will this one
+    -- a gunshot, the cells this near it count for this many, back to 1 over this long
+    heardWithin = 250,
+    heardLikely = 4,
+    heardSeconds = 10,
+} )
+
 -- how much it costs the server
 define( "Cost", {
     buildSecondsPerTick = 0.003, -- building footholds, shared by every body

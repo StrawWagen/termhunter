@@ -40,6 +40,8 @@ local flagColors = {
         reachedGoal, reachedPoint, functions, optional, a body that stands off what holds it measures closeness its own way, see Pathfinders.
         legSpeed, function( ent, from, to ), optional, how fast the body'd go along a stretch, see LegSpeed in Pathfinders.
         onPathStuck, function( ent ), optional, the body's getting nowhere, see OnPathStuck in Pathfinders.
+        costs, function( ent ), optional, the body's own extra cost per chunk, { [chunkKey] = extra }, as routes.Route's, asked once a build.
+            Eg somewhere another one like it is standing. A flag's is added on top. A fresh table, it's changed.
         cfg, table, optional, the follower's numbers that differ, see Paths.Defaults.
     @param pathfinder table or nil, one New made before, refilled in place, so a save reaches bodies already out
     @return table, the pathfinder, hand it to Paths.Init
@@ -51,9 +53,10 @@ function routePathfinder.New( name, args, pathfinder )
     -- the same cfg table, Paths.Init gave it the defaults
     terminator_Extras.TuningTable( pathfinder, "cfg", args.cfg or {} )
 
-    function pathfinder.Build( _, from, to, flags, stillWanted )
-        local costs = {}
-        for key, flag in pairs( flags ) do costs[key] = walkCfg.flagCosts[flag.tier] end
+    local costsFor = args.costs
+    function pathfinder.Build( ent, from, to, flags, stillWanted )
+        local costs = costsFor and costsFor( ent ) or {}
+        for key, flag in pairs( flags ) do costs[key] = ( costs[key] or 0 ) + walkCfg.flagCosts[flag.tier] end
         return routes.Route( name, from, to, costs, stillWanted )
 
     end

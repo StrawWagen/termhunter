@@ -72,24 +72,25 @@ AddNetworkVar("Vector",0,"ViewOffset") -- shootpos offset from bot's origin
 AddNetworkVar("Vector",1,"CrouchViewOffset")
 AddNetworkVar("Vector",2,"ControlCameraOffset") -- offset of camera when player controls bot
 
---[[------------------------------------
-    Name: NEXTBOT:GetEyeAngles
-    Desc: Returns where bot looks.
-    Arg1: 
-    Ret1: Angle | Eye angles.
---]]------------------------------------
-function ENT:GetEyeAngles()
-    local pitch = self:GetAimPitch()
-    if CLIENT then
+if CLIENT then
+    --[[------------------------------------
+        Name: NEXTBOT:GetEyeAngles
+        Desc: Returns where bot looks.
+            The server's is the enemies hemisphere's, see terminator_sharedbrain/sv_enemies.lua
+        Arg1: 
+        Ret1: Angle | Eye angles.
+    --]]------------------------------------
+    function ENT:GetEyeAngles()
+        local pitch = self:GetAimPitch()
         local oldPitch = self.m_OldPitch or pitch
         pitch = Lerp( 0.1, oldPitch, pitch ) -- lerp ugly jerky crosshair when driving bot
         self.m_OldPitch = pitch
 
-    end
-    local ang = self:GetAngles()
-    ang.p = pitch
+        local ang = self:GetAngles()
+        ang.p = pitch
 
-    return ang
+        return ang
+    end
 end
 
 --[[------------------------------------

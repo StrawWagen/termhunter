@@ -3,6 +3,7 @@
 -- footholds, where a body could stand or hold on, start at terminator_bigvehicle/sv_footholds.lua
 -- routes over them, each body its own, start at terminator_Extras.bigVehicleRoutes.Register, in terminator_bigvehicle/sv_routes.lua
 -- walking one, the routes as a pathfinder for the path follower, start at terminator_Extras.bigVehicleRoutePathfinder.New, in terminator_bigvehicle/sv_routepathfinder.lua
+-- working out where someone went inside, start at terminator_Extras.bigVehicleInterior.New, in terminator_bigvehicle/sv_interior.lua
 -- how one's hurt, a cap, a cooldown and a health floor, start at terminator_Extras.bigVehicleWounds.DamageToTake, in terminator_bigvehicle/sv_wounds.lua
 -- terminator_bigvehicle_debug_timing for where a body's server time goes, _cl for the client's, see terminator_bigvehicle/sh_timing.lua
 --
@@ -23,3 +24,4 @@ include( "terminator_bigvehicle/sv_routepathfinder.lua" ) -- needs the routes
 include( "terminator_bigvehicle/sv_wounds.lua" )
 include( "terminator_bigvehicle/sv_spite.lua" )
 include( "terminator_bigvehicle/sv_orbit.lua" )
+include( "terminator_bigvehicle/sv_interior.lua" ) -- where someone it lost could be, needs the footholds and its cfg

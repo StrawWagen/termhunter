@@ -2,7 +2,7 @@
 
 How to work in this codebase, for AI agents.
 Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first.
-Building your own bot on the base, not changing it? "AI-written PRs", "Naming bots", "Tuning and variants", "Extra models", "Tasks", "Taking over who it fights" and "Hot loops" still apply to you, the rest is mostly about PRs here.
+Building your own bot on the base, not changing it? "AI-written PRs", "Challenge your own code", "Naming bots", "Tuning and variants", "Extra models", "Tasks", "Taking over who it fights", "Enemies, not an enemy" and "Hot loops" still apply to you, the rest is mostly about PRs here.
 
 Most slop isn't bad code.
 It's confident code built on a guess, and changes nobody asked for.
@@ -29,6 +29,35 @@ Keep the PR small, and about one thing.
 Your contributor owns the PR, and should understand every line in it.
 Most questions are theirs to answer.
 Questions only the maintainer can answer, like whether an idea fits, are what a draft PR is for.
+
+---
+
+## Challenge your own code
+
+Before you say it's done, go back over it as if someone else wrote it, and you don't trust them.
+Open the files and read what's there, not what you meant to write.
+
+Everything in here was learned the hard way, so it's what to test your code against.
+Read each section that applies again, now there's code to hold it up to, and look for where yours breaks it.
+
+Every time:
+- [AI-written PRs](#ai-written-prs), the questions
+- [Investigate before you build](#investigate-before-you-build)
+- [Stay in scope](#stay-in-scope)
+- [Verify](#verify)
+
+When it touches them:
+- Anything that fights: [Enemies, not an enemy](#enemies-not-an-enemy), [Taking over who it fights](#taking-over-who-it-fights)
+- Tasks: [Tasks](#tasks), [Reasons](#reasons)
+- Anything two kinds of bot could use: [The shared brain](#the-shared-brain)
+- Anything that runs often: [Hot loops](#hot-loops)
+- A new bot, or a variant: [Naming bots](#naming-bots), [Tuning and variants](#tuning-and-variants), [Extra models](#extra-models)
+
+How to go about it:
+- **Answer with a file and line.** "Looks fine" means you didn't look.
+- **Fixed something? Go again,** until a pass finds nothing.
+- **Tell your contributor what you couldn't check,** and what to try in game.
+- **Found a lesson that isn't in here? Raise it.** It goes in the section it belongs to. A new section gets a line here too.
 
 ---
 
@@ -110,7 +139,30 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   The homeless has an `enemy_handler` of its own, its beast wants the terminator's. The plan was a new base class and 1000 moved lines, for want of one string.
 - **`MyClassTask` isn't for movement.** It's for adding to what a class does without `BaseClass.Method` chains.
 - **`DoCustomTasks` is deprecated.** It still runs, for other people's bots, see `deprecatedhelpers.lua`. Every task built inside one function shares Lua's limit of 60 outside locals, a third party bot had to move code around to fit.
+- **Anything that yields can come back to a different world.** The enemy's someone else, or gone, or the task that was running has ended. Check again after every yield, before using what you read before it.
+  Set what a slow answer is for before the yield, and the old answer sits there looking like the new one's. The strider noted the new spot, yielded working out how to get in, and would have gone by the last building's way in till it was done.
 - **Only start tasks the bot has.** Starting one it doesn't errors, it'd go active with nothing behind it, and a movement task that never runs never hands over to the next.
+
+### Reasons
+
+The reason you hand a task switch is what `term_debugtasks 1` prints, and what `+use` on the bot dumps as its history.
+It's how a person works out what a bot was thinking, from the log alone. A vague one wastes a whole test.
+
+- **Say why it switched, not what it's doing now.** The task's name already says that.
+  "it's looking round" on a search says nothing. "got to where i last saw them, they weren't there" does.
+- **It has to be true every time it prints.** Before writing one, list every way the code gets to that line.
+  The strider's search said "they're not where it last saw them" when it had only got stuck on the way there.
+- **One reason for several causes hides the one you're after.** Give each cause its own.
+  A strider quit hunting with "nobody about". It could have timed out, looked everywhere, or thought they were dead, and the log couldn't say which.
+- **Write the reason where the decision's made.** Whatever flips the flag knows why it flipped it.
+  A picker further on, reading `if self.tooDangerous`, can only guess which of three things set it.
+- **Falling to the bottom of a list isn't a reason.** The task it left stopped applying, say why that did.
+- **A task that's done knows best.** Handing over to `movement_handler`, its reason prints first, then the handler's picks something and prints another.
+  When the second's generic, the real one is the line above it.
+- **`TaskCompleteInto` prints its reason twice,** once ending the old task, once starting the new one. It has to make sense for both.
+- **Starting a task with no reason errors, ending one doesn't.** `TaskComplete` and `TaskFail` print `nil`, so give them one anyway.
+- **Complete or fail is the outcome.** `OnComplete` or `OnFail` runs, then `OnEnd` either way. Cleanup that always has to happen goes in `OnEnd`.
+- **Numbers help when a threshold decided it.** "not seen for 90s" beats "gave up".
 
 ---
 
@@ -127,6 +179,23 @@ Learned on Brutal Combine's skibidi strider, a G-Man head and a toilet over a st
   It's a cheat, the bot knows where someone went behind a wall. And it errors, an enemy can be removed between the think that read them and the task that moves.
   Brutal Combine's gunship flew at its target's own `GetPos`, and broke the moment they were removed.
 - **`ShouldBeEnemy` is the gate.** Bots override it to veto someone, so finding or keeping an enemy always goes through it. `CouldBeEnemy` skips whether it's noticed them, it's only for what doesn't care, like a strider's feet.
+
+---
+
+## Enemies, not an enemy
+
+The best bots fight whoever's there, not one person at a time.
+Two people peeking out of one house are one problem, and a bot that starts over for each of them never gets anywhere with either.
+
+- **What a bot works out is enemy agnostic, unless it's learning how one specific enemy behaves.** How dangerous it is over there, whether it fits in that building, which windows it's looked in, that digging there didn't work. None of that is about who.
+  Learning that this player always runs left, or has been the one hurting it, is about who, so that's kept per enemy.
+- **Keep it by place, or by time, never by who.** It goes stale when they're somewhere else, or it's old. Someone new in the same spot is the same spot.
+- **A new enemy isn't a reset.** `if target ~= data.target then` with a list of things to clear under it is the smell. Ask of each one, is it wrong now, or only about somebody else?
+- **One enemy dying, or being forgotten, doesn't end it either.** Not while someone else is still in there.
+- **Try it with two people.** Have them take turns peeking, and have one leave while the other stays. One person testing it never shows this.
+
+Learned on Brutal Combine's strider. It worked out a house, its windows, and the sides it had been round, all for one player.
+A second one peeking wiped the lot, every time, so it never got past the first side.
 
 ---
 
