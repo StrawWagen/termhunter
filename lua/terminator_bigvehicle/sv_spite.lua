@@ -33,7 +33,7 @@ end
 function spite.Setup( state )
     local fresh = {
         spite = 0,
-        grudges = {}, -- [player] = damage they've dealt it, or tried to
+        grudges = {}, -- [who] = damage they've dealt it, or tried to
         raging = false,
         nextRageReroll = 0,
         nextHurtable = 0,
@@ -46,14 +46,16 @@ end
 
 --[[---
     spite.Gain
-    @desc A hit banks spite, taken or not, only players earn a grudge.
+    @desc A hit banks spite, taken or not, players always earn a grudge.
     @param state table
     @param rawDamage number
     @param attacker Entity or nil
+    @param grudge bool or nil, true and an npc earns one too
 ---]]
-function spite.Gain( state, rawDamage, attacker )
+function spite.Gain( state, rawDamage, attacker, grudge )
     state.spite = state.spite + rawDamage
-    if not IsValid( attacker ) or not attacker:IsPlayer() then return end
+    if not IsValid( attacker ) then return end
+    if not grudge and not attacker:IsPlayer() then return end
 
     state.grudges[attacker] = ( state.grudges[attacker] or 0 ) + rawDamage
 
@@ -85,21 +87,24 @@ local function pickGrudge( ent, state, rage )
     local candidates = {}
     local totalWeight = 0
 
-    for ply, grudge in pairs( state.grudges ) do
-        if not IsValid( ply ) then
-            state.grudges[ply] = nil -- they left
+    for who, grudge in pairs( state.grudges ) do
+        if not IsValid( who ) then
+            state.grudges[who] = nil -- they left
             continue
 
         end
-        if not canRageAt( ent, ply ) then continue end
+        if not canRageAt( ent, who ) then continue end
 
         local weight = grudge
-        if not terminator_Extras.PosCanSee( eyePos, ply:WorldSpaceCenter(), MASK_SOLID_BRUSHONLY ) then
+        if not terminator_Extras.PosCanSee( eyePos, who:WorldSpaceCenter(), MASK_SOLID_BRUSHONLY ) then
             weight = weight * rage.cfg.rageUnseenWeight
 
         end
         totalWeight = totalWeight + weight
-        candidates[#candidates + 1] = { ply = ply, weight = weight }
+        candidates[#candidates + 1] = {
+            who = who,
+            weight = weight,
+        }
 
     end
 
@@ -108,10 +113,10 @@ local function pickGrudge( ent, state, rage )
     local roll = math.Rand( 0, totalWeight )
     for _, candidate in ipairs( candidates ) do
         roll = roll - candidate.weight
-        if roll <= 0 then return candidate.ply end
+        if roll <= 0 then return candidate.who end
 
     end
-    return candidates[#candidates].ply
+    return candidates[#candidates].who
 
 end
 

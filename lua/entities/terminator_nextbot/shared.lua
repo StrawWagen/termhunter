@@ -101,7 +101,8 @@ ENT.CanFindWeaponsOnTheGround = true -- set to false to force bots to only use w
 
 ENT.isTerminatorHunterChummy = "terminators" -- are we pals with terminators?
 ENT.Term_NPCCLASS = CLASS_MACHINE
-ENT.HeatAvoidance = { term_deaths = 0.5, term_hurt = 0.25 } -- { layerName = weight }, path around these heat layers, see terminator_heatmap.lua. subclasses merge into this, 0 drops a layer, false drops them all
+ENT.HeatAvoidance = { term_deaths = 0.5, term_hurt = 0.25, vehicle_danger = 2 } -- { layerName = weight }, path around these heat layers, see terminator_heatmap.lua. subclasses merge into this, 0 drops a layer, false drops them all
+ENT.TooMuchVehicleDanger = 1 -- won't go anywhere vehicles make this dangerous, a calm strider's 0.5, a desperate one's 3, see Vehicle danger in enemyoverrides.lua
 
 ENT.SpawnHealth = healthFunc
 ENT.HealthRegen = nil -- health regen per interval
@@ -1647,6 +1648,26 @@ function ENT:BashLockedDoor( currentTask )
 
 end
 
+-- stops currentTask closing in on someone it's too dangerous to walk up to, because of a vehicle
+-- true if it switched task
+function ENT:KeepBackFromVehicleDanger( currentTask )
+    local enemy = self:GetEnemy()
+    if not self:TooMuchVehicleDangerToApproach( enemy ) then return end
+
+    self:TaskFail( currentTask )
+    self:GetTheBestWeapon()
+    self.PreventShooting = nil
+    if self.IsSeeEnemy then
+        self:StartTask( "movement_stalkenemy", { distMul = 0.01, forcedOrbitDist = 1500 }, "im not going near that" )
+
+    else
+        self:StartTask( "movement_perch", { requiredTarget = self.EnemyLastPosOffsetted, earlyQuitIfSeen = true, perchRadius = self.DistToEnemy, distanceWeight = 0.01 }, "im not going in there, ill watch it from up high" )
+
+    end
+    return true
+
+end
+
 -- handle spotting enemy once here, instead of differently in every single task ever
 function ENT:EnemyAcquired( currentTask )
     if not IsValid( self ) then return end -- hrm... i dont think i need to start a new task in this case
@@ -1761,7 +1782,7 @@ function ENT:EnemyAcquired( currentTask )
         self.PreventShooting = nil
     elseif tooDangerousToApproach then
         local realDuelDist = self:GetRealDuelEnemyDist( entMeta.GetTable( self ) )
-        if behindEnemy and math.random( 0, 100 ) < 90 then
+        if behindEnemy and math.random( 0, 100 ) < 90 and not self:TooMuchVehicleDangerToApproach( enemy ) then
             self:TaskComplete( currentTask )
             self:StartTask( "movement_followenemy", nil, "ea, they're very dangerous, but im behind them..." )
 
@@ -2594,6 +2615,67 @@ function ENT:ReceiveInform( informData )
     end
 end
 
+--[[------------------------------------
+    Getting out of vehicle danger
+    for vehicledanger_handler, see Vehicle danger in enemyoverrides.lua
+--------------------------------------]]
+
+local VEHICLE_DANGER_GET_OUT = 2.5
+local VEHICLE_DANGER_WAY_OUT = 2000 -- how far it'll look for somewhere safer
+
+local leavingTasks = { "movement_gotoarea", "movement_backthehellup", "movement_backthehellup_frompos" }
+
+local function alreadyLeaving( self, myTbl )
+    for _, task in ipairs( leavingTasks ) do
+        if myTbl.IsTaskActive( self, task ) then return true end
+
+    end
+    return false
+
+end
+
+local function nearestDangerousVehicle( pos )
+    local nearest
+    local nearestDist = math.huge
+    for thing in pairs( terminator_Extras.SharedBrain.npcsOut or {} ) do
+        if not IsValid( thing ) or not thing.VehicleDangerHeat then continue end
+        local dist = pos:DistToSqr( entMeta.GetPos( thing ) )
+        if dist < nearestDist then
+            nearest = thing
+            nearestDist = dist
+
+        end
+    end
+    return nearest
+
+end
+
+-- the closest by walking, nil if there's nowhere
+-- behind a wall counts, it's half as hot there
+local function nearestSafeArea( self, myTbl, vehicleDanger )
+    local scoreData = { decreasingScores = {} }
+    local scoreFunction = function( _scoreData, area1, area2 )
+        if area2:IsBlocked() or not myTbl.areaIsReachable( self, area2 ) then return 0 end
+        local id = area2:GetID()
+        if ( vehicleDanger[id] or 0 ) < VEHICLE_DANGER_GET_OUT then return math.huge end
+
+        local score = ( scoreData.decreasingScores[area1:GetID()] or 10000 ) - area1:GetCenter():Distance( area2:GetCenter() )
+        score = math.max( score, 1 )
+        scoreData.decreasingScores[id] = score
+        return score
+
+    end
+    local _, area = myTbl.findValidNavResult( self, scoreData, entMeta.GetPos( self ), VEHICLE_DANGER_WAY_OUT, scoreFunction )
+    if not IsValid( area ) or ( vehicleDanger[area:GetID()] or 0 ) >= VEHICLE_DANGER_GET_OUT then return end -- ran out of options
+    if not myTbl.areaIsReachable( self, area ) then return end
+    return area
+
+end
+
+--[[------------------------------------
+    Its tasks
+--------------------------------------]]
+
 -- the terminator's own tasks, every bot built on it inherits them by name, see ENT.MyTasks in the README
 -- one list for every bot out, a task never keeps anything on itself, what it remembers goes in its data
 ENT.MyTasks = {
@@ -2767,6 +2849,43 @@ ENT.MyTasks = {
             if nextAware > CurTime() then return end
 
             myTbl.understandSurroundings( self, myTbl )
+
+        end,
+    },
+    -- stood somewhere that's about to get blown up, or stepped on, GET OUT
+    -- see Vehicle danger in enemyoverrides.lua
+    ["vehicledanger_handler"] = {
+        StartsOnInitialize = true,
+        StopsWhenPlayerControlled = true,
+        OnStart = function( _self, data )
+            data.nextCheck = 0
+
+        end,
+        BehaveUpdatePriority = function( self, data )
+            local cur = CurTime()
+            if data.nextCheck > cur then return end
+            data.nextCheck = cur + 1
+
+            local myTbl = entMeta.GetTable( self )
+            local vehicleDanger = myTbl.GetVehicleDanger( self, myTbl )
+            if not next( vehicleDanger ) then return end
+
+            local area = myTbl.GetCurrentNavArea( self, myTbl )
+            if not IsValid( area ) or ( vehicleDanger[area:GetID()] or 0 ) < VEHICLE_DANGER_GET_OUT then return end
+            if alreadyLeaving( self, myTbl ) or not self.loco:IsOnGround() then return end
+
+            local vehicle = nearestDangerousVehicle( entMeta.GetPos( self ) )
+            if not vehicle or not myTbl.EnemyIsLethalInMelee( self, vehicle ) then return end -- im not scared of that
+
+            local wayOut = nearestSafeArea( self, myTbl, vehicleDanger )
+            if not wayOut then
+                data.nextCheck = cur + 5
+                return
+
+            end
+            myTbl.KillAllTasksWith( self, "movement" )
+            myTbl.StartTask( self, "movement_gotoarea", { Area = wayOut, GiveUpAfter = 8, LeapAlongPath = true }, "its not safe here!" )
+            self:RestartMotionCoroutine()
 
         end,
     },
@@ -5346,6 +5465,8 @@ ENT.MyTasks = {
                     scoreData.lastStalkFromPos = data.lastStalkFromPos or myPos
                     scoreData.stalkStartPos = myPos
                     scoreData.unreachableAreasCached = self.unreachableAreas
+                    scoreData.vehicleDanger = self:GetVehicleDanger()
+                    scoreData.tooMuchVehicleDanger = self.TooMuchVehicleDanger
 
                     scoreData.lowestHeightAllowed = math.min( scoreData.enemyAreaCenter.z, myPos.z )
                     --debugoverlay.Cross( scoreData.lastStalkFromPos, 10, 20, color_white, true )
@@ -5428,6 +5549,10 @@ ENT.MyTasks = {
                         end
                         if heightChange > self.loco:GetStepHeight() * 2 then
                             score = score^0.2
+
+                        end
+                        if ( scoreData.vehicleDanger[area2sId] or 0 ) >= scoreData.tooMuchVehicleDanger then
+                            score = math.min( score, 0.0001 ) -- only if there's no other way
 
                         end
 
@@ -5641,7 +5766,7 @@ ENT.MyTasks = {
 
             local behindEnemyBearing = 90 + data.bearingAdded
             local watch = notLookingOrBeenAWhile and IsValid( enemy ) and self.IsSeeEnemy and self.WasHidden and not self.boredOfWatching and maxHealth and self.DistToEnemy > 1000
-            local ambush = enemyBearingToMeAbs > behindEnemyBearing and IsValid( enemy ) and self.IsSeeEnemy and not exposed and reachable and not scary
+            local ambush = enemyBearingToMeAbs > behindEnemyBearing and IsValid( enemy ) and self.IsSeeEnemy and not exposed and reachable and not scary and not self:TooMuchVehicleDangerToApproach( enemy )
 
             local tooClose = self.DistToEnemy < tooCloseDistance and self.IsSeeEnemy and reachable
             local farTooClose = self.DistToEnemy < farTooCloseDistance
@@ -5862,6 +5987,8 @@ ENT.MyTasks = {
     -- path towards the enemy, without taking the shortest route
     ["movement_flankenemy"] = {
         BehaveUpdateMotion = function( self, data )
+            if self:KeepBackFromVehicleDanger( "movement_flankenemy" ) then return end
+
             if not ( data.InvalidAfterwards or data.setupPath ) then
                 -- wait!
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.WAIT )
@@ -6120,6 +6247,8 @@ ENT.MyTasks = {
             end
         end,
         BehaveUpdateMotion = function( self, data )
+            if self:KeepBackFromVehicleDanger( "movement_approachlastseen" ) then return end
+
             local enemy = self:GetEnemy()
             local toPos = data.pos
             if not toPos then
@@ -6219,6 +6348,7 @@ ENT.MyTasks = {
 
         end,
         BehaveUpdateMotion = function( self, data )
+            if self:KeepBackFromVehicleDanger( "movement_followenemy" ) then return end
 
             local enemy = self:GetEnemy()
             local validEnemy = IsValid( enemy )
@@ -6402,6 +6532,8 @@ ENT.MyTasks = {
 
         end,
         BehaveUpdateMotion = function( self, data )
+            if self:KeepBackFromVehicleDanger( "movement_duelenemy_near" ) then return end
+
             local onDamagedMarcher = data.marchingOnDamagedNumber
             if onDamagedMarcher > 1 then
                 data.marchingOnDamagedNumber = onDamagedMarcher * 0.9
@@ -7464,7 +7596,7 @@ ENT.MyTasks = {
             if self.IsSeeEnemy and self.DistToEnemy < tooCloseDist then
                 self:TaskComplete( "movement_camp" )
                 if tooDangerousToApproach then
-                    if self.DistToEnemy < self.RunSpeed * 2 and data.lookinRightAtMeCount < 25 and self:enemyBearingToMeAbs() < 90 then
+                    if self.DistToEnemy < self.RunSpeed * 2 and data.lookinRightAtMeCount < 25 and self:enemyBearingToMeAbs() < 90 and not self:TooMuchVehicleDangerToApproach( enemy ) then
                         self:StartTask( "movement_followenemy", nil, "scary guy is getting close, but they dont see me" )
 
                     else
@@ -7720,6 +7852,7 @@ ENT.MyTasks = {
             data.distanceWeight = data.distanceWeight or 1
             data.potentialPerchables = navmesh.Find( self:GetPos(), data.perchRadius, self.loco:GetMaxJumpHeight(), self.loco:GetMaxJumpHeight() )
             data.nextPerchSort = CurTime() + 2
+            data.vehicleDanger = self:GetVehicleDanger()
             data.lastPerchSortedPos = nil
             data.nextPath = CurTime() + 1
 
@@ -7783,6 +7916,7 @@ ENT.MyTasks = {
                     if #data.potentialPerchables == 0 then break end
                     local perchableArea = table.remove( data.potentialPerchables, 1 )
                     if not IsValid( perchableArea ) then continue end
+                    if ( data.vehicleDanger[perchableArea:GetID()] or 0 ) >= self.TooMuchVehicleDanger then continue end
                     local checkPositions = terminator_Extras.GetUsefulAreaPerchPositions( perchableArea )
 
                     if preferredPos and #checkPositions > 1 then

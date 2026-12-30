@@ -1903,7 +1903,8 @@ function ENT:AdditionalAvoidAreas()
 end
 
 -- scales HeatAvoidance's weights, return 0 to ignore the layer
-function ENT:GetHeatSensitivity( _myTbl, _layerName )
+function ENT:GetHeatSensitivity( myTbl, layerName )
+    if layerName == "vehicle_danger" and not myTbl.CaresAboutVehicleDanger( self, myTbl ) then return 0 end
     return 1
 
 end

@@ -7,6 +7,7 @@ AddCSLuaFile()
 -- the class gives it a body in BigVehicleSetup, its own scripted one, or an engine npc's, see Engine bodies at the bottom
 -- it thinks in the terminator's coroutines, resumed every tick by AiCore.ThinkThreads, see autorun/server/terminator_aicore.lua
 --   priorityCor runs its tasks' BehaveUpdatePriority and Think, motionCor their BehaveUpdateMotion, the terminator's two, made as its BehaveUpdate makes them
+--   vehicleDangerCor warns bots off wherever it's making dangerous, see How dangerous it is to be near below
 --   a class adds its own in ENT.BigVehicleThreads, each one job, each slow only at its own, nothing steers for a coroutine that's behind
 ENT.Type = "ai"
 ENT.Base = "base_ai"
@@ -19,6 +20,7 @@ local Tasks = terminator_Extras.Tasks
 local thinking = terminator_Extras.bigVehicleThinking
 local AiCore = terminator_Extras.AiCore
 local DONE = terminator_Extras.BOT_COROUTINE_RESULTS.DONE
+local WAIT = terminator_Extras.BOT_COROUTINE_RESULTS.WAIT
 local entMeta = FindMetaTable( "Entity" )
 local coroutine_yield = coroutine.yield
 
@@ -30,6 +32,19 @@ ENT.MyTasks = {
     ["enemy_handler"] = SharedBrain.EnemyHandler,
     -- tells allies where its enemy is, and hears it from them, see terminator_sharedbrain/sv_inform.lua
     ["inform_handler"] = SharedBrain.InformHandler,
+    -- forgets where it was told someone is, once that's no use, see ENT:ReceiveInform below
+    ["intercept_handler"] = {
+        StartsOnInitialize = true,
+        BehaveUpdatePriority = function( self )
+            if not self.lastInterceptPos then return end
+            local enemy = self.lastInterceptEnemy
+            local alive = IsValid( enemy ) and enemy:Health() > 0
+            local memory = alive and self.m_EnemiesMemory[enemy]
+            -- dead, or it's seen them itself since, checked while they're dead, a player respawns and it'd go where they used to be
+            if not alive or memory and memory.lastupdate > self.lastInterceptTime then self.lastInterceptPos = nil end
+
+        end,
+    },
 }
 -- a variant's own task, it starts with the rest, every class in the tree gets its own, as <class>_handler, see Tasks.AddClassTasks
 ENT.MyClassTask = nil
@@ -49,23 +64,28 @@ ENT.InformRadius = 20000 -- the terminator's
 
 -- inform_handler, telling allies where the enemy is, see terminator_sharedbrain/sv_inform.lua
 SharedBrain.Include( ENT, "inform" )
-ENT.InterceptSeconds = 15 -- what an ally saw this long ago is no lead
 
 -- told where someone is, somewhere to go once it's fighting nobody, in the terminator's fields, what its brain does with it is the brain's
+-- it's good till it's looked there, however long the walk is, whoever goes clears lastInterceptPos, see intercept_handler for the rest
 -- only about someone it'd fight, the calm strider's left alone by players, it isn't told where they are
 function ENT:ReceiveInform( informData )
     local enemy = informData.enemy
     if not IsValid( enemy ) or self:Disposition( enemy ) ~= D_HT then return end
-    self.lastInterceptPos = informData.pos
+    local pos = informData.pos
+    local isMine = enemy == self:GetBrainEnemy()
+    self.lastInterceptEnemy = enemy
     self.lastInterceptTime = CurTime()
-
-end
-
--- where it was last told someone is, nil once that's older than InterceptSeconds
-function ENT:InterceptPos()
-    local at = self.lastInterceptPos
-    if not at or CurTime() - self.lastInterceptTime > self.InterceptSeconds then return end
-    return at
+    self.lastInterceptPos = not isMine and pos or nil
+    if not isMine or self.IsSeeEnemy then return end
+    -- it's lost them, and a friend hasn't, that's where it last knew they were now
+    -- when it last saw them stays, it didn't see them, its guns would shoot up the walls between
+    local _, sawAt = self:LastSawEnemy( enemy )
+    local feet = pos - ( enemy:WorldSpaceCenter() - enemy:GetPos() )
+    self.SpottedEnemy = enemy
+    self.LastEnemyShootPos = pos
+    self.LastEnemySpotTime = sawAt or 0
+    self.EnemyLastPos = feet
+    self:UpdateEnemyMemory( enemy, feet )
 
 end
 
@@ -221,10 +241,12 @@ ENT.DistToEnemy = math.huge
 -- its tasks think every this many seconds, nil every tick, a brain tuned for a rate keeps it
 -- a motion think always follows a priority think, so what moves it reads who it's fighting from the same think
 ENT.ThinkSeconds = nil
--- [key] = a method, coroutines of the class's own in BehaviourThreads, beside priorityCor and motionCor, nil for none
+-- [key] = a method, coroutines of the class's own in BehaviourThreads, beside priorityCor and motionCor, on top of its base's
 -- each loops forever, yielding DONE at the end of every loop, as BehaviourPriorityCoroutine does
 -- inside a loop it yields through terminator_Extras.bigVehicleTiming.Yield, see sh_timing.lua
-ENT.BigVehicleThreads = nil
+ENT.BigVehicleThreads = {
+    vehicleDangerCor = "BehaviourVehicleDangerCoroutine",
+}
 -- who the engine's npcs side with, set as it spawns, the terminator's Term_NPCCLASS, a variant can set its own
 ENT.Term_NPCCLASS = CLASS_NONE
 
@@ -251,6 +273,155 @@ function ENT:FeudStarting( enemy )
     if self:Disposition( enemy ) == D_LI then return false end
 
 end
+
+--[[------------------------------------
+    How dangerous it is to be near
+    bots keep off ground it's made dangerous, see Vehicle danger in the terminator's enemyoverrides.lua
+    it warns every side, its own too, it'll step on anyone
+    0.5 and they're just wary, over their TooMuchVehicleDanger they won't go in there, over 2.5 they get out
+--------------------------------------]]
+
+-- each is { calm, at its worst }, see ENT:HowDangerous
+ENT.VehicleDangerHeat = nil -- nil and nobody minds it
+ENT.VehicleDangerRadius = nil -- round itself, nil for something up in the sky
+ENT.VehicleDangerEnemyRadius = nil -- round whoever it's fighting, and where it last saw them
+
+local dangerSeconds = 3 -- how often it's topped up
+local dangerHolds = 5 -- then it fades, longer than dangerSeconds or it'd flicker
+local dangerHeight = 500 -- it doesn't care about ledges
+local dangerEyes = Vector( 0, 0, 40 )
+local dangerAreasATick = 5 -- up to 2 traces each
+local dangerCaresWithin = 4000 -- nobody this near, nobody to warn, well past where bots start keeping back
+
+terminator_Extras.term_Heat.RegisterLayer( "vehicle_danger", {
+    perFaction = true,
+    decay = function( heat, sinceLastAdd )
+        if sinceLastAdd < dangerHolds then return heat end
+        return heat - 1.5
+
+    end,
+} )
+
+-- 0 calm, 1 at its worst, nil and it's no danger right now
+-- the more hurt the worse, a class with moods has its own
+function ENT:HowDangerous()
+    return 1 - math.Clamp( self:Health() / self:GetMaxHealth(), 0, 1 )
+
+end
+
+--[[------------------------------------
+    Name: ENT:VehicleDangerPlaces
+    Desc: Everywhere it's dangerous because of it, right now.
+    Arg1: table | myTbl |
+    Ret1: table | sequential, each { pos, radius, heat, seenFrom, safeSide }
+        seenFrom, where the danger comes from, behind a wall from it is half as hot.
+        safeSide, a side that isn't warned, or whoever it's fighting would run from themself.
+--]]------------------------------------
+function ENT:VehicleDangerPlaces( myTbl )
+    local places = {}
+    local level = myTbl.HowDangerous( self, myTbl )
+    if not level then return places end
+
+    local heat = Lerp( level, myTbl.VehicleDangerHeat[1], myTbl.VehicleDangerHeat[2] )
+    local center = self:WorldSpaceCenter()
+    local radius = myTbl.VehicleDangerRadius
+    if radius then
+        places[#places + 1] = {
+            pos = self:GetPos(),
+            radius = Lerp( level, radius[1], radius[2] ),
+            heat = heat,
+            seenFrom = center,
+        }
+    end
+
+    local enemy = self:GetBrainEnemy()
+    local enemyRadius = myTbl.VehicleDangerEnemyRadius
+    local seenAt = enemyRadius and self:LastSawEnemy( enemy )
+    if seenAt then
+        places[#places + 1] = {
+            pos = seenAt,
+            radius = Lerp( level, enemyRadius[1], enemyRadius[2] ),
+            heat = heat,
+            seenFrom = center,
+            safeSide = enemy.isTerminatorHunterChummy,
+        }
+    end
+    return places
+
+end
+
+-- every side with a bot near place that'd mind it, nil if there's none
+-- only the terminator's bots read vehicle danger, other vehicles don't
+local function sidesToWarn( place )
+    local sides
+    for thing in pairs( npcsOut ) do
+        if not IsValid( thing ) or not thing.CaresAboutVehicleDanger or not thing:CaresAboutVehicleDanger() then continue end
+        local side = thing.isTerminatorHunterChummy
+        if not isstring( side ) or side == place.safeSide or sides and sides[side] then continue end
+        if thing:GetPos():DistToSqr( place.pos ) > dangerCaresWithin ^ 2 then continue end
+        sides = sides or {}
+        sides[side] = true
+
+    end
+    return sides
+
+end
+
+local function heatPlace( place )
+    local sides = sidesToWarn( place )
+    if not sides then return end
+
+    local area = terminator_Extras.getNearestNav( place.pos )
+    if not IsValid( area ) then return end
+
+    local yield = terminator_Extras.bigVehicleTiming.Yield
+    local ground = area:GetClosestPointOnArea( place.pos )
+    local heats = {}
+    for i, near in ipairs( navmesh.Find( ground, place.radius, dangerHeight, dangerHeight ) ) do
+        if i % dangerAreasATick == 0 then yield( WAIT ) end
+        if not IsValid( near ) then continue end
+        local seen = terminator_Extras.PosCanSee( place.seenFrom, near:GetClosestPointOnArea( place.seenFrom ) + dangerEyes, MASK_SOLID_BRUSHONLY )
+        seen = seen or terminator_Extras.PosCanSee( place.seenFrom, near:GetCenter() + dangerEyes, MASK_SOLID_BRUSHONLY )
+        heats[near] = seen and place.heat or place.heat / 2
+
+    end
+    for side in pairs( sides ) do
+        terminator_Extras.term_Heat.RaiseTo( "vehicle_danger", side, heats )
+
+    end
+end
+
+-- its own coroutine, all those traces never hold up its thinking
+function ENT:BehaviourVehicleDangerCoroutine( myTbl )
+    local nextCheck = 0
+    local nextHeat = 0
+    local placeCount = 0
+    local lastEnemy
+    while true do
+        local cur = CurTime()
+        if nextCheck <= cur and myTbl.VehicleDangerHeat and self:Health() > 0 then
+            nextCheck = cur + 1
+            local places = myTbl.VehicleDangerPlaces( self, myTbl )
+            local enemy = self:GetBrainEnemy()
+            -- somewhere new's warned about right away
+            if nextHeat <= cur or #places > placeCount or enemy ~= lastEnemy then
+                nextHeat = cur + dangerSeconds
+                for _, place in ipairs( places ) do heatPlace( place ) end
+
+            end
+            placeCount = #places
+            lastEnemy = enemy
+
+        end
+        coroutine_yield( DONE )
+
+    end
+end
+
+--[[------------------------------------
+    Its thinking
+    the coroutines, what makes and resumes them every tick, then what starts it all as it spawns
+--------------------------------------]]
 
 -- a base's own, every think before its tasks, and every tick while ai_disabled holds it, the terminator's TermThink
 -- a class overriding it calls its BaseClass's, a variant's stub is AdditionalThink
@@ -295,8 +466,6 @@ function ENT:BehaviourMotionCoroutine( myTbl )
     end
 end
 
-local noThreads = {}
-
 -- every tick, any coroutine missing made again, the first tick, or one an error dropped, the terminator's BehaveUpdate, then ThinkThreads resumes them
 -- a loop never returns, saving a file reaches it through what it calls, the terminator's way
 local function bigVehicleThink( ent )
@@ -314,8 +483,9 @@ local function bigVehicleThink( ent )
             onDrop = function( _, botTbl ) botTbl.m_PathBuilding = nil end,
         }
     end
-    for key, method in pairs( myTbl.BigVehicleThreads or noThreads ) do
-        if not threads[key] then
+    for key, method in pairs( myTbl.BigVehicleThreads ) do
+        -- gmod leaves a BaseClass table in here when a class adds its own
+        if not threads[key] and isstring( method ) then
             threads[key] = {
                 cor = coroutine.create( function( self, botTbl ) botTbl[method]( self, botTbl ) end ),
             }

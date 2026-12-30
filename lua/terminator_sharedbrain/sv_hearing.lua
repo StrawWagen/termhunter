@@ -43,16 +43,70 @@ local function decayedBoredom( rec, now )
 
 end
 
-local function pruneBoredom( self, heardCounts, now )
-    if ( self.nextBoredomPrune or 0 ) > now then return end
-    self.nextBoredomPrune = now + boredomPruneDelay
+local function pruneBoredom( boredom, now )
+    if boredom.nextPrune > now then return end
+    boredom.nextPrune = now + boredomPruneDelay
 
-    for id, rec in pairs( heardCounts ) do
+    for id, rec in pairs( boredom.heard ) do
         if decayedBoredom( rec, now ) < boredomForget then
-            heardCounts[id] = nil
+            boredom.heard[id] = nil
 
         end
     end
+end
+
+--[[------------------------------------
+    Name: ENT:NewSoundBoredom
+    Desc: What it's getting tuned out, for ENT:ListenTo. Something that hears for its own reasons keeps its own.
+        The strider's ball gun glances at every noise, sharing one would have it bored of a gun it never went to look for.
+    Ret1: table | { heard = { [creation id] = { score, lastHeard } }, nextPrune }
+--]]------------------------------------
+function methods:NewSoundBoredom()
+    return {
+        heard = {},
+        nextPrune = 0,
+    }
+end
+
+--[[------------------------------------
+    Name: ENT:ListenTo
+    Desc: Counts a noise against whatever made it, then says if it's still worth hearing. Once for each noise.
+        Its own team never is, nor are players while ai_ignoreplayers is on. Anything that's not alive gets tuned out if it makes noise too often.
+    Arg1: Entity or nil | emitter | what made it, with nothing to blame it's always worth hearing
+    Arg2: bool | valuable | barely habituates
+    Arg3: table | boredom | from ENT:NewSoundBoredom, kept by whoever's asking
+    Ret1: bool |
+--]]------------------------------------
+function methods:ListenTo( emitter, valuable, boredom )
+    if not IsValid( emitter ) then return true end
+
+    -- from someone on my team? ignore this sound, with no team nobody's its pal, players have none either
+    if self.isTerminatorHunterChummy and SharedBrain.Pals( self, emitter ) then return false end
+
+    local meta = getmetatable( emitter )
+    if meta == plyMeta then return not self:IgnoringPlayers() end
+    if meta == npcMeta or meta == nextbotMeta then return true end
+
+    -- not from a player or npc? ignore this emitter if its spamming sounds
+    local now = CurTime()
+    local id = emitter:GetCreationID()
+    local rec = boredom.heard[id]
+    if rec then
+        rec.score = decayedBoredom( rec, now )
+
+    else
+        rec = { score = 0 }
+        boredom.heard[id] = rec
+
+    end
+    rec.score = rec.score + ( valuable and boredomValuableWeight or boredomWeight )
+    rec.lastHeard = now
+
+    pruneBoredom( boredom, now )
+
+    local ignoreChance = ( rec.score - boredomIgnoreStart ) / ( boredomIgnoreAlways - boredomIgnoreStart )
+    return ignoreChance <= 0 or math.random() >= ignoreChance
+
 end
 
 --[[------------------------------------
@@ -69,54 +123,20 @@ end
 --[[------------------------------------
     Name: ENT:SaveSoundHint
     Desc: Remembers a sound for the bot to go investigate, replacing the last one, self.lastHeardSoundHint.
-        Emitters that make noise too often get tuned out, their sounds are dropped here.
-        Players, npcs and nextbots are always worth hearing, they never get tuned out, unless ai_ignoreplayers says players aren't.
+        Sounds it's tuned out are dropped here, see ENT:ListenTo.
     Arg1: Vector | source | where the sound came from
     Arg2: bool | valuable | worth caring about, never goes stale, and barely habituates
     Arg3: Entity or nil | emitter | what made the sound, no emitter means no habituation
 --]]------------------------------------
 function methods:SaveSoundHint( source, valuable, emitter )
     if not valuable and self.OnlyHearsValuableSounds then return end
-    local now = CurTime()
+    local boredom = self.soundBoredom -- so we can ignore stuff that's distracted us alot
+    if not boredom then
+        boredom = self:NewSoundBoredom()
+        self.soundBoredom = boredom
 
-    if IsValid( emitter ) then
-        local meta = getmetatable( emitter )
-        -- from someone on my team? ignore this sound, with no team nobody's its pal, players have none either
-        if self.isTerminatorHunterChummy and SharedBrain.Pals( self, emitter ) then
-            return
-
-        elseif meta == plyMeta then
-            if self:IgnoringPlayers() then return end
-
-        -- not from a player or npc? ignore this emitter if its spamming sounds
-        elseif meta ~= npcMeta and meta ~= nextbotMeta then
-            local heardCounts = self.heardThingCounts
-            if not heardCounts then
-                heardCounts = {} -- so we can ignore stuff that's distracted us alot
-                self.heardThingCounts = heardCounts
-
-            end
-            local id = emitter:GetCreationID()
-
-            local rec = heardCounts[id]
-            if rec then
-                rec.score = decayedBoredom( rec, now )
-
-            else
-                rec = { score = 0 }
-                heardCounts[id] = rec
-
-            end
-            rec.score = rec.score + ( valuable and boredomValuableWeight or boredomWeight )
-            rec.lastHeard = now
-
-            pruneBoredom( self, heardCounts, now )
-
-            local ignoreChance = ( rec.score - boredomIgnoreStart ) / ( boredomIgnoreAlways - boredomIgnoreStart )
-            if ignoreChance > 0 and math.random() < ignoreChance then return end
-
-        end
     end
+    if not self:ListenTo( emitter, valuable, boredom ) then return end
 
     if debugging then -- only do string assembly if debugging
         hearingDebugPrint( tostring( self ) .. " heard " .. tostring( emitter ) )
@@ -133,7 +153,7 @@ function methods:SaveSoundHint( source, valuable, emitter )
         emitter = emitter,
         source = source,
         valuable = valuable,
-        time = now,
+        time = CurTime(),
     }
 end
 

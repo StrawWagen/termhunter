@@ -13,6 +13,23 @@ local term_Heat = terminator_Extras.term_Heat
 term_Heat.RegisterLayer( "term_hurt", { perFaction = true } )
 term_Heat.RegisterLayer( "term_deaths", { perFaction = true } )
 
+local DAMAGE_PER_DEATH = 75 -- a frag's, a strider's cannon is about 8 deaths, a gunship's missile 3
+
+-- our side blew up somewhere we've been dying, whatever was killing us in there might be dead
+-- so the deaths there count for less
+hook.Add( "Term_Explosion", "terminator_coolkillzones", function( attacker, pos, radius, damage )
+    if not IsValid( attacker ) then return end
+    local faction = attacker.isTerminatorHunterChummy
+    if not faction then return end
+
+    local reached = term_Heat.CoolAround( "term_deaths", faction, pos, radius, damage / DAMAGE_PER_DEATH )
+    if not reached then return end
+    for _, bot in ipairs( terminator_Extras.listeners ) do
+        if IsValid( bot ) and bot.isTerminatorHunterChummy == faction then bot:RunTask( "OnKillzoneCooled", reached ) end
+
+    end
+end )
+
 function ENT:IsImmuneToDmg( _dmg ) -- stub, for ents based off this!
 end
 

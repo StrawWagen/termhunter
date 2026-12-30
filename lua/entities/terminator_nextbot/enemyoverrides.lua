@@ -1333,7 +1333,9 @@ function ENT:EnemyIsUnkillable( enemy )
 
     local increasedPriorities = self.terminator_IncreasedPriorities or {}
 
-    if unkillable and not increasedPriorities[enemy] then
+    -- never someone on our side, a strider's health goes over 10000 with enough players on
+    local onOurSide = enemy.isTerminatorHunterChummy and terminator_Extras.SharedBrain.Pals( self, enemy )
+    if unkillable and not onOurSide and not increasedPriorities[enemy] then
         self.terminator_IncreasedPriorities = increasedPriorities
         self:Term_SetEntityRelationship( enemy, D_HT, 2000 )
 
@@ -1354,6 +1356,97 @@ function ENT:EnemyIsLethalInMelee( enemy )
     local isLethal = ( isLethalInMelee and isLethalInMelee >= 2 ) or self:EnemyIsUnkillable( enemy )
 
     if isLethal then return true end
+    if self:EnemyIsNearVehicleDanger( enemy ) then return true end
+
+end
+
+--[[------------------------------------
+    Vehicle danger
+    ground near a strider, a gunship's target, a dropship's landing, see VehicleDangerHeat in terminator_bigvehicle_base.lua
+    under ENT.TooMuchVehicleDanger it's just worth walking around, over it nobody goes in there, over 2.5 whoever's in there gets out
+    a bot that's never scared needs nothing for this, its EnemyIsLethalInMelee already says so
+--------------------------------------]]
+
+local noVehicleDanger = {}
+local VEHICLE_DANGER_KEEP_BACK = 2500 -- further than this from them, it's still on its way over
+
+--[[------------------------------------
+    Name: ENT:CaresAboutVehicleDanger
+    Desc: Whether it's smart enough to keep away from any of this, false and it doesn't even path around it.
+        Something smart that's just never scared overrides EnemyIsLethalInMelee instead.
+    Arg1: table | myTbl | Optional, its GetTable().
+    Ret1: bool |
+--]]------------------------------------
+function ENT:CaresAboutVehicleDanger( myTbl )
+    myTbl = myTbl or entMeta.GetTable( self )
+    return myTbl.HasBrains and not myTbl.IsStupid or false
+
+end
+
+--[[------------------------------------
+    Name: ENT:GetVehicleDanger
+    Desc: How dangerous vehicles make every area, for its side.
+    Arg1: table | myTbl | Optional, its GetTable().
+    Ret1: table | area id -> heat, live, don't write to it. Empty when there's none, or it doesn't care.
+--]]------------------------------------
+function ENT:GetVehicleDanger( myTbl )
+    myTbl = myTbl or entMeta.GetTable( self )
+    if not myTbl.CaresAboutVehicleDanger( self, myTbl ) then return noVehicleDanger end
+    return terminator_Extras.term_Heat.GetHeatTable( "vehicle_danger", myTbl.isTerminatorHunterChummy ) or noVehicleDanger
+
+end
+
+--[[------------------------------------
+    Name: ENT:VehicleDangerAt
+    Desc: How dangerous vehicles make it at pos, 0 when it's fine.
+    Arg1: Vector | pos |
+    Ret1: number |
+--]]------------------------------------
+function ENT:VehicleDangerAt( pos )
+    local vehicleDanger = self:GetVehicleDanger()
+    if not next( vehicleDanger ) then return 0 end
+    local area = terminator_Extras.getNearestNav( pos )
+    if not IsValid( area ) then return 0 end
+    return vehicleDanger[area:GetID()] or 0
+
+end
+
+--[[------------------------------------
+    Name: ENT:EnemyIsNearVehicleDanger
+    Desc: Whether enemy's a dangerous vehicle, or stood somewhere one's about to blow up.
+    Arg1: Entity | enemy |
+    Ret1: bool | false for bots that don't care.
+--]]------------------------------------
+function ENT:EnemyIsNearVehicleDanger( enemy )
+    local myTbl = entMeta.GetTable( self )
+    if enemy.VehicleDangerHeat then return myTbl.CaresAboutVehicleDanger( self, myTbl ) end
+
+    -- tasks ask this many times a tick
+    local cur = CurTime()
+    if myTbl.term_VehicleDangerCheckedEnemy == enemy and myTbl.term_NextVehicleDangerCheck > cur then return myTbl.term_EnemyNearVehicleDanger end
+    myTbl.term_VehicleDangerCheckedEnemy = enemy
+    myTbl.term_NextVehicleDangerCheck = cur + 0.5
+    myTbl.term_EnemyNearVehicleDanger = self:VehicleDangerAt( entMeta.GetPos( enemy ) ) >= myTbl.TooMuchVehicleDanger
+    return myTbl.term_EnemyNearVehicleDanger
+
+end
+
+--[[------------------------------------
+    Name: ENT:TooMuchVehicleDangerToApproach
+    Desc: Whether it should stop closing in on enemy, and fight from further out.
+        With no gun, and none to go get, sneaking up from behind is all it's got left, so that's allowed.
+    Arg1: Entity | enemy |
+    Ret1: bool |
+--]]------------------------------------
+function ENT:TooMuchVehicleDangerToApproach( enemy )
+    if not IsValid( enemy ) then return false end
+    if self.DistToEnemy > VEHICLE_DANGER_KEEP_BACK then return false end
+    if not self:EnemyIsNearVehicleDanger( enemy ) or not self:EnemyIsLethalInMelee( enemy ) then return false end
+
+    local wep = self:GetWeapon()
+    if IsValid( wep ) and not self:IsMeleeWeapon( wep ) then return true end
+    if self:canGetWeapon() then return true end
+    return self:enemyBearingToMeAbs( enemy ) < 90
 
 end
 

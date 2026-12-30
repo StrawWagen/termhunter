@@ -7,6 +7,7 @@ terminator_Extras = terminator_Extras or {}
 -- interior.Think( rooms, ent:GetShootPos() ) -- every tick, a slice of work, whatever it can see from there isn't where they are
 -- local spots = interior.PeekSpots( rooms, only, score ) -- where a gun could be to see in, best first, a body still has to fit there
 -- interior.Heard( rooms, pos ) -- a shot came from in there
+-- interior.LookoutAt( rooms, pos ), interior.SpotsOnto( rooms, lookout, score ) -- it still sees them, where to see that one place from
 -- interior.LostAgain( rooms, lastSeenPos, others ) -- seen, and gone again, or someone else is, nothing it's worked out about the place is lost
 --
 -- it walks the floor footholds, every one a person could stand on, see Floors
@@ -22,6 +23,7 @@ local cfg = terminator_Extras.bigVehicleCfg.Interior
 
 local SysTime = SysTime
 local math_floor = math.floor
+local math_sqrt = math.sqrt
 local util_TraceLine = util.TraceLine
 
 local cellSize = footholds.Cell
@@ -83,6 +85,18 @@ local function sees( from, to )
     sightTrData.mask = terminator_Extras.LineOfSightMask
     util_TraceLine( sightTrData )
     return not sightTrResult.Hit
+
+end
+
+-- whether someone looking from eye has to in view, near enough to make anything out, facing as interior.Think's
+local function inView( eye, facing, to )
+    if not eye or eye:DistToSqr( to ) >= cfg.peekDistance * cfg.peekDistance then return false end
+    if facing then
+        local x, y = to.x - eye.x, to.y - eye.y
+        if x * facing.x + y * facing.y < facing.cos * math_sqrt( x * x + y * y ) then return false end
+
+    end
+    return sees( eye, to )
 
 end
 
@@ -324,10 +338,8 @@ local function join( a, b )
 
 end
 
--- the floor nearest where they were, once it's built there
-local function begin( rooms )
-    if rooms.begun then return true end
-    local from = rooms.from
+-- the floor nearest from, nil for none, false while it isn't built there
+local function floorNear( from )
     local gx, gy = math_floor( from.x / cellSize + 0.5 ), math_floor( from.y / cellSize + 0.5 )
     local best, bestDist
     for x = gx - 2, gx + 2 do
@@ -341,6 +353,15 @@ local function begin( rooms )
             end
         end
     end
+    return best
+
+end
+
+-- the floor nearest where they were, once it's built there
+local function begin( rooms )
+    if rooms.begun then return true end
+    local best = floorNear( rooms.from )
+    if best == false then return false end
     if best then
         addCell( rooms, best, rooms.startedAt, 0 )
 
@@ -357,14 +378,14 @@ end
 -- the floors round one cell, once they've had time to run there
 -- never on from somewhere it's looking at, they'd have been seen crossing it, that guessed its way down every street
 --   but for the first moment, they got out of sight somehow
-local function spread( rooms, eye, now )
+local function spread( rooms, eye, facing, now )
     local cell = rooms.toSpread[rooms.spreadTo]
     if not cell or cell.at > now then return false end
     rooms.spreadTo = rooms.spreadTo + 1
 
     -- from before it lost them again, see interior.LostAgain, that's had its head start
     local headStart = cell.at >= rooms.startedAt and cell.at - rooms.startedAt < cfg.headStartSeconds
-    if not headStart and eye and eye:DistToSqr( cell.chest ) < cfg.peekDistance * cfg.peekDistance and sees( eye, cell.chest ) then
+    if not headStart and inView( eye, facing, cell.chest ) then
         cell.likely = 0
         cell.watched = true -- goes on from here once they could have doubled back into it, see lookAt
         return true
@@ -517,7 +538,7 @@ end
 -- one cell, seen, they're not in it, unseen, they could've doubled back into it from the ones beside it, slowly
 -- at a run a house filled back up quicker than you'd walk to its next window
 -- false once it's been round them all this pass
-local function lookAt( rooms, eye, now )
+local function lookAt( rooms, eye, facing, now )
     local cell = rooms.cells[rooms.lookFrom]
     if not cell then
         if now < rooms.nextPass then return false end
@@ -545,7 +566,7 @@ local function lookAt( rooms, eye, now )
     local beside = cell.likely < 1 and likeliestBeside( cell ) or 0
     -- nowhere near anywhere they could be, no need to look
     if cell.likely <= 0 and beside <= 0 then return true end
-    if eye and eye:DistToSqr( cell.chest ) < cfg.peekDistance * cfg.peekDistance and sees( eye, cell.chest ) then
+    if inView( eye, facing, cell.chest ) then
         cell.likely = 0
         return true
 
@@ -618,16 +639,17 @@ end
     @param rooms table, from interior.New
     @param eye Vector or nil, where it sees from, nil and it isn't looking
     @param only table or nil, [lookout] = true, only finds peeks into these, out in the open nearly every line gets out, it's dear, and nobody needs a window
+    @param facing table or nil, { x, y, cos }, which way it's looking across the ground, unit, and the cosine of how far round that it sees, nil sees all round
 ---]]
-function interior.Think( rooms, eye, only )
+function interior.Think( rooms, eye, only, facing )
     if not begin( rooms ) then return end
     local now = CurTime()
     local stopAt = SysTime() + cfg.sliceSeconds
     -- turns, so a big house doesn't hold up looking at the bit that's already spread
     repeat
-        local spreading = spread( rooms, eye, now )
+        local spreading = spread( rooms, eye, facing, now )
         local peeking = lookOut( rooms, only, now )
-        local looking = lookAt( rooms, eye, now )
+        local looking = lookAt( rooms, eye, facing, now )
     until not ( spreading or peeking or looking ) or SysTime() >= stopAt
 
 end
@@ -654,6 +676,39 @@ function interior.StartOver( rooms )
 
 end
 
+-- the cell nearest floor, nil when there's none within cfg.lostAgainWithin
+local function cellNear( rooms, floor )
+    local nearest
+    local nearestDist = cfg.lostAgainWithin * cfg.lostAgainWithin
+    for _, cell in ipairs( rooms.cells ) do
+        local dist = cell.floor:DistToSqr( floor )
+        if dist < nearestDist then nearest, nearestDist = cell, dist end
+
+    end
+    return nearest
+
+end
+
+--[[---
+    interior.LookoutAt
+    @desc The lookout standing for where someone is, someone it can see. Somewhere new gets added to the rooms.
+    @param rooms table
+    @param pos Vector, anywhere over the floor they're on
+    @return table or nil, the lookout, nil with no floor there, or it's not built yet
+---]]
+function interior.LookoutAt( rooms, pos )
+    if not rooms.begun then return end
+    local floor = floorUnder( pos + Vector( 0, 0, 10 ), 400 )
+    if not floor then return end
+    local cell = cellNear( rooms, floor )
+    if cell then return cell.lookout end
+    local on = floorNear( floor )
+    if not on then return end
+    cell = rooms.byKey[on.key] or addCell( rooms, on, CurTime(), on.floor:Distance( rooms.from ) )
+    return cell.lookout
+
+end
+
 --[[---
     interior.LostAgain
     @desc Seen again, and gone again, the guessing starts over from there, in the same rooms.
@@ -666,13 +721,7 @@ end
 function interior.LostAgain( rooms, pos, others )
     local floor = floorUnder( pos + Vector( 0, 0, 10 ), 400 )
     if not floor then return end
-    local start
-    local startDist = cfg.lostAgainWithin * cfg.lostAgainWithin
-    for _, cell in ipairs( rooms.cells ) do
-        local dist = cell.floor:DistToSqr( floor )
-        if dist < startDist then start, startDist = cell, dist end
-
-    end
+    local start = cellNear( rooms, floor )
     if not start then return end
 
     local now = CurTime()
@@ -798,6 +847,36 @@ local function isStruckOff( rooms, pos )
 end
 
 --[[---
+    interior.SpotsOnto
+    @desc Where a gun could be to see one lookout, along the lines that got out of it.
+    @param rooms table
+    @param lookout table
+    @param score function( pos ), bigger is better, nil to pass it by
+    @param spots table or nil, adds to these
+    @return table, of { pos, into, score }, in no order, into's the lookout's chest, empty till it's looked out
+---]]
+function interior.SpotsOnto( rooms, lookout, score, spots )
+    spots = spots or {}
+    for _, line in ipairs( lookout.outs or {} ) do
+        for _, far in ipairs( cfg.peekOuts ) do
+            if far > line.length then break end
+            local pos = lookout.chest + line.dir * far
+            if isStruckOff( rooms, pos ) then continue end
+            local scored = score( pos )
+            if not scored then continue end
+            spots[#spots + 1] = {
+                pos = pos,
+                into = lookout.chest,
+                score = scored,
+            }
+
+        end
+    end
+    return spots
+
+end
+
+--[[---
     interior.PeekSpots
     @desc Where a gun could be to see in on them, along the lines that got out of where they likeliest are.
         They're spots in the air, whoever's looking still has to fit there. Only in a coroutine, it yields between lookouts.
@@ -821,24 +900,11 @@ function interior.PeekSpots( rooms, only, score )
     end )
 
     local spots = {}
+    local function scoreSeen( pos ) return score( pos, interior.PeekScore( rooms, pos, only ) ) end
     for i = 1, math.min( #likeliest, cfg.peekLookouts ) do
         timing.Yield()
-        local cell = likeliest[i]
-        for _, line in ipairs( cell.outs ) do
-            for _, far in ipairs( cfg.peekOuts ) do
-                if far > line.length then break end
-                local pos = cell.chest + line.dir * far
-                if isStruckOff( rooms, pos ) then continue end
-                local scored = score( pos, interior.PeekScore( rooms, pos, only ) )
-                if not scored then continue end
-                spots[#spots + 1] = {
-                    pos = pos,
-                    into = cell.chest,
-                    score = scored,
-                }
+        interior.SpotsOnto( rooms, likeliest[i], scoreSeen, spots )
 
-            end
-        end
     end
     table.sort( spots, function( a, b ) return a.score > b.score end )
     return spots
@@ -850,14 +916,14 @@ end
     @desc The lookouts they're likeliest near, guesses, for something that can't look. Ones it's had a go at come after the rest.
     @param rooms table
     @param within number, how far they'd have gone from where it lost them, walking, next door's right there through the wall
-    @param only table, [lookout] = true, only these count
+    @param only table or nil, [lookout] = true, only these count
     @return table, of { floor, score, cell }, likeliest first, empty with none of them near enough, floor's a Vector, score's about 1 at best
 ---]]
 function interior.Likeliest( rooms, within, only )
     local now = CurTime()
     local found = {}
     for _, cell in ipairs( rooms.lookouts ) do
-        if not only[cell] or cell.at > now or cell.likely <= 0.1 or cell.walk > within then continue end
+        if only and not only[cell] or cell.at > now or cell.likely <= 0.1 or cell.walk > within then continue end
         found[#found + 1] = {
             floor = cell.floor,
             cell = cell,

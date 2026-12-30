@@ -67,4 +67,35 @@ function methods:GetNearbyAllies()
 
 end
 
+--[[------------------------------------
+    Name: ENT:NearestContainedKillzone
+    Desc: The nearest place its soldiers are stuck watching, too many of them died getting in there, see the csoldier's movement_contain.
+        For anything with a gun big enough to clear it for them.
+    Arg1: number | furthest | Only soldiers this close to it.
+    Arg2: function | skip | Optional, skip( pos ), true for a place it's not interested in.
+    Ret1: Vector | nil if nobody's stuck
+--]]------------------------------------
+function methods:NearestContainedKillzone( furthest, skip )
+    local allies = self:GetNearbyAllies()
+    local myPos = self:GetPos()
+    local furthestSqr = furthest ^ 2
+    local nearest, nearestDist
+    for _, ally in ipairs( allies ) do
+        if not IsValid( ally ) or not ally.m_ActiveTasks then continue end
+        local containing = ally.m_ActiveTasks.movement_contain
+        if not containing or ally:GetPos():DistToSqr( myPos ) > furthestSqr then continue end
+
+        local watched = containing.WatchPos
+        if skip and skip( watched ) then continue end
+        local dist = watched:DistToSqr( myPos )
+        if not nearest or dist < nearestDist then
+            nearest = watched
+            nearestDist = dist
+
+        end
+    end
+    return nearest
+
+end
+
 SharedBrain.Reattach( "allies" )

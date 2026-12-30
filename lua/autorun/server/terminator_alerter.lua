@@ -19,6 +19,11 @@ local function debugPrint( ... )
 
 end
 
+-- hook.Add( "Term_Explosion", "myname", function( attacker, pos, radius, damage ) end )
+-- runs for every explosion read down here, while there's a bot out to hear it
+-- attacker can be nil or NULL
+-- engine grenades explode where lua can't see, whatever throws one runs it when they're removed, see weapon_frag_term
+
 terminator_Extras = terminator_Extras or {}
 terminator_Extras.listeners = terminator_Extras.listeners or {}
 
@@ -133,7 +138,7 @@ local function terminatorsSendSoundHint( thing, src, range, valuable )
 
         end
         local sphereSrc = src
-        if thing and thing:IsPlayer() then
+        if IsValid( thing ) and thing:IsPlayer() then
             sphereSrc = thing:GetPos() + thing:GetAimVector() * 10
 
         end
@@ -265,6 +270,7 @@ hook.Add( "Term_BlastDamage", "termalerter_blastdamage", function( _, attacker, 
     local volume = math.Clamp( damage * radiusComponent, 1000, 10000 )
 
     terminatorsSendSoundHint( attacker, damageOrigin, volume, true )
+    hook.Run( "Term_Explosion", attacker, damageOrigin, damageRadius, damage )
 
 end )
 
@@ -284,7 +290,8 @@ hook.Add( "Term_BlastDamageInfo", "termalerter_blastdamageinfo", function( dmg, 
     local radiusComponent = damageRadius * 0.2
     local volume = math.Clamp( damage * radiusComponent, 1000, 10000 )
 
-    terminatorsSendSoundHint( attacker, damageOrigin, volume, true )
+    terminatorsSendSoundHint( dmg:GetAttacker(), damageOrigin, volume, true )
+    hook.Run( "Term_Explosion", dmg:GetAttacker(), damageOrigin, damageRadius, damage )
 
 end )
 
@@ -304,8 +311,11 @@ hook.Add( "OnEntityCreated", "termalerter_env_explosion", function( entity )
 
         local damage = keys["iMagnitude"] or 0
         local radius = damage
-        if keys["iRadiusOverride"] or 0 > 0 then
-            radius = keys["iRadiusOverride"]
+        local blastRadius = damage * 2.5 -- the engine's
+        local radiusOverride = keys["iRadiusOverride"] or 0
+        if radiusOverride > 0 then
+            radius = radiusOverride
+            blastRadius = radiusOverride
 
         end
         local pos = entity:GetPos()
@@ -313,7 +323,8 @@ hook.Add( "OnEntityCreated", "termalerter_env_explosion", function( entity )
         local radiusComponent = radius * 0.2
         local volume = math.Clamp( damage * radiusComponent, 1000, 10000 )
 
-        terminatorsSendSoundHint( attacker, pos, volume, true )
+        terminatorsSendSoundHint( entity:GetOwner(), pos, volume, true )
+        hook.Run( "Term_Explosion", entity:GetOwner(), pos, blastRadius, damage )
 
     end )
 end )

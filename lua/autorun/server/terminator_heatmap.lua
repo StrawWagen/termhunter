@@ -127,6 +127,63 @@ function term_Heat.AddAround( name, faction, pos, radius, amount, height )
 
 end
 
+-- for something that's still there, and says so again and again, it never piles up
+-- an area that's already hotter is left alone, so it can still fade
+-- heats is area -> heat
+function term_Heat.RaiseTo( name, faction, heats )
+    local layer = getLayer( name )
+    if not layer then return end
+    local state = getState( layer, faction, true )
+    if not state then return end
+
+    local cap = layer.cap or math.huge
+    local cur = CurTime()
+    for area, heat in pairs( heats ) do
+        if not IsValid( area ) then continue end
+        local old = state.heat[GetID( area )] or 0
+        if heat >= old then addOne( state, cap, area, heat - old, cur ) end
+
+    end
+end
+
+local eyeHeight = Vector( 0, 0, 40 )
+
+-- takes heat away round pos, like a blast hurts, amount right at pos, down to nothing at radius
+-- areas that pos can't see keep theirs, it never got in there
+-- returns the ids of every area it reached, id -> true, nil if there were none
+function term_Heat.CoolAround( name, faction, pos, radius, amount )
+    local layer = getLayer( name )
+    if not layer then return end
+    local state = getState( layer, faction )
+    if not state then return end
+
+    local heat = state.heat
+    local reached
+    for id, old in pairs( heat ) do
+        local area = navmesh.GetNavAreaByID( id )
+        if not IsValid( area ) then continue end
+        local closest = area:GetClosestPointOnArea( pos )
+        local dist = closest:Distance( pos )
+        if dist >= radius then continue end
+        if not terminator_Extras.PosCanSee( pos, closest + eyeHeight, MASK_SOLID_BRUSHONLY ) then continue end
+
+        reached = reached or {}
+        reached[id] = true
+        local left = old - amount * ( 1 - dist / radius )
+        if left > 0 then
+            heat[id] = left
+
+        else
+            heat[id] = nil
+            state.lastAdd[id] = nil
+            state.count = state.count - 1
+
+        end
+    end
+    return reached
+
+end
+
 -- takes all of an area's heat away
 function term_Heat.ClearArea( name, faction, area )
     local layer = getLayer( name )

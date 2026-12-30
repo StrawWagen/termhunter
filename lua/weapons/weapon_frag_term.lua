@@ -25,6 +25,7 @@ SWEP.PreOverrideClass = "weapon_frag"
 SWEP.MinForceMul = 1
 
 SWEP.CanSmack = false
+SWEP.ThrowAt = nil -- somewhere to throw it, instead of at our enemy
 
 function SWEP:CanPrimaryAttack()
     if self:GetNextPrimaryFire() > CurTime() then return false end
@@ -35,6 +36,9 @@ function SWEP:CanPrimaryAttack()
 
 end
 
+local fragRadius = GetConVar( "sk_fraggrenade_radius" )
+local fragDamage = GetConVar( "sk_npc_dmg_fraggrenade" )
+
 function SWEP:SwingSpawn( spawnPos )
     local new = ents.Create( "npc_grenade_frag" )
     new:Fire( "SetTimer", 5 )
@@ -44,6 +48,10 @@ function SWEP:SwingSpawn( spawnPos )
     new:Spawn()
     new.isTerminatorHunterGrenade = true
     new.blockReturnAsWeap = true
+    new:CallOnRemove( "terminator_explosion", function( grenade )
+        hook.Run( "Term_Explosion", grenade:GetOwner(), grenade:GetPos(), fragRadius:GetFloat(), fragDamage:GetFloat() )
+
+    end )
 
     new:AddCallback( "PhysicsCollide", function( grenade, data )
         local hitEnt = data.HitEntity
@@ -69,10 +77,14 @@ end
 
 function SWEP:ThrowForce()
     local owner = self:GetOwner()
-    local enemy = owner:GetEnemy()
-    if not IsValid( enemy ) then return 15000 end
-    local myShootPos = owner:GetShootPos()
-    local dist = myShootPos:Distance( owner:EntShootPos( enemy ) )
+    local throwAt = self.ThrowAt
+    if not throwAt then
+        local enemy = owner:GetEnemy()
+        if not IsValid( enemy ) then return 15000 end
+        throwAt = owner:EntShootPos( enemy )
+
+    end
+    local dist = owner:GetShootPos():Distance( throwAt )
     local force = dist * 6
     force = math.Clamp( force, 1000, 25000 )
     --print( dist, force, "a" )
@@ -81,6 +93,8 @@ function SWEP:ThrowForce()
 end
 
 function SWEP:terminatorAimingFunc()
+    if self.ThrowAt then return self.ThrowAt end
+
     local owner = self:GetOwner()
     local enemy = owner:GetEnemy()
     if not IsValid( enemy ) then return end

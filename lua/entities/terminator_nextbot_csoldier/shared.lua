@@ -570,13 +570,22 @@ local function posInKillzone( myTbl, pos )
 
 end
 
+-- the fearless don't care where the strider's shooting
+function ENT:CaresAboutVehicleDanger( myTbl )
+    myTbl = myTbl or entMeta.GetTable( self )
+    return not myTbl.TermSoldier_Fearless and BaseClass.CaresAboutVehicleDanger( self, myTbl )
+
+end
+
 local CONTAIN_MIN_DIST = 300 -- not right on top of it
 
--- somewhere near us with a view of watchPos, that isn't a killzone itself
+-- somewhere near us with a view of watchPos, that isn't a killzone, or near a dangerous vehicle
+-- maxDist from watchPos, duel range by default
 -- nil if there's nowhere, the caller holds where it is
-local function findContainSpot( self, myTbl, watchPos )
+local function findContainSpot( self, myTbl, watchPos, maxDist )
     local deaths = term_Heat.GetHeatTable( "term_deaths", myTbl.isTerminatorHunterChummy ) or noHeat
-    local maxDist = myTbl.GetRealDuelEnemyDist( self, myTbl )
+    local vehicleDanger = myTbl.GetVehicleDanger( self, myTbl )
+    maxDist = maxDist or myTbl.GetRealDuelEnemyDist( self, myTbl )
     local viewOffset = myTbl.GetViewOffset( self )
     local occupied = {}
     myTbl.PopulateWithAreaOccupiedCounts( self, myTbl, occupied )
@@ -589,7 +598,7 @@ local function findContainSpot( self, myTbl, watchPos )
 
         local score = ( scoreData.decreasingScores[area1:GetID()] or 1000 ) - 10 -- closest first
         scoreData.decreasingScores[id] = score
-        if ( occupied[id] or 0 ) > 1 then return score end
+        if ( occupied[id] or 0 ) > 1 or ( vehicleDanger[id] or 0 ) >= myTbl.TooMuchVehicleDanger then return score end
 
         local center = area2:GetCenter()
         local dist = center:Distance( watchPos )
@@ -718,7 +727,7 @@ end
 function ENT:TermSoldier_CanPush( myTbl )
     myTbl = myTbl or entMeta.GetTable( self )
     if not myTbl.TermSoldier_CanBeOrdered( self, myTbl ) then return false end
-    if myTbl.IsTaskActive( self, "movement_contain" ) then return false end
+    if myTbl.IsTaskActive( self, "movement_contain" ) or myTbl.IsTaskActive( self, "movement_surround" ) then return false end
     return myTbl.TermSoldier_IsEngaged( self, myTbl )
 
 end
@@ -978,7 +987,7 @@ local whyChoices = {
         local deaths, killzone = killzoneAlongPath( self, myTbl )
         if deaths >= CONTAIN_DEATHS and IsValid( killzone ) then
             local watchPos = killzone:GetCenter() + myTbl.GetViewOffset( self )
-            return "movement_contain", "too many of us died getting in there, ill wait for them to come out", { WatchPos = watchPos }
+            return "movement_contain", "too many of us died getting in there, ill wait for them to come out", { WatchPos = watchPos, WatchArea = killzone }
 
         end
         if not orderableSquad( self, myTbl ) then
@@ -1039,6 +1048,14 @@ local whyChoices = {
     end,
     containover = function()
         return "movement_handler", "nobody came out, time to rethink"
+
+    end,
+    surroundover = function()
+        return "movement_handler", "watched it long enough, time to rethink"
+
+    end,
+    killzonecooled = function()
+        return "movement_handler", "we blew it up in there, it might be safe now"
 
     end,
     -- whyData is where the squad last saw them
@@ -1211,6 +1228,27 @@ local closingIn = {
     ["movement_intercept"] = true,
 }
 
+local SURROUND_WITHIN = 2000 -- further out than this, we just keep heading over
+
+-- where task would take us, if a vehicle's made it too dangerous there, nil if it's fine
+local function vehicleDangerNearDestination( self, myTbl, task, data )
+    local pos
+    if task == "movement_investigate" then
+        pos = data.Pos
+
+    elseif task == "movement_intercept" then
+        pos = data and data.InterceptPos or myTbl.lastInterceptPos
+
+    elseif closingIn[task] then
+        pos = myTbl.EnemyLastPos
+
+    end
+    if not pos or entMeta.GetPos( self ):Distance( pos ) > SURROUND_WITHIN then return end
+    if myTbl.VehicleDangerAt( self, pos ) < myTbl.TooMuchVehicleDanger then return end
+    return pos
+
+end
+
 local function decide( self, myTbl, currentTask, why, whyData, failed )
     local task, reason, data
     local whyChoice = why and whyChoices[why]
@@ -1229,6 +1267,16 @@ local function decide( self, myTbl, currentTask, why, whyData, failed )
 
     end
 
+    -- before the squad gate too, nobody pushes into a strider's cannon
+    local dangerPos = vehicleDangerNearDestination( self, myTbl, task, data )
+    if dangerPos and myTbl.IsSeeEnemy then
+        task, reason, data = "movement_shootfromcover", "it's too dangerous over there, ill shoot from here", nil
+
+    elseif dangerPos then
+        task, reason, data = "movement_surround", "it's too dangerous in there, surround it", { WatchPos = dangerPos + myTbl.GetViewOffset( self ) }
+
+    end
+
     if task == "movement_rushsmartandshoot" and not squadAllowsRush( self, myTbl ) then
         if myTbl.TermSoldier_IsEngaged( self, myTbl ) then
             wantPush( self, myTbl.term_Squad )
@@ -1241,7 +1289,7 @@ local function decide( self, myTbl, currentTask, why, whyData, failed )
     end
 
     -- after the squad gate, it turns rushes into approaches
-    if closingIn[task] and not myTbl.TermSoldier_Fearless then
+    if ( closingIn[task] or task == "movement_surround" ) and not myTbl.TermSoldier_Fearless then
         local squad = orderableSquad( self, myTbl )
         if squad and fallingBack( squad ) then
             task, reason, data = "movement_regroup", "we're falling back, not closing in", nil
@@ -1277,25 +1325,8 @@ function ENT:TermSoldier_DecideFailed( myTbl, currentTask, why, whyData )
 
 end
 
-local SHELLED_RADIUS = 500 -- a big gun's blast
-
--- something on our side just shelled pos, what was killing us in there might be dead, so the deaths there don't count anymore
--- the strider calls it on everyone near, only someone watching pos does anything
-function ENT:TermSoldier_KillzoneShelled( pos )
-    local myTbl = entMeta.GetTable( self )
-    local containing = myTbl.m_ActiveTasks.movement_contain
-    if not containing or containing.WatchPos:DistToSqr( pos ) > SHELLED_RADIUS ^ 2 then return end
-
-    for _, area in ipairs( navmesh.Find( pos, SHELLED_RADIUS, SHELLED_RADIUS, SHELLED_RADIUS ) ) do
-        term_Heat.ClearArea( "term_deaths", myTbl.isTerminatorHunterChummy, area )
-
-    end
-    myTbl.TermSoldier_Decide( self, myTbl, "movement_contain" )
-    self:RestartMotionCoroutine()
-
-end
-
 local CONTAIN_SPOT_DIST = 50
+local SURROUND_LEAD_DIST = 1000 -- seen this far from what we're surrounding, they got away
 
 -- path to pos and take a step along it, false if there's no way there
 -- give avoidPos to go around it, like where the enemy was
@@ -1316,6 +1347,62 @@ local function walkTowards( self, myTbl, data, pos, avoidPos )
     end
     coroutine_yield()
     myTbl.ControlPath2( self, not myTbl.IsSeeEnemy )
+    return true
+
+end
+
+local FRAG_CLOSEST = 450 -- any closer and we're in it too
+local FRAG_FURTHEST = 1500
+local FRAG_TIME = 4 -- to get it out and throw it
+local FRAG_SQUAD_WAIT = 10 -- one at a time, the last one has to go off before we know if it did anything
+
+-- one of our frags, into the killzone we're watching
+-- true while we're busy with it
+local function throwFragIn( self, myTbl, data )
+    local cur = CurTime()
+    local putAway = data.PutAway
+    if putAway then
+        local frag = myTbl.GetActiveLuaWeapon( self, myTbl )
+        if IsValid( frag ) and frag.ThrowAt and data.FragUntil > cur then
+            self:shootAt( data.WatchPos )
+            myTbl.lastShootingType = "soldiercontain_fragkillzone"
+            return true
+
+        end
+        -- thrown, or it never got the chance
+        data.PutAway = nil
+        if myTbl.IsHolsteredWeap( self, putAway ) then self:SetupWeapon( putAway ) end
+        return false
+
+    end
+
+    if data.NextFrag > cur then return false end
+    data.NextFrag = cur + 2
+    local squad = myTbl.term_Squad
+    if squad and ( squad.nextFrag or 0 ) > cur then return false end
+
+    local frag
+    for wep in pairs( self:GetHolsteredWeapons() ) do
+        if IsValid( wep ) and entMeta.GetClass( wep ) == "weapon_frag" then frag = wep break end
+
+    end
+    if not frag then return false end
+    -- or it'd drop its gun
+    local gun = self:GetActiveWeapon()
+    if not IsValid( gun ) or not myTbl.CanHolsterWeap( self, gun ) then return false end
+
+    local myShoot = myTbl.GetShootPos( self )
+    local dist = myShoot:Distance( data.WatchPos )
+    if dist < FRAG_CLOSEST or dist > FRAG_FURTHEST then return false end
+    if not terminator_Extras.PosCanSee( myShoot, data.WatchPos ) then return false end
+
+    self:SetupWeapon( frag )
+    local held = myTbl.GetActiveLuaWeapon( self, myTbl )
+    if not IsValid( held ) then return false end
+    held.ThrowAt = data.WatchPos
+    data.PutAway = gun
+    data.FragUntil = cur + FRAG_TIME
+    if squad then squad.nextFrag = cur + FRAG_SQUAD_WAIT end
     return true
 
 end
@@ -1347,6 +1434,33 @@ ENT.MyTasks = {
     ["movement_followtarget"] = true,
     ["movement_backthehellup"] = true,
     ["movement_backthehellup_frompos"] = true,
+    ["movement_gotoarea"] = true,
+    ["vehicledanger_handler"] = true,
+
+    -- we set off before it got dangerous over there, think again
+    ["soldier_vehicledanger_handler"] = {
+        StartsOnInitialize = true,
+        StopsWhenPlayerControlled = true,
+        OnStart = function( _self, data )
+            data.nextCheck = 0
+
+        end,
+        BehaveUpdatePriority = function( self, data )
+            if data.nextCheck > CurTime() then return end
+            data.nextCheck = CurTime() + 1
+
+            local myTbl = entMeta.GetTable( self )
+            for task, taskData in pairs( myTbl.m_ActiveTasks ) do
+                if not closingIn[task] and task ~= "movement_investigate" then continue end
+                if not vehicleDangerNearDestination( self, myTbl, task, taskData ) then continue end
+                myTbl.KillAllTasksWith( self, "movement" )
+                myTbl.TermSoldier_Decide( self, myTbl )
+                self:RestartMotionCoroutine()
+                return
+
+            end
+        end,
+    },
 
     ["soldier_fearsounds_handler"] = {
         StartsOnInitialize = true,
@@ -1880,6 +1994,8 @@ ENT.MyTasks = {
                 scoreData.occupiedAreaCosts = {}
                 scoreData.OverusedAreaIds = data.OverusedAreaIds or {}
                 scoreData.DistToEnemySqr = distToEnemy ^ 2
+                scoreData.vehicleDanger = myTbl.GetVehicleDanger( self, myTbl )
+                scoreData.tooMuchVehicleDanger = myTbl.TooMuchVehicleDanger
                 scoreData.minCoverposZ = math.max( myPos.z + -50, enemysShoot.z + -100 ) -- dont go below the enemy's shoot pos
 
                 if hasBrains and IsValid( enemysNav ) then
@@ -1961,6 +2077,19 @@ ENT.MyTasks = {
                             score = score / 6 -- stupid ones really wanna get closer
 
                         end
+                    end
+
+                    -- and going somewhere a vehicle's made dangerous
+                    if not outsideDonut and ( scoreData.vehicleDanger[area2sId] or 0 ) >= scoreData.tooMuchVehicleDanger then
+                        if coverFound then
+                            score = score / 10
+
+                        else
+                            score = score / 4
+
+                        end
+                        outsideDonut = true
+
                     end
 
                     -- treat getting close to anyone else like leaving the donut
@@ -2897,11 +3026,27 @@ ENT.MyTasks = {
         end,
     },
     -- watch a killzone too deadly to push through, for whoever comes out of it
+    -- throws its frag in, if it's got one
     ["movement_contain"] = {
         OnStart = function( self, data )
             self:InvalidatePath( "containing" )
             data.ContainUntil = CurTime() + math.Rand( 20, 30 )
             data.NextNewPath = 0
+            data.NextFrag = CurTime() + math.Rand( 3, 8 )
+
+        end,
+        OnEnd = function( self )
+            local wep = self:GetActiveLuaWeapon()
+            if IsValid( wep ) then wep.ThrowAt = nil end -- still in our hands, it's for our enemy now
+
+        end,
+        -- cooled is every area that was in it, id -> true
+        OnKillzoneCooled = function( self, data, cooled )
+            if not IsValid( data.WatchArea ) or not cooled[data.WatchArea:GetID()] then return end
+            local myTbl = entMeta.GetTable( self )
+            if term_Heat.Get( "term_deaths", myTbl.isTerminatorHunterChummy, data.WatchArea ) >= CONTAIN_DEATHS then return end
+            myTbl.TermSoldier_Decide( self, myTbl, "movement_contain", "killzonecooled" )
+            self:RestartMotionCoroutine()
 
         end,
         CanPickupWeapon = function() return false end, -- stay on watch
@@ -2939,9 +3084,88 @@ ENT.MyTasks = {
 
             end
 
+            if throwFragIn( self, myTbl, data ) then return end
+
+            myTbl.RunTask( self, "NotReallyStuck" )
             self:justLookAt( data.WatchPos )
             myTbl.lastShootingType = "soldiercontain_watchkillzone"
             myTbl.overrideCrouch = CurTime() + 0.25
+
+        end,
+        ShouldRun = function( self )
+            return self:canDoRun()
+
+        end,
+    },
+    -- our enemy's somewhere a strider or a gunship's tearing up
+    -- hole up around it, and shoot whoever comes out
+    ["movement_surround"] = {
+        OnStart = function( self, data )
+            self:InvalidatePath( "surrounding" )
+            data.SurroundUntil = CurTime() + math.Rand( 15, 25 )
+            data.NextNewPath = 0
+            data.NextNewSpot = 0
+            data.NextSuppress = CurTime() + math.Rand( 2, 6 )
+
+        end,
+        CanPickupWeapon = function() return false end, -- stay on watch
+        OnDamaged = function( _self, data, dmg ) -- they can hit us here, somewhere else then
+            if dmg:GetDamage() <= 1 then return end
+            data.WantsNewSpot = true
+
+        end,
+        BehaveUpdateMotion = function( self, data )
+            local myTbl = entMeta.GetTable( self )
+            if myTbl.IsSeeEnemy then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_surround", "seeenemyagain" )
+                return
+
+            end
+            local cur = CurTime()
+            if data.SurroundUntil < cur then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_surround", "surroundover" )
+                return
+
+            end
+
+            -- they got out, and someone else saw them
+            local leadWhy, leadData = allyLead( self, myTbl, 5 )
+            local leadPos = leadData or leadWhy and myTbl.lastInterceptPos
+            if leadPos and leadPos:Distance( data.WatchPos ) > SURROUND_LEAD_DIST then
+                myTbl.TermSoldier_Decide( self, myTbl, "movement_surround", leadWhy, leadData )
+                return
+
+            end
+
+            local myPos = entMeta.GetPos( self )
+            if data.NextNewSpot < cur and ( not data.Spot or data.WantsNewSpot or myTbl.VehicleDangerAt( self, data.Spot ) >= myTbl.TooMuchVehicleDanger ) then
+                data.WantsNewSpot = nil
+                data.Spot = findContainSpot( self, myTbl, data.WatchPos, SURROUND_WITHIN ) or myPos
+                data.NextNewSpot = CurTime() + 3 -- after, the search takes a while, and starts over if something restarts us
+
+            end
+            if myPos:DistToSqr( data.Spot ) > CONTAIN_SPOT_DIST ^ 2 then
+                if not walkTowards( self, myTbl, data, data.Spot ) then
+                    data.Spot = myPos
+
+                end
+                return
+
+            end
+
+            if data.NextSuppress < cur then
+                data.NextSuppress = cur + math.Rand( 5, 10 )
+                if IsValid( myTbl.GetEnemy( self ) ) and myTbl.LikesToSuppress( self, myTbl ) and myTbl.CanSuppress( self, myTbl ) then
+                    myTbl.TermSoldier_Decide( self, myTbl, "movement_surround", "suppresschance" )
+                    return
+
+                end
+            end
+
+            myTbl.RunTask( self, "NotReallyStuck" )
+            self:justLookAt( data.WatchPos )
+            myTbl.lastShootingType = "soldiersurround_watch"
+            myTbl.overrideCrouch = cur + 0.25
 
         end,
         ShouldRun = function( self )
@@ -3402,6 +3626,7 @@ ENT.MyTasks = {
                     scoreData.increasingScores = {}
                     scoreData.AlreadyPatrolledAreas = data.AlreadyPatrolledAreas
                     scoreData.searchedHeat = term_Heat.GetHeatTable( "soldier_searched", myTbl.isTerminatorHunterChummy ) or noHeat
+                    scoreData.vehicleDanger = myTbl.GetVehicleDanger( self, myTbl )
                     scoreData.enemySeenHeat = term_Heat.GetHeatTable( "soldier_enemyseen", myTbl.isTerminatorHunterChummy ) or noHeat
                     scoreData.self = self
                     scoreData.myTbl = myTbl
@@ -3432,6 +3657,11 @@ ENT.MyTasks = {
                         local searched = scoreData.searchedHeat[area2sId]
                         if searched then
                             score = score / ( 1 + searched )
+
+                        end
+                        local danger = scoreData.vehicleDanger[area2sId]
+                        if danger then
+                            score = score / ( 1 + danger * 2 ) -- not under the strider's feet
 
                         end
                         local enemySeen = scoreData.enemySeenHeat[area2sId]

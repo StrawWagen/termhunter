@@ -1201,6 +1201,12 @@ It doesn't cover being under a displacement, `self.overrideVeryStuck`, or being 
 
 Bots with `ENT.ReallyStuckDisable`, or no `MoveSpeed` or `AccelerationSpeed`, are never checked. You can change those at any time.
 
+### "vehicledanger_handler"
+Gets the bot out of wherever a strider, a gunship or a landing dropship is making dangerous.
+- Bots that aren't scared stay put, it asks `ENT:EnemyIsLethalInMelee( vehicle )`.
+- `self.TooMuchVehicleDanger` is how dangerous somewhere has to be before the bot won't walk in there.
+- Zombies and the like ignore all of it, see `ENT:CaresAboutVehicleDanger()`.
+
 ### "inform_handler"
 Manages sharing enemy position and relation with allies.
 - `self.InformRadius` defines the enemy information sharing distance

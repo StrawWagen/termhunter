@@ -127,8 +127,7 @@ ENT.m_SentTo = nil
 function ENT:NextLead()
     if self.m_SentTo then return self.m_SentTo, "sentTo" end
     -- see ENT:ReceiveInform in terminator_bigvehicle_base.lua
-    local toldAt = self:InterceptPos()
-    if toldAt then return toldAt, "intercept" end
+    if self.lastInterceptPos then return self.lastInterceptPos, "intercept" end
     -- see terminator_sharedbrain/sv_hearing.lua
     if self:validSoundHint() then return self.lastHeardSoundHint.source, "soundHint" end
     return navigator.WanderPos( self ), "wander"

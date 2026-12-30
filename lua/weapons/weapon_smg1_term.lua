@@ -108,6 +108,9 @@ local function RandomAngle(min,max)
 	)
 end
 
+local grenadeRadius = GetConVar( "sk_smg1_grenade_radius" )
+local grenadeDamage = GetConVar( "sk_npc_dmg_smg1_grenade" )
+
 function SWEP:SecondaryAttack()
 	if !self:CanSecondaryAttack() then return end
 
@@ -123,6 +126,9 @@ function SWEP:SecondaryAttack()
 	grenade:SetOwner(self:GetOwner())
 	grenade:Spawn()
 	grenade:SetCustomCollisionCheck(true)
+	grenade:CallOnRemove("terminator_explosion",function(exploded)
+		hook.Run("Term_Explosion",exploded:GetOwner(),exploded:GetPos(),grenadeRadius:GetFloat(),grenadeDamage:GetFloat())
+	end)
 	
 	self:SetNextPrimaryFire(CurTime()+0.5)
 	-- TODO: secondary fire ammo
