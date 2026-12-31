@@ -61,6 +61,7 @@ local methods = SharedBrain.Hemisphere( "tasks" )
 function methods:RunTask( event, ... )
     local myTbl = entMeta.GetTable( self )
     local m_ActiveTasksNum = myTbl.m_ActiveTasksNum
+    if not m_ActiveTasksNum then return end -- not spawned yet, homeless_nextbot gives him his waker before Spawn
 
     -- cached as hollow, no callbacks in here, cache is reset after some time, or when a new task is started
     local hollowEvents = myTbl.m_HollowEventCache

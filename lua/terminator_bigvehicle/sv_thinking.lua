@@ -8,6 +8,52 @@ terminator_Extras.bigVehicleThinking = thinking
 
 local vecZero = Vector( 0, 0, 0 )
 
+--[[------------------------------------
+    Room for the builds
+    a tick that takes longer than it lasts piles up, 6 striders and the builds together were 18ms of a 15ms tick, 2 fps
+    the bodies have to think, the footholds and routes can wait, so they build slower the more the bodies are using
+--------------------------------------]]
+
+local averageOver = 10 -- ticks, bodies don't all think on the same one
+
+local spentTick = 0
+local spentSeconds = 0 -- by every body, so far on spentTick
+local averageSeconds = 0 -- a tick
+
+local function nextTick()
+    local tick = engine.TickCount()
+    local passed = tick - spentTick
+    if passed == 0 then return end
+
+    -- nobody asked for a while, or the map changed, whatever they were using then says nothing about now
+    if passed < 0 or passed > averageOver then
+        averageSeconds = 0
+
+    else
+        averageSeconds = averageSeconds + ( spentSeconds - averageSeconds ) / averageOver
+
+    end
+    spentTick = tick
+    spentSeconds = 0
+
+end
+
+--[[---
+    thinking.BuildShare
+    @desc How much of its time a tick a build can take, less the more the bodies' thinking is using, see busyShare in sv_bigvehiclecfg.lua.
+    @return number, leastBuildShare to 1
+---]]
+function thinking.BuildShare()
+    nextTick()
+    -- looked up here, it loads after this file
+    local cfg = terminator_Extras.bigVehicleCfg
+    local costCfg = cfg.Cost
+    local left = engine.TickInterval() * costCfg.busyShare - averageSeconds
+    local buildsWant = costCfg.buildSecondsPerTick + cfg.Routes.buildSecondsPerTick
+    return math.Clamp( left / buildsWant, costCfg.leastBuildShare, 1 )
+
+end
+
 local function timerName( ent )
     return "terminator_bigvehiclethink_" .. ent:GetCreationID()
 
@@ -37,7 +83,10 @@ function thinking.Start( ent, seconds, think, frozen )
             return
 
         end
+        nextTick()
+        local startedAt = SysTime()
         think( ent )
+        spentSeconds = spentSeconds + SysTime() - startedAt
 
     end )
 end

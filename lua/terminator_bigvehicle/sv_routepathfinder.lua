@@ -98,6 +98,18 @@ function routePathfinder.New( name, args, pathfinder )
 
     end
 
+    -- everything a partial route asked for is built
+    function pathfinder.Grown( _, plan )
+        local asked = plan.path.asked
+        if not asked then return false end
+        for key in pairs( asked ) do
+            if not routes.ChunkBuiltAt( name, key ) then return false end
+
+        end
+        return true
+
+    end
+
     -- a goal anywhere in the same chunk is the same place
     function pathfinder.SameGoal( _, a, b )
         return routes.ChunkKeyAt( name, a ) == routes.ChunkKeyAt( name, b )

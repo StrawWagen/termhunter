@@ -30,7 +30,7 @@ local cellSize = footholds.Cell
 -- how high over the floor it's traced at, someone's chest, over furniture and railings
 local chest = Vector( 0, 0, 50 )
 -- crawling, through a vent, or a hole in a wall
-local crouched = Vector( 0, 0, 24 )
+local crouched = 24
 -- how far up or down the next bit of floor can be, a jump up, a drop
 local mostUp = 64
 local mostDown = 100
@@ -77,6 +77,7 @@ end
 
 local sightTrResult = {}
 local sightTrData = { output = sightTrResult }
+local sightEnd = Vector( 0, 0, 0 ) -- reused, for an end worked out in numbers
 
 -- as the bots see, through props
 local function sees( from, to )
@@ -113,7 +114,9 @@ local boxCells = 5 -- has to divide a footholds chunk's 30
 local boxSize = cellSize * boxCells
 
 -- { mins, columns, coarse } each, columns[columnKey] = { floor, ... }
--- a floor, { gx, gy, key, floor, chest, steps }, steps[way], what's one step that way, see stepsFrom
+-- a floor, { gx, gy, key, floor, chest, steps, gone, opened }, steps[way], what's one step that way, see stepsFrom
+-- gone, forgotten, its box is read again, cells keep theirs and swap it for the new one, see floorNow
+-- opened, something there broke or moved, not just built finer, so there could be a new way through
 interior.boxes = interior.boxes or {}
 local boxes = interior.boxes
 
@@ -193,7 +196,9 @@ local function floorsIn( gx, gy, low, high )
         local box = boxAt( bx, by, bz )
         if not box then return false end
         anyCoarse = anyCoarse or box.coarse
-        for _, floor in ipairs( box.columns[column] or {} ) do
+        local floors = box.columns[column]
+        if not floors then continue end
+        for _, floor in ipairs( floors ) do
             local z = floor.floor.z
             if z >= low and z <= high then columnFloors[#columnFloors + 1] = floor end
 
@@ -203,14 +208,22 @@ local function floorsIn( gx, gy, low, high )
 
 end
 
+-- reused
+local stepFrom = Vector( 0, 0, 0 )
+local stepTo = Vector( 0, 0, 0 )
+
 -- stood up, crawling, or up over whatever's between them
 local function canStep( from, to )
     if clearBetween( from.chest, to.chest ) then return true end
-    if clearBetween( from.floor + crouched, to.floor + crouched ) then return true end
-    local over = math.max( from.floor.z, to.floor.z ) + chest.z
-    local overFrom = Vector( from.floor.x, from.floor.y, over )
-    local overTo = Vector( to.floor.x, to.floor.y, over )
-    return clearBetween( from.chest, overFrom ) and clearBetween( overFrom, overTo ) and clearBetween( overTo, to.chest )
+    local fromX, fromY, fromZ = from.floor:Unpack()
+    local toX, toY, toZ = to.floor:Unpack()
+    stepFrom:SetUnpacked( fromX, fromY, fromZ + crouched )
+    stepTo:SetUnpacked( toX, toY, toZ + crouched )
+    if clearBetween( stepFrom, stepTo ) then return true end
+    local over = math.max( fromZ, toZ ) + chest.z
+    stepFrom:SetUnpacked( fromX, fromY, over )
+    stepTo:SetUnpacked( toX, toY, over )
+    return clearBetween( from.chest, stepFrom ) and clearBetween( stepFrom, stepTo ) and clearBetween( stepTo, to.chest )
 
 end
 
@@ -248,19 +261,33 @@ local function stepsFrom( floor, way )
 
 end
 
+local function forgetBox( key, box, opened )
+    boxes[key] = nil
+    for _, floors in pairs( box.columns ) do
+        for _, floor in ipairs( floors ) do
+            floor.gone = true
+            floor.opened = opened
+
+        end
+    end
+end
+
 -- floors nearby step onto the ones that went, so theirs go too
-local function forgetFloors( mins, maxs )
+local function forgetFloors( mins, maxs, opened )
     local grown = Vector( boxSize, boxSize, boxSize )
     local low, high = mins - grown * 2, maxs + grown
     for key, box in pairs( boxes ) do
-        if box.mins:WithinAABox( low, high ) then boxes[key] = nil end
+        if box.mins:WithinAABox( low, high ) then forgetBox( key, box, opened ) end
 
     end
 end
 
-hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_interior", forgetFloors )
+hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_interior", function( mins, maxs ) forgetFloors( mins, maxs, true ) end )
 
-hook.Add( "terminator_bigvehicle_footholds_reset", "terminator_bigvehicle_interior", function() table.Empty( boxes ) end )
+hook.Add( "terminator_bigvehicle_footholds_reset", "terminator_bigvehicle_interior", function()
+    for key, box in pairs( boxes ) do forgetBox( key, box, false ) end
+
+end )
 
 -- coarse till now
 hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_interior", function( chunk, full )
@@ -268,7 +295,7 @@ hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_interi
     local size = footholds.ChunkSize
     local cx, cy, cz = footholds.ChunkCoords( chunk )
     local mins = Vector( cx * size, cy * size, cz * size )
-    forgetFloors( mins, mins + Vector( size, size, size ) )
+    forgetFloors( mins, mins + Vector( size, size, size ), false )
 
 end )
 
@@ -289,7 +316,9 @@ local lookoutCells = 2 -- a cell this near one, that sees it, has no need to be 
 local function nearLookout( rooms, cell )
     for gx = cell.gx - lookoutCells, cell.gx + lookoutCells do
         for gy = cell.gy - lookoutCells, cell.gy + lookoutCells do
-            for _, other in ipairs( rooms.lookoutsAt[columnKey( gx, gy )] or {} ) do
+            local others = rooms.lookoutsAt[columnKey( gx, gy )]
+            if not others then continue end
+            for _, other in ipairs( others ) do
                 if math.abs( other.floor.z - cell.floor.z ) < sameFloor and clearBetween( cell.chest, other.chest ) then return other end
 
             end
@@ -335,6 +364,23 @@ local function join( a, b )
     if lookoutA == lookoutB then return end
     lookoutA.beside[lookoutB] = true
     lookoutB.beside[lookoutA] = true
+
+end
+
+-- the floor a cell's on, as it is now, nil when there's none anymore, false while it isn't all built there
+-- nearly always the one it's got, one check
+local function floorNow( cell )
+    local on = cell.on
+    if not on.gone then return on end
+    local z = on.floor.z
+    local floors, anyCoarse = floorsIn( cell.gx, cell.gy, z - 1, z + 1 )
+    if not floors then return false end
+    for _, floor in ipairs( floors ) do
+        if floor.key == cell.key then return floor end
+
+    end
+    -- coarse, it could only be missing till it's built in full
+    if anyCoarse then return false end
 
 end
 
@@ -387,11 +433,13 @@ local function spread( rooms, eye, facing, now )
     local headStart = cell.at >= rooms.startedAt and cell.at - rooms.startedAt < cfg.headStartSeconds
     if not headStart and inView( eye, facing, cell.chest ) then
         cell.likely = 0
-        cell.watched = true -- goes on from here once they could have doubled back into it, see lookAt
+        cell.watched = true -- goes on from here once they could have doubled back into it, see goOnFrom
         return true
 
     end
 
+    -- it broke under them, they still went on from there
+    cell.on = floorNow( cell ) or cell.on
     local leftAt = cell.spreadFrom or cell.at
     local anyCoarse = false
     for way = 1, #ways do
@@ -437,13 +485,12 @@ end
 
 local viewSize = 300
 
-local function viewKey( pos )
-    return math_floor( pos.x / viewSize ) .. " " .. math_floor( pos.y / viewSize ) .. " " .. math_floor( pos.z / viewSize )
+local function viewKey( x, y, z )
+    return boxKey( math_floor( x / viewSize ), math_floor( y / viewSize ), math_floor( z / viewSize ) )
 
 end
 
-local function noteView( rooms, pos, cell )
-    local key = viewKey( pos )
+local function noteView( rooms, key, cell )
     local view = rooms.views[key]
     if not view then
         view = {}
@@ -451,6 +498,27 @@ local function noteView( rooms, pos, cell )
 
     end
     view[cell] = true
+
+end
+
+-- every way a lookout looks, in order, made again when the cfg's saved
+local peekDirs = {}
+local peekDirsWays, peekDirsPitches
+
+local function getPeekDirs()
+    local pitches = cfg.peekPitches
+    if peekDirsWays == cfg.peekWays and peekDirsPitches == pitches then return peekDirs end
+
+    peekDirsWays = cfg.peekWays
+    peekDirsPitches = pitches
+    peekDirs = {}
+    for way = 0, cfg.peekWays - 1 do
+        for _, pitch in ipairs( pitches ) do
+            peekDirs[#peekDirs + 1] = Angle( -pitch, way * 360 / cfg.peekWays, 0 ):Forward()
+
+        end
+    end
+    return peekDirs
 
 end
 
@@ -488,25 +556,31 @@ local function lookOut( rooms, only, now )
     end
 
     local line = rooms.peekLine
-    local pitches = cfg.peekPitches
-    local yaw = math_floor( line / #pitches ) * 360 / cfg.peekWays
-    local dir = Angle( -pitches[line % #pitches + 1], yaw, 0 ):Forward()
+    local dirs = getPeekDirs()
+    local dir = dirs[line % #dirs + 1] -- wraps, tuning can shorten it halfway round
+    local x, y, z = cell.chest:Unpack()
+    local dirX, dirY, dirZ = dir:Unpack()
+    local far = cfg.peekDistance
+    sightEnd:SetUnpacked( x + dirX * far, y + dirY * far, z + dirZ * far )
     sightTrData.start = cell.chest
-    sightTrData.endpos = cell.chest + dir * cfg.peekDistance
+    sightTrData.endpos = sightEnd
     sightTrData.mask = terminator_Extras.LineOfSightMask
     util_TraceLine( sightTrData )
-    local length = sightTrResult.Fraction * cfg.peekDistance
+    local length = sightTrResult.Fraction * far
     if length > cfg.peekLeast then
         cell.outs[#cell.outs + 1] = {
-            dir = dir,
+            dir = dir, -- every lookout's, don't change it
             length = length,
         }
-        for along = cfg.peekLeast, length, viewSize * 0.5 do noteView( rooms, cell.chest + dir * along, cell ) end
+        for along = cfg.peekLeast, length, viewSize * 0.5 do
+            noteView( rooms, viewKey( x + dirX * along, y + dirY * along, z + dirZ * along ), cell )
+
+        end
 
     end
 
     rooms.peekLine = line + 1
-    if rooms.peekLine >= #pitches * cfg.peekWays then
+    if rooms.peekLine >= #dirs then
         rooms.peeking = nil
         cell.lookedOut = true
 
@@ -561,6 +635,24 @@ local function lookAt( rooms, eye, facing, now )
         rooms.counting = rooms.counting + 1
         return true
 
+    end
+
+    if cell.on.gone then
+        local opened = cell.on.opened
+        local on = floorNow( cell )
+        if on == nil then
+            -- nowhere to stand there now
+            cell.at = math.huge
+            cell.likely = 0
+            return true
+
+        end
+        if on then
+            cell.on = on
+            -- its steps are worked out again, from now, there was no way through before
+            if opened then cell.watched = true end
+
+        end
     end
 
     local beside = cell.likely < 1 and likeliestBeside( cell ) or 0
@@ -635,7 +727,7 @@ end
 
 --[[---
     interior.Think
-    @desc A slice of work, cfg.sliceSeconds, spreading, finding peeks, and looking. Every tick, somewhere slow's fine.
+    @desc A slice of work, cfg.sliceShare, spreading, finding peeks, and looking. Every tick, somewhere slow's fine.
     @param rooms table, from interior.New
     @param eye Vector or nil, where it sees from, nil and it isn't looking
     @param only table or nil, [lookout] = true, only finds peeks into these, out in the open nearly every line gets out, it's dear, and nobody needs a window
@@ -644,7 +736,7 @@ end
 function interior.Think( rooms, eye, only, facing )
     if not begin( rooms ) then return end
     local now = CurTime()
-    local stopAt = SysTime() + cfg.sliceSeconds
+    local stopAt = SysTime() + terminator_Extras.baseCoroutineThresh * cfg.sliceShare
     -- turns, so a big house doesn't hold up looking at the bit that's already spread
     repeat
         local spreading = spread( rooms, eye, facing, now )
@@ -794,7 +886,7 @@ end
     @return number
 ---]]
 function interior.PeekScore( rooms, pos, only )
-    local view = rooms.views[viewKey( pos )]
+    local view = rooms.views[viewKey( pos:Unpack() )]
     if not view then return 0 end
     local score = 0
     for cell in pairs( view ) do
@@ -815,7 +907,7 @@ end
 ---]]
 function interior.LookFor( rooms, pos, only )
     local found = {}
-    for cell in pairs( rooms.views[viewKey( pos )] or {} ) do
+    for cell in pairs( rooms.views[viewKey( pos:Unpack() )] or {} ) do
         if cell.likely > 0.1 and ( not only or only[cell] ) then found[#found + 1] = cell end
 
     end

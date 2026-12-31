@@ -4,7 +4,7 @@
 -- local doneSomething = terminator_Extras.AiCore.ThinkThreads( self, myTbl, CurTime(), thresh, distToEnem, dueling ) -- from a body's Think, every tick
 -- positional, every bot every tick, a table of args would be writes and reads the loop doesn't need
 --
--- each thread is { cor, onDone, whenBusy, onDrop } in myTbl.BehaviourThreads, keyed by name, the body makes them, see the terminator's aicore.lua
+-- each thread is { cor, onDone, whenBusy, onDrop, threshMul } in myTbl.BehaviourThreads, keyed by name, the body makes them, see the terminator's aicore.lua
 -- a thread thrown away mid work goes through AiCore.DropThread, so its onDrop always runs, one that ends itself, DONE_CLEANUP, doesn't need it
 -- a thread yields a BOT_COROUTINE_RESULTS, or nothing to keep going this tick while there's budget
 -- the yield trackers watch every resume, see terminator_aicore_profilers.lua, the tasks the threads run are terminator_sharedbrain/sv_tasks.lua's
@@ -106,7 +106,7 @@ end
     Arg1: Entity | ent |
     Arg2: table | myTbl |
     Arg3: number | cur | CurTime(), the body's Think already has it.
-    Arg4: number | thresh | Seconds of work this tick, every thread together.
+    Arg4: number | thresh | Seconds of work this tick, each thread gets this much, times its threshMul if it has one.
     Arg5: number | distToEnem | Nearer its enemy, more PATHING yields once every bot's together are past probablyLagging.
     Arg6: bool | dueling | It's fighting a player up close, even more PATHING yields.
     Ret1: bool | Whether any thread ran.
@@ -124,6 +124,7 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
         local thread = threadDat.cor
         local onDone = threadDat.onDone
         local whenBusy = threadDat.whenBusy
+        local threadThresh = thresh * ( threadDat.threshMul or 1 )
         local oldTime = SysTime()
         local myPathingCostThisTick = 0
         local wasBusy
@@ -136,7 +137,7 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
         while thread and not done do
             -- the budget is deliberately cumulative for the whole tick. profilerOverhead
             -- comes back off it so a bot runs the same code whether or not youre watching
-            if ( SysTime() - oldTime ) - profilerOverhead > thresh then
+            if ( SysTime() - oldTime ) - profilerOverhead > threadThresh then
                 stoppedFor = "outOfTime"
                 break
 
@@ -174,7 +175,7 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
                 -- overheadStart was taken right after the resume, so this is the tick total
                 -- as of this segment ending, for free. profilerOverhead is still last
                 -- iteration's, which is what we want, this segment hasnt added to it yet
-                local overshoot = ( overheadStart - oldTime ) - profilerOverhead - thresh
+                local overshoot = ( overheadStart - oldTime ) - profilerOverhead - threadThresh
 
                 profilers.RecordSegment( {
                     myTbl = myTbl,

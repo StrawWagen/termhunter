@@ -19,6 +19,7 @@ terminator_Extras.bigVehicleRoutes = routes
 
 local footholds = terminator_Extras.bigVehicleFootholds
 local routesCfg = terminator_Extras.bigVehicleCfg.Routes
+local thinking = terminator_Extras.bigVehicleThinking
 
 routes.Debugging = CreateConVar( "terminator_bigvehicle_debug_routes", "0", { FCVAR_NONE }, "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're looking at too" )
 
@@ -301,7 +302,11 @@ local function scanSpots( body, chunk )
     local spotCosts = {}
     chunk.spotCosts = spotCosts
     for index = 1, body.perChunk do
-        local ok, cost = body.spotOk( spotPos( body, chunk, index ) )
+        local pos = spotPos( body, chunk, index )
+        -- nearly half of gm_construct_backrooms' spots were outside the map, and scoring one's the slow part
+        if not util.IsInWorld( pos ) then continue end
+
+        local ok, cost = body.spotOk( pos )
         if ok then
             supported[index] = true
             -- under 1 and a route's straight line estimate could overshoot, see weights in routes.Register
@@ -831,13 +836,15 @@ end
 
 local buildTick = timing.Wrap( "routes build", function()
     queueSettled()
-    if not routes.building and #routes.queue == 0 then return end
+    -- one it's started is finished, the footholds under it could be thinned after
+    local wanted = footholds.Wanted()
+    if not routes.building and ( not wanted or #routes.queue == 0 ) then return end
 
-    local giveUpAt = SysTime() + routesCfg.buildSecondsPerTick
+    local giveUpAt = SysTime() + routesCfg.buildSecondsPerTick * thinking.BuildShare()
     while SysTime() < giveUpAt do
         local job = routes.building
         if not job then
-            job = nextJob()
+            job = wanted and nextJob()
             if not job then return end
             routes.building = job
 
@@ -954,7 +961,7 @@ end
     @param name string
     @param def table
         spotOk, function( pos ), whether the body could be held at a spot, from whatever footholds are built, coarse included.
-            It's asked about every spot of a chunk, and may only read footholds within reach, the chunk only waits for those.
+            It's asked about every spot of a chunk that's in the map, and may only read footholds within reach, the chunk only waits for those.
             It can return a cost too, how much more a step there costs, 1 or more, eg a wall it climbs slowly, under 1 counts as 1.
         changeCost, number, optional, units a step costs on top for every unit its two spots' costs differ by, a body that slows changing surface.
             Without it, climbing anything was only ever its length, and routes went up over a building and back down to save a little wall. Defaults to 0.
@@ -967,6 +974,7 @@ end
             Smaller chunks build sooner and wait on less, a long route crosses more of them.
         spotCells, number, optional, how far apart its spots are, in lattice cells, has to divide chunkCells. Defaults to 3.
         weights, table, optional, how it prices its chunks, any it leaves out are defaultWeights', every multiplier 1 or more.
+        note, function( key ), optional, a string of its own about a chunk, for terminator_bigvehicle_debug_routes.
 ---]]
 function routes.Register( name, def )
     local cell = footholds.Cell
@@ -1005,6 +1013,7 @@ function routes.Register( name, def )
     body.moveOk = def.moveOk or function( a, b ) return hullClear( body, a, b ) end
     body.reach = def.reach
     body.weights = weights
+    body.note = def.note
     body.attachOffsets = attachOffsets( def.attachRadius, spacing )
     routes.bodies[name] = body
     wakeAll( body )
@@ -1159,6 +1168,7 @@ end
 -- goal, Vector, what the estimate's toward, nil for a Flood, it spreads out cheapest first
 -- returns the search, its startChunk and startIndex set, or, when there's nowhere to start, nil and the result to hand back
 local function beginSearch( body, from, costs, goal )
+    footholds.askedAt = CurTime() -- a debug route has no body asking, it bakes too
     local startChunk, startIndex = attach( body, from )
     if not startChunk then
         local key = chunkKey( chunkAt( body, from ) )
@@ -1249,16 +1259,30 @@ local function routePoints( search, target )
 
 end
 
--- asks for what's past the cheapest dead ends, stubs cheapest first
+-- asks for what's past the first few dead ends, returns { [chunkKey] = true }, what it asked for
 local function expandStubs( body, stubs )
     local asked, count = {}, 0
     for _, stub in ipairs( stubs ) do
-        if count >= routesCfg.expandPerRoute then return end
+        if count >= routesCfg.expandPerRoute then break end
         if asked[stub.past] then continue end
 
         asked[stub.past] = true
         count = count + 1
         requestAround( body, stub.past )
+
+    end
+    return asked
+
+end
+
+-- the cheapest dead end that's nearer goalPos than from is goes first, so it's where a partial route walks, none is, they're left as they were
+-- the cheapest of all could be the other way entirely, off a tall roof, climbing down toward the goal looked dearer than walking away over the roofs
+local function towardFirst( stubs, from, goalPos )
+    local nearer = from:DistToSqr( goalPos )
+    for i, stub in ipairs( stubs ) do
+        if stub.pos:DistToSqr( goalPos ) >= nearer then continue end
+        table.insert( stubs, 1, table.remove( stubs, i ) )
+        return
 
     end
 end
@@ -1270,14 +1294,23 @@ local function bodyNamed( name )
 
 end
 
--- in a coroutine, every searchYieldEvery nodes opened, a PATHING yield, every bot's pathing shares one budget, see AiCore.ThinkThreads
+-- in a coroutine, every searchPauseEvery nodes opened, a yield, every searchYieldEvery, a PATHING one, every bot's pathing shares one budget, see AiCore.ThinkThreads
 -- outside one, a console command's, it runs straight through
 -- the graph can change while it's yielded, what it read stays whole, the old chunk's ends still join up, a route's versions says it's stale
 -- the results are looked up here, autorun/server/terminator_aicore.lua loads after this file
 -- returns false when it yielded and stillWanted, nil for always, says it's no longer wanted, the terminator's term_cancelPathGen
 local function carryOn( opened, yields, stillWanted )
-    if not yields or opened % routesCfg.searchYieldEvery ~= 0 then return true end
-    timing.Yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
+    if not yields then return true end
+    if opened % routesCfg.searchYieldEvery == 0 then
+        timing.Yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
+
+    elseif opened % routesCfg.searchPauseEvery == 0 then
+        timing.Yield()
+
+    else
+        return true
+
+    end
     return not stillWanted or stillWanted()
 
 end
@@ -1293,9 +1326,9 @@ end
     @param costs table or nil, your own, [chunkKey] = extra, moving through that chunk costs 1 + extra times more
         every extra 0 or more, the estimate needs it. Your own, so one body's lessons never reroute another.
     @param stillWanted function or nil, asked after every yield, false and it stops, "cancelled"
-    @return table, { status, points, cost, segKeys, versions }
+    @return table, { status, points, cost, segKeys, versions, asked }
         status, "found", all the way to a spot near to.
-            "partial", to the end of what's built that looks cheapest, it's asked for what's past there.
+            "partial", to the end of what's built that looks cheapest, of those nearer to if there's any, it's asked for what's past there.
             "pending", nothing's built where it starts, it's asked for that.
             "none", it can't get anywhere from there, or can't start at all.
             "cancelled", stillWanted said no part way.
@@ -1303,6 +1336,7 @@ end
         cost, of the points, 0 when there are none.
         segKeys, [i] = the key of the chunk walked through to reach points[i], for a costs table, see routes.ChunkKeyAt.
         versions, [key] = each of those chunks' routes.ChunkBuiltAt as the search read it, a different one now, the route's out of date there.
+        asked, partial only, { [key] = true }, the chunks it asked for, once they're built asking again gets further.
 ---]]
 function routes.Route( name, from, to, costs, stillWanted )
     local body = bodyNamed( name )
@@ -1366,11 +1400,12 @@ function routes.Route( name, from, to, costs, stillWanted )
         result = { status = "found", points = points, cost = gScore[goalNode], segKeys = segKeys, versions = versions }
 
     else
-        expandStubs( body, stubs )
+        towardFirst( stubs, from, goalPos )
+        local asked = expandStubs( body, stubs )
         local best = stubs[1]
         if best then
             local points, segKeys, versions = routePoints( search, best )
-            result = { status = "partial", points = points, cost = gScore[best], segKeys = segKeys, versions = versions }
+            result = { status = "partial", points = points, cost = gScore[best], segKeys = segKeys, versions = versions, asked = asked }
 
         else
             result = noRoute( "none" )
@@ -1498,6 +1533,42 @@ function routes.ChunkBounds( name, key )
     local cx, cy, cz = chunkCoords( key )
     local mins = Vector( cx * size, cy * size, cz * size )
     return mins, mins + Vector( size, size, size )
+
+end
+
+-- the least any spot in the chunk costs, huge without any, see spotOk in routes.Register, kept on the chunk, a rebuild's a new one
+-- spotCosts leaves out every spot costing 1, flat floor, so it goes by island, that's got them all
+local function cheapestSpot( chunk )
+    local cheapest = chunk.cheapestSpot
+    if cheapest then return cheapest end
+    cheapest = math.huge
+    local spotCosts = chunk.spotCosts
+    for index in pairs( chunk.island ) do cheapest = math.min( cheapest, spotCosts[index] or 1 ) end
+    chunk.cheapestSpot = cheapest
+    return cheapest
+
+end
+
+--[[---
+    routes.ChunksDownTo
+    @desc How many chunks down from this one the nearest with a spot costing no more than cost is, 0 this one's got one. Lookups only, it never traces.
+        For a body to price how far it'd fall, its floor's its cheapest spots.
+    @param name string, the body's, see Register
+    @param key number, the chunk's, see routes.ChunkKeyAt
+    @param cost number
+    @param most number, how many down it looks, most when there's none by then
+    @return number or nil, nil when it met one that isn't built first
+---]]
+function routes.ChunksDownTo( name, key, cost, most )
+    local chunks = bodyNamed( name ).chunks
+    local cx, cy, cz = chunkCoords( key )
+    for down = 0, most do
+        local chunk = chunks[chunkKey( cx, cy, cz - down )]
+        if not chunk then return end
+        if cheapestSpot( chunk ) <= cost then return down end
+
+    end
+    return most
 
 end
 
@@ -1680,7 +1751,8 @@ local function drawNear( body, ply, level )
     end
 
     if not looked then return end
-    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s", body.name, looked.multiplier, looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s" ), drawSeconds, false )
+    local note = body.note and ", " .. body.note( looked.key ) or ""
+    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s%s", body.name, looked.multiplier, looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s", note ), drawSeconds, false )
     if level >= 2 then drawSpots( body, looked ) end
 
 end

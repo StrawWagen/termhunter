@@ -42,6 +42,7 @@ local CurTime = CurTime
     CanSeePoint( ent, pos ), bool, optional, whether it sees a corner from where it is, checked alongside CanWalkLineTo where a look aims, nil it always does, see Following
     LegSpeed( ent, from, to ), number, optional, units a second it'd go along that stretch of a plan, a look reaches aheadSeconds at the slowest, nil no limit
     Changed( ent, plan ), bool, optional, what plan.path was built from has changed since
+    Grown( ent, plan ), bool, optional, it knows more past the end of a partial plan than when it built it, building again gets further
     SameGoal( ent, a, b ), bool, optional, whether two goals are the same place, a new plan there keeps the stuck clock, see Stuck
     OnPathStuck( ent, pos, approach ), optional, it's getting nowhere, anything the pathfinder can look at again
     ReachedGoal( ent, pos, goal, radius ), bool, optional, whether pos counts as at the task's goal, straight line distance without one
@@ -68,6 +69,11 @@ local defaults = terminator_Extras.TuningTable( Paths, "Defaults", {
     -- up to speed on open ground that's far, climbing a wall it never gets up to speed, so it's close
     aheadSeconds = 3,
     replanCheckSeconds = 0.5, -- how often it asks whether the plan needs building again
+    -- a partial plan's built again with this many seconds left at the speed it's going, or this share of it left, whichever's further
+    -- walked nearly to its end first, a wrong guess was walked all the way
+    partialAgainShare = 0.5, -- not for a pathfinder with Grown, it's told when there's more to know, building before that finds the same way
+    partialAgainSeconds = 4,
+    partialKeptSeconds = 2, -- the new one ended no nearer the goal, it keeps the old, and tries again after this
     -- a goal that's moved this far, or this share of how far off it is, a far goal can drift further, wants a new plan
     repathLeast = 150,
     repathShare = 0.25,
@@ -125,6 +131,7 @@ end
     approachPos, where it's heading this think
     failed, why it can't, until failedUntil, then PathNeedsBuild asks for another go
     unstucking, see Stuck
+    waitUntil, it's partial, and ends further from the goal than it is, it waits till then for a better one, see partialWait in PathBuild
     outdated, why it wants the same request built again, the next think does it, see PathFollow
 --------------------------------------]]
 
@@ -163,6 +170,42 @@ local function keep( myTbl, request )
     kept.pos = Vector( request.pos )
     kept.tolerance = request.tolerance or myTbl.m_Pathfinder.cfg.tolerance
     return kept
+
+end
+
+-- how far a plan stops from its goal
+local function endToGoal( plan )
+    local points = plan.path.points
+    return points[#points]:Distance( plan.request.pos )
+
+end
+
+-- how fast it's going along its plan
+local function speedAlong( self, pathfinder, plan, pos )
+    if pathfinder.LegSpeed then return pathfinder.LegSpeed( self, pos, plan.approachPos ) end
+    return self:GetVelocity():Length()
+
+end
+
+-- whether two goals are the same place, the pathfinder's SameGoal, the same spot without one
+local function sameGoal( self, pathfinder, a, b )
+    if a == b then return true end
+    return pathfinder.SameGoal ~= nil and pathfinder.SameGoal( self, a, b )
+
+end
+
+-- when a new plan's worth walking, nil now, see partialWait in PathBuild
+-- one wait, however many plans it goes through, and wherever its goal moves, it's over once one goes the right way
+-- a chase moves its goal every few seconds, starting over each time, it stood there forever
+local function waitUntil( self, myTbl, plan )
+    local request = plan.request
+    if not request.partialWait or plan.path.status ~= "partial" or endToGoal( plan ) < self:GetPos():Distance( request.pos ) then
+        myTbl.m_PathWaitingSince = nil
+        return
+
+    end
+    myTbl.m_PathWaitingSince = myTbl.m_PathWaitingSince or CurTime()
+    return myTbl.m_PathWaitingSince + request.partialWait
 
 end
 
@@ -209,18 +252,14 @@ local function build( self, myTbl, request )
 
 end
 
--- whether two goals are the same place, the pathfinder's SameGoal, the same spot without one
-local function sameGoal( self, pathfinder, a, b )
-    if a == b then return true end
-    return pathfinder.SameGoal ~= nil and pathfinder.SameGoal( self, a, b )
-
-end
-
 -- the new plan in place of the old, the stuck clock carries on for the same task and the same place, see Stuck
 -- how far it has left means something else on the new plan, the best moves by the difference, so it keeps what it's earned
 -- a failed one's clock was on the straight line to the goal, see stuckStraightAt, it starts over
 local function takeOver( self, myTbl, old, new )
     myTbl.m_PathPlan = new
+    if old and taskOf( old.request ) ~= taskOf( new.request ) then myTbl.m_PathWaitingSince = nil end
+    -- here, not in build, one it built and didn't take has nothing to wait for
+    new.waitUntil = waitUntil( self, myTbl, new )
     if not old or old.failed or not old.progressSince or taskOf( old.request ) ~= taskOf( new.request ) then return end
     if not sameGoal( self, myTbl.m_Pathfinder, old.request.pos, new.request.pos ) then return end
 
@@ -324,7 +363,7 @@ end
       a shortcut share, a fairly straight plan never got under it, so nothing stopped the look
       whether something held it along the line, the air beside a wall, or over a narrow valley, held it, a hull trace through it hit nothing
     a fixed distance along the plan was too short on open ground, and too long among buildings, it aimed across a street to the next roof through the air
-    it builds again only when it has to, a partial plan running out, nothing known yet, the pathfinder changing under it
+    it builds again only when it has to, a partial plan running out, or what's past its end known now, nothing known yet, the pathfinder changing under it
     every build from scratch, two near equal ways round a building swapped, and it dithered
     it builds the same request again itself, asking the task would have it pick a goal again, a wander would pick a new one
 --------------------------------------]]
@@ -491,11 +530,31 @@ local function lookForApproach( self, pathfinder, plan, pos )
 end
 
 -- why the plan wants building again, nil it doesn't
-local function outdatedBecause( self, pathfinder, plan )
+local function outdatedBecause( self, pathfinder, plan, pos )
     local status = plan.path.status
     if status == "pending" then return "pending" end
-    if status == "partial" and plan.headingIndex >= #plan.path.points - 1 then return "partial" end
+    -- before partial, a partial one can be kept, see worthLeavingFor, and this one's out of date
     if pathfinder.Changed and pathfinder.Changed( self, plan ) then return "changed" end
+    if status ~= "partial" then return end
+
+    if pathfinder.Grown and pathfinder.Grown( self, plan ) then return "grown" end
+    local cfg = pathfinder.cfg
+    local again = speedAlong( self, pathfinder, plan, pos ) * cfg.partialAgainSeconds
+    if not pathfinder.Grown then again = math.max( again, plan.leftFrom[1] * cfg.partialAgainShare ) end
+    if distanceToGoal( plan, pos ) <= again then return "partial" end
+
+end
+
+-- whether new's worth leaving plan for, both partial, only when it stops nearer the goal, or it's nearly at the end of plan
+-- two near equal ones swapped, and it'd dither
+local function worthLeavingFor( self, pathfinder, plan, new, pos )
+    if plan.outdated ~= "partial" and plan.outdated ~= "grown" then return true end
+    -- waiting for a better one it isn't walking any, nothing to dither between
+    if plan.waitUntil and CurTime() < plan.waitUntil then return true end
+    if new.path.status ~= "partial" then return true end
+    local cfg = pathfinder.cfg
+    if distanceToGoal( plan, pos ) <= cfg.reachedWithin + speedAlong( self, pathfinder, plan, pos ) then return true end
+    return endToGoal( new ) < endToGoal( plan ) - cfg.progressDistance
 
 end
 
@@ -547,6 +606,7 @@ end
 local function statusOf( plan )
     if plan.failed then return "failed", plan.failed end
     if plan.unstucking then return "moving", "unstucking" end
+    if plan.waitUntil and CurTime() < plan.waitUntil then return "moving", "waiting" end
     return "moving", plan.path.status
 
 end
@@ -597,6 +657,8 @@ end
         tolerance, number or nil, this close it's arrived, the pathfinder's cfg.tolerance by default.
         whileBuilding, string or nil, while a build for it yields, "standStill", the default, PathApproachPos says nothing, the body stands
             "keepWalking", PathApproachPos keeps the plan it had, a body that steps on in a coroutine of its own walks on along it
+        partialWait, number or nil, a partial plan that ends further from pos than it is now, it waits up to this many seconds for a better one
+            it keeps building meanwhile, PathFollow says "waiting", the body should stand, nil it never waits
 --]]------------------------------------
 function methods:PathBuild( myTbl, request )
     request = keep( myTbl, request )
@@ -620,7 +682,7 @@ end
     Arg2: table | parentTask | The data of the task following, only the task that asked follows.
     Arg3: Vector or nil | goal | Where the task wants to be now, arrived is there, the plan's goal by default, see PathTo.
     Ret1: string | "moving", "arrived" or "failed".
-    Ret2: string | Why. Moving, "found", "partial", "pending" or "unstucking". Failed, "unreachable", "stuck", "otherTasksPlan", or "noPlan".
+    Ret2: string | Why. Moving, "found", "partial", "pending", "waiting" or "unstucking". Failed, "unreachable", "stuck", "otherTasksPlan", or "noPlan".
 --]]------------------------------------
 function methods:PathFollow( myTbl, parentTask, goal )
     local plan = myTbl.m_PathPlan
@@ -645,7 +707,7 @@ function methods:PathFollow( myTbl, parentTask, goal )
     local cfg = myTbl.m_Pathfinder.cfg
     if not plan.outdated and now >= plan.nextReplanCheck then
         plan.nextReplanCheck = now + cfg.replanCheckSeconds
-        plan.outdated = outdatedBecause( self, myTbl.m_Pathfinder, plan )
+        plan.outdated = outdatedBecause( self, myTbl.m_Pathfinder, plan, pos )
 
     end
     -- the one place it builds again, the same request, into a fresh plan, see build
@@ -658,10 +720,23 @@ function methods:PathFollow( myTbl, parentTask, goal )
             return statusOf( plan )
 
         end
-        takeOver( self, myTbl, plan, new )
-        plan = new
         -- read again, the build can have yielded
         now, pos = CurTime(), self:GetPos()
+        if worthLeavingFor( self, myTbl.m_Pathfinder, plan, new, pos ) then
+            takeOver( self, myTbl, plan, new )
+            plan = new
+
+        else
+            plan.outdated = nil
+            plan.path.asked = new.path.asked
+            plan.nextReplanCheck = now + cfg.partialKeptSeconds
+
+        end
+    end
+    if plan.waitUntil and now < plan.waitUntil then
+        -- standing on purpose isn't getting nowhere
+        plan.progressSince = nil
+        return statusOf( plan )
 
     end
     if not plan.failed then followPlan( self, myTbl, plan, pos, now ) end
@@ -699,6 +774,7 @@ end
 function methods:PathStop( myTbl )
     myTbl.m_PathPlan = nil
     myTbl.m_PathBuilding = nil
+    myTbl.m_PathWaitingSince = nil
 
 end
 
@@ -799,6 +875,7 @@ function Paths.Init( ent, pathfinder )
     myTbl.m_Pathfinder = pathfinder
     myTbl.m_PathPlan = nil
     myTbl.m_PathBuilding = nil -- the plan a build is for, while it's yielded, see build
+    myTbl.m_PathWaitingSince = nil -- see waitUntil
     myTbl.m_PathFlags = {}
     myTbl.m_PathPausedUntil = 0
     myTbl.m_PathUnstucks = {}
@@ -815,7 +892,11 @@ end
 function Paths.Release( ent, task )
     local myTbl = entMeta.GetTable( ent )
     local plan = myTbl.m_PathPlan
-    if plan and taskOf( plan.request ) == task then myTbl.m_PathPlan = nil end
+    if plan and taskOf( plan.request ) == task then
+        myTbl.m_PathPlan = nil
+        myTbl.m_PathWaitingSince = nil
+
+    end
     local building = myTbl.m_PathBuilding
     if building and taskOf( building.request ) == task then myTbl.m_PathBuilding = nil end
 

@@ -2,7 +2,7 @@ terminator_Extras = terminator_Extras or {}
 
 -- every surface a body's foot could go, floors, walls and ceilings alike
 -- lines are traced along all three axes, both ways, on a lattice, every hit is a foothold
--- built in chunks, only where a body asks, a few ms a tick, then kept for the rest of the map
+-- built in chunks, only where a body asks, a few ms a tick, then kept till nobody's asked for any in a while, see Forgetting
 --
 -- footholds.Request( pos, 600 ) -- true once everything within 600 of pos is built, queues it otherwise
 -- local count = footholds.Gather( pos, 150, 500, out ) -- out is x, y, z, nx, ny, nz, then the next
@@ -14,7 +14,7 @@ terminator_Extras = terminator_Extras or {}
 --
 -- on the world, and what's built to stay put, the map's own big pieces and anything frozen, see footholds.Steppable
 -- a loose prop is looked through, never stood on, whoever plants a foot traces again, live, and lands on props too
--- the world's are kept for good, ones on anything else, a door, a frozen prop, a bridge, go when it breaks or moves, see Ground that breaks
+-- the world's never go stale, ones on anything else, a door, a frozen prop, a bridge, go when it breaks or moves, see Ground that breaks
 -- every trace deciding where a body can go should see the same, footholds.SolidTrace, see What's solid
 -- never on glass, legs go through it, see Glass
 local footholds = terminator_Extras.bigVehicleFootholds or {}
@@ -22,8 +22,10 @@ terminator_Extras.bigVehicleFootholds = footholds
 local cfg = terminator_Extras.bigVehicleCfg
 local costCfg = cfg.Cost
 local footholdCfg = cfg.Foothold
+local idleCfg = cfg.Idle
 
 local timing = terminator_Extras.bigVehicleTiming
+local thinking = terminator_Extras.bigVehicleThinking
 
 footholds.Debugging = CreateConVar( "terminator_bigvehicle_debug_footholds", "0", { FCVAR_NONE }, "Draw the built footholds near each player?" )
 
@@ -57,6 +59,9 @@ footholds.heldChunks = footholds.heldChunks or {} -- [chunkKey] = true, it has f
 footholds.dirtyBuckets = footholds.dirtyBuckets or {} -- [bucketKey] = true, heldBuckets with a gone host's footholds still in, see Ground that breaks
 footholds.refreshQueue = footholds.refreshQueue or {} -- chunk keys to look over again for what's been frozen since, see footholds.Refresh
 footholds.refreshedAt = footholds.refreshedAt or {} -- [chunkKey] = CurTime() it was last asked to
+footholds.askedAt = footholds.askedAt or nil -- CurTime() a body last asked for ground, nil when nobody has since it was all forgotten
+footholds.thinned = footholds.thinned or false -- it's all gone back to coarse, or is on its way, and nobody's asked since
+footholds.thinning = footholds.thinning or false -- on its way, nothing's built till it's done
 footholds.buildSerial = footholds.buildSerial or 0 -- which build this is, a host notes the build that put its footholds in each chunk, kept with hosts, see footholds.Refresh
 
 local buckets = footholds.buckets
@@ -87,6 +92,7 @@ table.Empty( coarseQueue )
 table.Empty( refreshQueue )
 
 local math_floor = math.floor
+local bit_band = bit.band
 
 -- maps are ±16384, so these offsets keep every index positive
 local function bucketKey( bx, by, bz )
@@ -140,7 +146,8 @@ local chunkKey = footholds.ChunkKey
 local chunkCoords = footholds.ChunkCoords
 
 local function addFoothold( pos, normal )
-    local key = bucketKey( math_floor( pos.x / bucketSize ), math_floor( pos.y / bucketSize ), math_floor( pos.z / bucketSize ) )
+    local x, y, z = pos:Unpack()
+    local key = bucketKey( math_floor( x / bucketSize ), math_floor( y / bucketSize ), math_floor( z / bucketSize ) )
     local bucket = buckets[key]
     if not bucket then
         bucket = {}
@@ -148,12 +155,10 @@ local function addFoothold( pos, normal )
 
     end
     local n = #bucket
-    bucket[n + 1] = pos.x
-    bucket[n + 2] = pos.y
-    bucket[n + 3] = pos.z
-    bucket[n + 4] = normal.x
-    bucket[n + 5] = normal.y
-    bucket[n + 6] = normal.z
+    bucket[n + 1] = x
+    bucket[n + 2] = y
+    bucket[n + 3] = z
+    bucket[n + 4], bucket[n + 5], bucket[n + 6] = normal:Unpack()
 
 end
 
@@ -498,17 +503,41 @@ local function alreadyIn( chunk, hitEnt )
 
 end
 
+-- the outside of the map is marked solid, but there's no brushes out there, a line sails through it and hits the backs of the map's walls
+-- over a quarter of gm_construct_backrooms' footholds were out there
+local function inMap( pos )
+    return bit_band( util.PointContents( pos ), CONTENTS_SOLID ) == 0
+
+end
+
+local midStretch = Vector( 0, 0, 0 )
+
+-- whether the open stretch of line between two points is in the map
+-- its middle, the ends can sit exactly on a wall, and read as solid
+local function stretchInMap( from, to )
+    midStretch:Set( from )
+    midStretch:Add( to )
+    midStretch:Mul( 0.5 )
+    return inMap( midStretch )
+
+end
+
 -- one lattice line, every surface it passes through the front of, for chunk
 -- the opposite direction's line catches the backs
 -- keepWorld false, the chunk's world footholds are already in, it only adds what's on something
+-- in plain numbers, a chunk's thousands of lines, a new Vector for each end of each trace was garbage by the megabyte
 local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
+    local startX, startY, startZ = startPos:Unpack()
+    local dirX, dirY, dirZ = dir:Unpack()
+    local from = trData.start
+    trData.endpos:SetUnpacked( startX + dirX * length, startY + dirY * length, startZ + dirZ * length )
     local travelled = 0
     local hits = 0
+    local mapStretch -- whether the stretch it's on is in the map, nil till something's hit, only a wall ends one
     local chunkFiltered = #filter
 
     while hits < maxHitsPerLine and travelled < length do
-        trData.start = startPos + dir * travelled
-        trData.endpos = startPos + dir * length
+        from:SetUnpacked( startX + dirX * travelled, startY + dirY * travelled, startZ + dirZ * travelled )
         util.TraceLine( trData )
 
         -- anything but the world, filtered and the same stretch traced again, nothing past it is lost
@@ -518,7 +547,8 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
 
             local steppable = steppableLately( hitEnt )
             if steppable and not trResult.StartSolid and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 and not alreadyIn( chunk, hitEnt ) then
-                addHeldFoothold( chunk, hitEnt, trResult.HitPos, trResult.HitNormal )
+                if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
+                if mapStretch then addHeldFoothold( chunk, hitEnt, trResult.HitPos, trResult.HitNormal ) end
 
             end
             filterOut( hitEnt, not steppable )
@@ -529,17 +559,20 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
 
         local left = length - travelled
         if trResult.StartSolid then
-            if trResult.AllSolid then break end -- out in the void, or a solid block
+            if trResult.AllSolid then break end -- solid the rest of the way
             travelled = travelled + left * trResult.FractionLeftSolid + 1
 
         elseif trResult.Hit then
             -- displacements are one sided, hit from under, they'd read as a ceiling lying on the floor
-            if keepWorld and trResult.HitWorld and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 then
-                addFoothold( trResult.HitPos, trResult.HitNormal )
+            local hitWorld = keepWorld and trResult.HitWorld and not trResult.HitSky and trResult.MatType ~= MAT_GLASS
+            if hitWorld and trResult.HitNormal:Dot( dir ) < 0 then
+                if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
+                if mapStretch then addFoothold( trResult.HitPos, trResult.HitNormal ) end
 
             end
             -- 1 unit in, the next trace starts solid and skips to the far side
             travelled = travelled + left * trResult.Fraction + 1
+            mapStretch = nil
 
         else
             break
@@ -565,12 +598,37 @@ local lineAxes = {
     built in full afterward, it only traces the lines the coarse build skipped
 --------------------------------------]]
 
+local mapCheckEvery = 70 -- has to divide chunkSize, so both ends of the chunk get checked, a gap thinner than this can be missed
+local checkPos = Vector( 0, 0, 0 )
+
+-- whether any of the chunk's in the map, bodies ask for what's around them, the void past the walls too
+-- a chunk with none of it would trace thousands of lines to find nothing
+local function anyMapIn( chunkMin )
+    local minX, minY, minZ = chunkMin:Unpack()
+    for x = 0, chunkSize, mapCheckEvery do
+        for y = 0, chunkSize, mapCheckEvery do
+            for z = 0, chunkSize, mapCheckEvery do
+                checkPos:SetUnpacked( minX + x, minY + y, minZ + z )
+                if inMap( checkPos ) then return true end
+
+            end
+        end
+        coroutine.yield()
+
+    end
+    return false
+
+end
+
+local lineStart = Vector( 0, 0, 0 )
+
 -- yields after every line, the tick hook decides when it's spent enough
 -- full, every line the chunk doesn't have yet, otherwise only its coarse lines
 -- refresh, every line, for what's on something it doesn't have yet, see footholds.Refresh
 local function buildChunk( key, full, refresh )
     local cx, cy, cz = chunkCoords( key )
     local chunkMin = Vector( cx * chunkSize, cy * chunkSize, cz * chunkSize )
+    local minX, minY, minZ = chunkMin:Unpack()
     local every = footholdCfg.coarseEvery
     local coarseIn = coarse[key] == true
     local world = worldIn[key]
@@ -579,10 +637,14 @@ local function buildChunk( key, full, refresh )
     addedAny = false
     table.Empty( filter )
     table.Empty( filtered )
+    if not anyMapIn( chunkMin ) then return end -- it still counts as built, or it'd be asked for forever
 
     for _, axis in ipairs( lineAxes ) do
         local along = axis.along
         local backwards = -along
+        local farSide = along * chunkSize
+        local aX, aY, aZ = axis.spreadA:Unpack()
+        local bX, bY, bZ = axis.spreadB:Unpack()
         for a = 0, chunkCells - 1 do
             for b = 0, chunkCells - 1 do
                 local coarseLine = a % every == 0 and b % every == 0
@@ -593,9 +655,11 @@ local function buildChunk( key, full, refresh )
                 end
 
                 local keepWorld = not refresh and world ~= "full" and not ( coarseLine and world == "coarse" )
-                local lineStart = chunkMin + axis.spreadA * ( a * cell ) + axis.spreadB * ( b * cell )
+                local outA, outB = a * cell, b * cell
+                lineStart:SetUnpacked( minX + aX * outA + bX * outB, minY + aY * outA + bY * outB, minZ + aZ * outA + bZ * outB )
                 traceLatticeLine( key, keepWorld, lineStart, along, chunkSize )
-                traceLatticeLine( key, keepWorld, lineStart + along * chunkSize, backwards, chunkSize )
+                lineStart:Add( farSide )
+                traceLatticeLine( key, keepWorld, lineStart, backwards, chunkSize )
                 coroutine.yield()
 
             end
@@ -667,13 +731,158 @@ local function finishBuilding()
 
 end
 
-local buildTick = timing.Wrap( "footholds build", function()
-    if not building and #queue == 0 and #coarseQueue == 0 and #refreshQueue == 0 then return end
+--[[------------------------------------
+    Forgetting
+    nobody's asked for ground in a while, it's let go in steps, see Idle in sv_bigvehiclecfg.lua
+    the builds pause, then every full chunk goes back to coarse, then it's all dropped
+    coarse, the routes over it are kept, they're what takes longest to build, a body back in time only fills its footholds in
+--------------------------------------]]
 
-    local giveUpAt = SysTime() + costCfg.buildSecondsPerTick
+--[[---
+    footholds.Wanted
+    @desc Whether a body's asked for ground lately, the builders only start something new while one has.
+    @return bool
+---]]
+function footholds.Wanted()
+    local askedAt = footholds.askedAt
+    return askedAt ~= nil and CurTime() - askedAt < idleCfg.pauseBuildsAfter
+
+end
+
+-- whether a coarse line made this foothold, two of its coordinates are the line's own, the third's where it hit
+local function onCoarseLine( x, y, z )
+    local step = cell * footholdCfg.coarseEvery
+    local on = 0
+    -- a hit stops 0.03 short of a surface, so one that's on the lattice by luck isn't counted
+    if ( x + 0.01 ) % step < 0.02 then on = on + 1 end
+    if ( y + 0.01 ) % step < 0.02 then on = on + 1 end
+    if ( z + 0.01 ) % step < 0.02 then on = on + 1 end
+    return on >= 2
+
+end
+
+-- every bucket in from down to its coarse footholds, a yield a bucket
+-- into new tables, emptying a table's end doesn't give its memory back
+local function thinBuckets( from, stride )
+    for key, bucket in pairs( from ) do
+        local kept = {}
+        local n = 0
+        for k = 1, #bucket, stride do
+            if not onCoarseLine( bucket[k], bucket[k + 1], bucket[k + 2] ) then continue end
+            for j = 0, stride - 1 do kept[n + 1 + j] = bucket[k + j] end
+            n = n + stride
+
+        end
+        from[key] = n > 0 and kept or nil
+        coroutine.yield()
+
+    end
+end
+
+local function thinAll()
+    thinBuckets( buckets, 6 )
+    thinBuckets( heldBuckets, 7 )
+
+end
+
+-- a reload lost the thread, thinning what's already thin changes nothing, so it starts over
+local thinThread = footholds.thinning and coroutine.create( thinAll ) or nil
+
+-- never mid build, that chunk's lines are half in, and nothing says which
+local function startThinning()
+    table.Empty( chunks )
+    for key, built in pairs( coarse ) do
+        if built ~= true then coarse[key] = nil end
+
+    end
+    for key in pairs( worldIn ) do worldIn[key] = "coarse" end
+    table.Empty( queue )
+    table.Empty( coarseQueue )
+    table.Empty( refreshQueue )
+    footholds.thinned = true
+    footholds.thinning = true
+    thinThread = coroutine.create( thinAll )
+
+end
+
+local function thinSome()
+    local ok, err = coroutine.resume( thinThread )
+    if ok and coroutine.status( thinThread ) ~= "dead" then return end
+    if not ok then ErrorNoHaltWithStack( "bigvehicle footholds, thinning failed: " .. tostring( err ) ) end
+    footholds.thinning = false
+    thinThread = nil
+
+end
+
+--[[---
+    footholds.ForgetAll
+    @desc Drops every foothold, and has everyone drop what they worked out from them, the routes too. Whoever still needs them asks again.
+---]]
+function footholds.ForgetAll()
+    table.Empty( buckets )
+    table.Empty( chunks )
+    table.Empty( coarse )
+    table.Empty( queue )
+    table.Empty( coarseQueue )
+    table.Empty( worldIn )
+    table.Empty( hosts )
+    table.Empty( heldBuckets )
+    table.Empty( heldChunks )
+    table.Empty( dirtyBuckets )
+    table.Empty( refreshQueue )
+    table.Empty( refreshedAt )
+    building = nil
+    footholds.thinned = false
+    footholds.thinning = false
+    thinThread = nil
+    reset()
+
+end
+
+timer.Create( "terminator_bigvehicle_footholds_forget", 10, 0, function()
+    local askedAt = footholds.askedAt
+    if not askedAt then return end
+
+    local idle = CurTime() - askedAt
+    if idle >= idleCfg.forgetAfter then
+        footholds.ForgetAll()
+        footholds.askedAt = nil
+
+    elseif idle >= idleCfg.thinAfter and not footholds.thinned and not building then
+        startThinning()
+
+    end
+end )
+
+-- someone's back, what moved while nobody was gathering went unnoticed, and the routes still go over it
+local function checkHosts()
+    for _, host in pairs( hosts ) do
+        if not footholds.HostThere( host ) then forgetHost( host ) end
+
+    end
+end
+
+local buildTick = timing.Wrap( "footholds build", function()
+    local wanted = footholds.Wanted()
+    if wanted and footholds.thinned and not thinThread then
+        footholds.thinned = false
+        checkHosts()
+
+    end
+    local waiting = wanted and ( #queue > 0 or #coarseQueue > 0 or #refreshQueue > 0 )
+    if not thinThread and not building and not waiting then return end
+
+    local giveUpAt = SysTime() + costCfg.buildSecondsPerTick * thinking.BuildShare()
     while SysTime() < giveUpAt do
+        if thinThread then
+            thinSome()
+            -- done, what moved is checked next tick, before anything's built
+            if not thinThread then return end
+            continue
+
+        end
         if not building then
-            building = nextBuild()
+            building = wanted and nextBuild()
             if not building then return end
 
         end
@@ -709,6 +918,7 @@ timing.CountOut( "foothold hosts", function() return table.Count( hosts ) end )
     @return bool, true when they're all built already.
 ---]]
 function footholds.Request( pos, radius )
+    footholds.askedAt = CurTime()
     local allBuilt = true
     local x0, x1 = math_floor( ( pos.x - radius ) / chunkSize ), math_floor( ( pos.x + radius ) / chunkSize )
     local y0, y1 = math_floor( ( pos.y - radius ) / chunkSize ), math_floor( ( pos.y + radius ) / chunkSize )
@@ -928,20 +1138,7 @@ end )
 -- forget every chunk, for when the foothold code changes, the cache outlives autorefresh
 concommand.Add( "terminator_bigvehicle_rebuildfootholds", function( ply )
     if IsValid( ply ) and not ply:IsAdmin() then return end
-    table.Empty( buckets )
-    table.Empty( chunks )
-    table.Empty( coarse )
-    table.Empty( queue )
-    table.Empty( coarseQueue )
-    table.Empty( worldIn )
-    table.Empty( hosts )
-    table.Empty( heldBuckets )
-    table.Empty( heldChunks )
-    table.Empty( dirtyBuckets )
-    table.Empty( refreshQueue )
-    table.Empty( refreshedAt )
-    building = nil
-    reset()
+    footholds.ForgetAll()
 
 end )
 

@@ -30,14 +30,24 @@ define( "Foothold", {
     coarseEvery = 2,
 } )
 
+-- once nobody's asking for ground, no big vehicles out, or they're all frozen, seconds since the last ask, see Forgetting in sv_footholds.lua
+define( "Idle", {
+    pauseBuildsAfter = 5, -- nothing new's built, footholds or routes
+    thinAfter = 120, -- every full chunk goes back to coarse, the routes stay
+    forgetAfter = 360, -- all of it's dropped, routes too, the next one out starts cold
+} )
+
 -- the routes, over chunks of footholds, see sv_routes.lua
 -- how a body prices its chunks is its own, see weights in routes.Register
 define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
-    buildSecondsPerTick = 0.002, -- building the routes, shared by every body
+    buildSecondsPerTick = 0.002, -- building the routes, shared by every body, at most, see busyShare
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
     -- a search in a coroutine yields every this many nodes it opens, every yield's one of the pathing budget every bot shares
     searchYieldEvery = 16,
+    -- and it can stop for the tick every this many, that costs none of that budget
+    -- wandering, scoring 16 places took 0.7ms, most of what a coroutine gets
+    searchPauseEvery = 4,
     -- a chunk whose footholds changed is built again once they've stopped changing this long
     -- props tumbling and a wall coming down change them over and over, every rebuild in between was thrown away
     settleSeconds = 0.5,
@@ -51,7 +61,9 @@ define( "RouteWalk", {
 
 -- guessing where someone went inside, see sv_interior.lua
 define( "Interior", {
-    sliceSeconds = 0.001, -- a tick, each body looking for someone
+    -- how much time a body looking for someone gets a tick, of baseCoroutineThresh, on top of what its coroutines get
+    -- a search always uses all of it, 1ms each was nearly half of what 5 striders cost
+    sliceShare = 1 / 40,
     mostCells = 3000, -- outdoors it'd never stop, each is a foothold, 35 across
     headStartSeconds = 1.5, -- they got out of sight somehow, after that they'd have been seen crossing anywhere it's looking at
     runSpeed = 300, -- how fast they'd get about in there
@@ -75,5 +87,8 @@ define( "Interior", {
 
 -- how much it costs the server
 define( "Cost", {
-    buildSecondsPerTick = 0.003, -- building footholds, shared by every body
+    buildSecondsPerTick = 0.003, -- building footholds, shared by every body, at most, see busyShare
+    -- of a tick, the bodies' thinking and the builds together, the builds slow down to fit, see Room for the builds in sv_thinking.lua
+    busyShare = 0.5,
+    leastBuildShare = 0.2, -- of the builds' own time, however busy it is, a body's stood waiting on them
 } )

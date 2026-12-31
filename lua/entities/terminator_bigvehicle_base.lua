@@ -19,6 +19,7 @@ local SharedBrain = terminator_Extras.SharedBrain
 local Tasks = terminator_Extras.Tasks
 local thinking = terminator_Extras.bigVehicleThinking
 local AiCore = terminator_Extras.AiCore
+local timing = terminator_Extras.bigVehicleTiming
 local DONE = terminator_Extras.BOT_COROUTINE_RESULTS.DONE
 local WAIT = terminator_Extras.BOT_COROUTINE_RESULTS.WAIT
 local entMeta = FindMetaTable( "Entity" )
@@ -236,6 +237,8 @@ end
 
 -- how much processing time each thread gets a tick, see terminator_aicore.lua, a class sets its own, a multiple of baseCoroutineThresh, as the terminators do
 ENT.CoroutineThresh = terminator_Extras.baseCoroutineThresh
+-- [key] = times that, for a coroutine that needs more of it than the rest, one missing gets it as it is
+ENT.ThreadThreshMul = {}
 -- how far it is from who it's after, nearer gets more of the pathing budget every bot shares, see AiCore.ThinkThreads, a class sets it as it hunts
 ENT.DistToEnemy = math.huge
 -- its tasks think every this many seconds, nil every tick, a brain tuned for a rate keeps it
@@ -488,12 +491,15 @@ local function bigVehicleThink( ent )
         if not threads[key] and isstring( method ) then
             threads[key] = {
                 cor = coroutine.create( function( self, botTbl ) botTbl[method]( self, botTbl ) end ),
+                threshMul = myTbl.ThreadThreshMul[key],
             }
         end
     end
     AiCore.ThinkThreads( ent, myTbl, CurTime(), myTbl.CoroutineThresh, myTbl.DistToEnemy, false )
 
 end
+-- all a body's thinking, every coroutine, its other rows are inside this one, the builds' aren't
+bigVehicleThink = timing.Wrap( "big vehicle think", bigVehicleThink, function( ent ) return ent:GetClass() end )
 
 local function frozenThink( ent )
     local myTbl = entMeta.GetTable( ent )

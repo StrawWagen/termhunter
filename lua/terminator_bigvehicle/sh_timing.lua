@@ -4,8 +4,10 @@ terminator_Extras = terminator_Extras or {}
 -- turn terminator_bigvehicle_debug_timing on, play, turn it off, the report prints to the server console
 -- the client's own, what it draws and poses, terminator_bigvehicle_debug_timing_cl, per frame, to your console
 -- names nest, a body's Think holds everything it calls, so don't add rows up
--- every call over spikeSeconds is listed under the table, in the order they happened, so a spike reads top to bottom, outermost last
+-- every call over spikeSeconds that ran in one go is listed under the table, in the order they happened, so a spike reads top to bottom, outermost last
 -- each with what its timed children spent in that one call, so a slow call with no slow child shows what piled up
+-- the second with the fewest frames is printed on its own, for a drop too short to show in the averages, see The worst second
+-- every long gap between draws is listed on its own too, a freeze, and how much of it the rows were, see Gaps
 -- the collector finishing a cycle is listed among them, a spike landing on one is likely the collector, not the row it's in
 --
 -- findFoothold = timing.Wrap( "findFoothold", findFoothold ) -- right under it, every caller below gets the timed one
@@ -31,6 +33,8 @@ timing.Spikes = timing.Spikes or {}
 timing.Counts = timing.Counts or {}
 -- { at, kb } each, when the collector finished a cycle, and the realm's Lua memory after it
 timing.Cycles = timing.Cycles or {}
+-- { at, seconds, spent, ticks, children } each, see Gaps
+timing.Gaps = timing.Gaps or {}
 timing.On = false
 -- when this run started, on the table, a wrapper made by an older load of this file still reads the run's clock
 timing.StartedAt = timing.StartedAt or SysTime()
@@ -42,7 +46,10 @@ timing.StartedTick = timing.StartedTick or unitCount()
 -- paused, pausedKb, what this thread's spent yielded so far, a call open across a yield takes off what passed meanwhile
 -- an error inside a timed call leaves it open, turning timing on again closes them all
 local mainThread = {} -- coroutine.running() is nil outside any thread
-local stacks = setmetatable( {}, { __mode = "k" } )
+-- kept through autorefresh, wrappers made before a reload still use the old file's, and Yield is always the new one's
+-- on a table each, no yield was ever taken off, and a pick waiting its turn read as 800ms of work
+timing.Stacks = timing.Stacks or setmetatable( {}, { __mode = "k" } )
+local stacks = timing.Stacks
 local coroutine_running = coroutine.running
 local coroutine_yield = coroutine.yield
 
@@ -71,6 +78,32 @@ local function countsLine()
 
 end
 
+local mostWorstRows = 20
+local function reportWorstSecond()
+    local worst = timing.WorstSecond
+    if not worst then return end
+    print( string.format( "the worst second, from %.2fs, %.1f fps, %d %ss, longest frame %.0fms, took %.2fs, %s",
+        worst.at, worst.fps, worst.frames, unit, worst.longest * 1000, worst.realSeconds, worst.counts ) )
+    print( string.format( "  %-24s %8s %10s %10s", "name", "calls", "total ms", "ms/" .. unit ) )
+    for i = 1, math.min( #worst.rows, mostWorstRows ) do
+        local row = worst.rows[i]
+        print( string.format( "  %-24s %8d %10.2f %10.3f", row.name, row.calls, row.seconds * 1000, row.seconds * 1000 / math.max( worst.units, 1 ) ) )
+
+    end
+end
+
+local gapSeconds = 0.1 -- longer than this between draws is listed
+local function reportGaps()
+    local gaps = timing.Gaps
+    if #gaps == 0 then return end
+    print( string.format( "the longest gaps between draws, over %.0fms, and what of each was in a row", gapSeconds * 1000 ) )
+    for _, gap in ipairs( gaps ) do
+        local ticks = SERVER and string.format( ", %d ticks", gap.ticks ) or ""
+        print( string.format( "  %7.2fs %9.2fms, %.2fms in rows%s%s", gap.at, gap.seconds * 1000, gap.spent * 1000, ticks, gap.children or "" ) )
+
+    end
+end
+
 local function report()
     local elapsed = SysTime() - timing.StartedAt
     local ticks = math.max( unitCount() - timing.StartedTick, 1 )
@@ -89,6 +122,9 @@ local function report()
             s.alloc / 1024, s.alloc * 1024 / math.max( s.allocCalls, 1 ) ) )
 
     end
+
+    reportWorstSecond()
+    reportGaps()
 
     if #timing.Spikes == 0 and #timing.Cycles == 0 then return end
     print( string.format( "calls over %.1fms, and the collector's cycles, as they happened", spikeSeconds * 1000 ) )
@@ -119,33 +155,6 @@ local function sampleOf( name )
 
 end
 
--- its own name on the client, one name on both would be ambiguous on a listen server's host
-local convarName = SERVER and "terminator_bigvehicle_debug_timing" or "terminator_bigvehicle_debug_timing_cl"
-timing.Debugging = CreateConVar( convarName, "0", { FCVAR_NONE }, "Time big vehicles' hot spots on this side, and print the report when turned off?" )
-
-local function toggled( on )
-    if on == timing.On then return end
-    if on then
-        timing.Samples = {}
-        timing.Spikes = {}
-        timing.Cycles = {}
-        timing.StartedAt, timing.StartedTick = SysTime(), unitCount()
-        for key in pairs( stacks ) do stacks[key] = nil end
-
-    else
-        report()
-
-    end
-    timing.On = on
-
-end
-
-cvars.AddChangeCallback( convarName, function( _, _, new )
-    toggled( tobool( new ) )
-
-end, "terminator_bigvehicle_timing" )
-toggled( timing.Debugging:GetBool() )
-
 -- " in it, pickNextNode 5.12, body.Turn 0.41", the children that spent most, only for a spike, it builds strings
 local mostChildrenListed = 6
 local function childrenLine( children )
@@ -161,6 +170,250 @@ local function childrenLine( children )
 
 end
 
+local function countCall( s, seconds )
+    s.calls = s.calls + 1
+    s.seconds = s.seconds + seconds
+    if seconds > s.worst then s.worst = seconds end
+
+end
+
+-- lists a call over spikeSeconds
+-- spike, { name, started, seconds, what, children }, what and children optional
+local function addSpike( s, spike )
+    s.spikes = s.spikes + 1
+    local spikes = timing.Spikes
+    if #spikes >= mostSpikes then return end
+    spikes[#spikes + 1] = {
+        name = spike.name,
+        at = spike.started - timing.StartedAt,
+        seconds = spike.seconds,
+        what = spike.what,
+        children = spike.children and childrenLine( spike.children ),
+    }
+end
+
+--[[------------------------------------
+    The worst second
+    a drop that lasts a couple seconds vanishes in a whole run's averages, so the second with the fewest frames is kept, and what it spent
+    seconds of game time, a paused game isn't a slow one
+    the client counts its frames, the server's Think runs every tick, however many a frame it's catching up by, so it goes by how long its frames took
+--------------------------------------]]
+
+local second -- the one being counted, { from, realFrom, fromUnit, frames, frameSeconds, longest, before }, frames are ticks on the server, before is every row's calls and seconds as it started
+
+local function startSecond()
+    local before = {}
+    for name, s in pairs( timing.Samples ) do
+        before[name] = {
+            calls = s.calls,
+            seconds = s.seconds,
+        }
+    end
+    second = {
+        from = CurTime(),
+        realFrom = SysTime(),
+        fromUnit = unitCount(),
+        frames = 0,
+        frameSeconds = 0,
+        longest = 0,
+        before = before,
+    }
+end
+
+local function countFrame()
+    local frameSeconds = engine.AbsoluteFrameTime()
+    second.frames = second.frames + 1
+    second.frameSeconds = second.frameSeconds + frameSeconds
+    second.longest = math.max( second.longest, frameSeconds )
+    local gameSeconds = CurTime() - second.from
+    if gameSeconds < 1 then return end
+
+    local fps = second.frames / ( SERVER and second.frameSeconds or gameSeconds )
+    local worst = timing.WorstSecond
+    if not worst or fps < worst.fps then
+        local rows = {}
+        for name, s in pairs( timing.Samples ) do
+            local before = second.before[name]
+            local calls = s.calls - ( before and before.calls or 0 )
+            if calls > 0 then
+                rows[#rows + 1] = {
+                    name = name,
+                    calls = calls,
+                    seconds = s.seconds - ( before and before.seconds or 0 ),
+                }
+            end
+        end
+        table.sort( rows, function( a, b ) return a.seconds > b.seconds end )
+        timing.WorstSecond = {
+            at = second.realFrom - timing.StartedAt,
+            fps = fps,
+            frames = second.frames,
+            longest = second.longest,
+            units = unitCount() - second.fromUnit,
+            realSeconds = SysTime() - second.realFrom,
+            counts = countsLine(),
+            rows = rows,
+        }
+    end
+    startSecond()
+
+end
+
+--[[------------------------------------
+    Gaps
+    a freeze can be nothing we time, the averages can't say, so each long gap between draws is listed with what the rows spent in it
+    only the client draws, hosting, it tells the server when each gap was, SysTime's the same clock on both, and the server lists what its ticks did meanwhile
+    hardly any ticks in a long gap, it wasn't the ticks piling up, one thing held everything up, loading something can
+--------------------------------------]]
+
+local mostGaps = 40 -- listed, the longest
+local gapMessage = "terminator_bigvehicle_timinggap"
+
+-- the last calls that weren't inside another, so these do add up, a few seconds' worth, round and round
+local mostRecent = 4096
+local recentNames, recentStarts, recentSeconds = {}, {}, {}
+local recentAt = 0
+
+local function noteRecent( name, started, seconds )
+    recentAt = recentAt % mostRecent + 1
+    recentNames[recentAt] = name
+    recentStarts[recentAt] = started
+    recentSeconds[recentAt] = seconds
+
+end
+
+local function noteGap( from, to )
+    local children = {}
+    local spent = 0
+    local ticks = 0
+    for i, name in ipairs( recentNames ) do
+        local started = recentStarts[i]
+        if started < from or started >= to then continue end
+        children[name] = ( children[name] or 0 ) + recentSeconds[i]
+        spent = spent + recentSeconds[i]
+        -- it's sampled once a tick
+        if name == "physics" then ticks = ticks + 1 end
+
+    end
+    local gaps = timing.Gaps
+    gaps[#gaps + 1] = {
+        at = from - timing.StartedAt,
+        seconds = to - from,
+        spent = spent,
+        ticks = ticks,
+        children = childrenLine( children ),
+    }
+    if #gaps <= mostGaps then return end
+    local shortest = 1
+    for i, gap in ipairs( gaps ) do
+        if gap.seconds < gaps[shortest].seconds then shortest = i end
+
+    end
+    table.remove( gaps, shortest )
+
+end
+
+if SERVER then
+    util.AddNetworkString( gapMessage )
+    net.Receive( gapMessage, function( _, ply )
+        -- anyone else's clock isn't ours
+        if not timing.On or not ply:IsListenServerHost() then return end
+        local from = net.ReadDouble()
+        local to = net.ReadDouble()
+        noteGap( from, to )
+
+    end )
+end
+
+local function tellServerOfGap( from, to )
+    local ply = LocalPlayer()
+    if not IsValid( ply ) or not ply:IsListenServerHost() then return end
+    net.Start( gapMessage )
+        net.WriteDouble( from )
+        net.WriteDouble( to )
+    net.SendToServer()
+
+end
+
+-- the engine's own physics, everything's, not only big vehicles'
+local function samplePhysics()
+    local seconds = physenv.GetLastSimulationTime()
+    local s = sampleOf( "physics" )
+    countCall( s, seconds )
+    noteRecent( "physics", SysTime() - seconds, seconds )
+    if seconds <= spikeSeconds then return end
+    addSpike( s, {
+        name = "physics",
+        started = SysTime() - seconds,
+        seconds = seconds,
+    } )
+
+end
+
+-- the client's whole frame, in two, what isn't big vehicles' shows as what's left over
+-- hosting, the server's ticks are in between draws too, so take the server's own rows off that one
+local drawFrom, drawnAt
+local function startDraw()
+    drawFrom = SysTime()
+    if not drawnAt then return end
+    countCall( sampleOf( "between draws" ), drawFrom - drawnAt )
+    if drawFrom - drawnAt <= gapSeconds then return end
+    noteGap( drawnAt, drawFrom )
+    tellServerOfGap( drawnAt, drawFrom )
+
+end
+
+local function endDraw()
+    drawnAt = SysTime()
+    if drawFrom then countCall( sampleOf( "drawing" ), drawnAt - drawFrom ) end
+
+end
+
+-- its own name on the client, one name on both would be ambiguous on a listen server's host
+local convarName = SERVER and "terminator_bigvehicle_debug_timing" or "terminator_bigvehicle_debug_timing_cl"
+timing.Debugging = CreateConVar( convarName, "0", { FCVAR_NONE }, "Time big vehicles' hot spots on this side, and print the report when turned off?" )
+
+local function toggled( on )
+    if on == timing.On then return end
+    if on then
+        timing.Samples = {}
+        timing.Spikes = {}
+        timing.Cycles = {}
+        timing.Gaps = {}
+        timing.StartedAt, timing.StartedTick = SysTime(), unitCount()
+        for key in pairs( stacks ) do stacks[key] = nil end
+        timing.WorstSecond = nil
+        startSecond()
+        hook.Add( "Think", "terminator_bigvehicle_timing", countFrame )
+        if SERVER then
+            hook.Add( "Tick", "terminator_bigvehicle_timing", samplePhysics )
+
+        else
+            drawFrom = nil
+            drawnAt = nil
+            hook.Add( "PreRender", "terminator_bigvehicle_timing", startDraw )
+            hook.Add( "PostRender", "terminator_bigvehicle_timing", endDraw )
+
+        end
+
+    else
+        hook.Remove( "Think", "terminator_bigvehicle_timing" )
+        hook.Remove( "Tick", "terminator_bigvehicle_timing" )
+        hook.Remove( "PreRender", "terminator_bigvehicle_timing" )
+        hook.Remove( "PostRender", "terminator_bigvehicle_timing" )
+        report()
+
+    end
+    timing.On = on
+
+end
+
+cvars.AddChangeCallback( convarName, function( _, _, new )
+    toggled( tobool( new ) )
+
+end, "terminator_bigvehicle_timing" )
+toggled( timing.Debugging:GetBool() )
+
 local function finish( stack, name, started, kbBefore, pausedBefore, pausedKbBefore, what, ... )
     local seconds = SysTime() - started - ( stack.paused - pausedBefore )
     local grown = collectgarbage( "count" ) - kbBefore - ( stack.pausedKb - pausedKbBefore )
@@ -171,10 +424,10 @@ local function finish( stack, name, started, kbBefore, pausedBefore, pausedKbBef
     stack.depth = depth
     local parent = childrenAt[depth]
     if depth > 0 and parent then parent[name] = ( parent[name] or 0 ) + seconds end
+    -- a coroutine's calls are inside whatever resumed it
+    if depth == 0 and stack == stacks[mainThread] then noteRecent( name, started, seconds ) end
 
     local s = sampleOf( name )
-    s.calls = s.calls + 1
-    s.seconds = s.seconds + seconds
     -- what it allocated, the memory it grew by, a call the collector freed memory during reads short or below zero
     -- below zero's left out, alloc mb is a little low, b/call is over the calls that weren't
     if grown >= 0 then
@@ -182,19 +435,16 @@ local function finish( stack, name, started, kbBefore, pausedBefore, pausedKbBef
         s.allocCalls = s.allocCalls + 1
 
     end
-    if seconds > s.worst then s.worst = seconds end
-    if seconds > spikeSeconds then
-        s.spikes = s.spikes + 1
-        local spikes = timing.Spikes
-        if #spikes < mostSpikes then
-            spikes[#spikes + 1] = {
-                name = name,
-                at = started - timing.StartedAt,
-                seconds = seconds,
-                what = what,
-                children = children and childrenLine( children ),
-            }
-        end
+    countCall( s, seconds )
+    -- a call that yielded was spread over ticks, it's no stall however much it adds up to
+    if seconds > spikeSeconds and stack.paused == pausedBefore then
+        addSpike( s, {
+            name = name,
+            started = started,
+            seconds = seconds,
+            what = what,
+            children = children,
+        } )
 
     end
     return ...
