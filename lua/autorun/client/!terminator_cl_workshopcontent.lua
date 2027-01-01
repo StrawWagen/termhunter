@@ -34,6 +34,10 @@ local invalidMats = terminator_Extras.invalidMats
 terminator_Extras.oldMaterial = terminator_Extras.oldMaterial or Material
 local oldMaterial = terminator_Extras.oldMaterial
 
+-- the material Material() gave back -> the name it was asked for. weak, most get thrown away
+terminator_Extras.missingVmts = terminator_Extras.missingVmts or setmetatable( {}, { __mode = "k" } )
+local missingVmts = terminator_Extras.missingVmts
+
 -- Material( "Foo\\bar" ) and a mounted "materials/foo/bar.vmt" are the same material
 -- pngs keep their extension, they're a different material to a vmt of the same name
 local function normalizeMatName( name )
@@ -51,8 +55,13 @@ local function recordIfError( name, params, ... )
     if not mat or not mat:IsError() then return ... end
 
     -- a missing vmt gives back the one error material every missing vmt shares, fixing that in place would retexture all of them
+    -- so those get swapped out instead, see SWAPPING MISSING VMTS
     -- missing pngs get a material of their own
-    if mat:GetName() == "___error" then return ... end
+    if mat:GetName() == "___error" then
+        missingVmts[mat] = name
+        return ...
+
+    end
 
     local key = normalizeMatName( name )
     if not invalidMats[key] then
@@ -140,6 +149,230 @@ local function fixBrokeMaterials( stuffMounted )
 end
 
 
+-- TEXTURES ASKED FOR TOO EARLY --
+-- a texture asked for before its content mounts is stuck missing, asking again after doesn't help
+-- so missing ones get the checkerboard by its own name instead, it looks the same, and the real one never gets stuck
+
+local matMeta = FindMetaTable( "IMaterial" )
+terminator_Extras.oldCreateMaterial = terminator_Extras.oldCreateMaterial or CreateMaterial
+terminator_Extras.oldSetTexture = terminator_Extras.oldSetTexture or matMeta.SetTexture
+terminator_Extras.oldGetRenderTarget = terminator_Extras.oldGetRenderTarget or GetRenderTarget
+terminator_Extras.oldGetRenderTargetEx = terminator_Extras.oldGetRenderTargetEx or GetRenderTargetEx
+local oldCreateMaterial = terminator_Extras.oldCreateMaterial
+local oldSetTexture = terminator_Extras.oldSetTexture
+local oldGetRenderTarget = terminator_Extras.oldGetRenderTarget
+local oldGetRenderTargetEx = terminator_Extras.oldGetRenderTargetEx
+
+local checkerboard = "error"
+
+-- no $envmap, those can be made by the map
+local textureParams = {
+    ["$basetexture"] = true,
+    ["$basetexture2"] = true,
+    ["$bumpmap"] = true,
+    ["$bumpmap2"] = true,
+    ["$normalmap"] = true,
+    ["$detail"] = true,
+    ["$envmapmask"] = true,
+    ["$phongexponenttexture"] = true,
+    ["$lightwarptexture"] = true,
+    ["$selfillummask"] = true,
+    ["$blendmodulatetexture"] = true,
+}
+
+-- name -> true, textures that are safe to ask for
+terminator_Extras.safeTextures = terminator_Extras.safeTextures or {}
+local safeTextures = terminator_Extras.safeTextures
+
+-- material's name and param -> what it's waiting on
+terminator_Extras.waitingTextures = terminator_Extras.waitingTextures or {}
+local waitingTextures = terminator_Extras.waitingTextures
+
+local function normalizeTexName( name )
+    name = string.lower( string.Replace( name, "\\", "/" ) )
+    name = string.gsub( name, "^materials/", "" )
+    name = string.gsub( name, "%.vtf$", "" )
+    return name
+
+end
+
+-- render targets never have a file, and would look missing
+local function rememberRenderTarget( name )
+    if not isstring( name ) then return end
+    safeTextures[normalizeTexName( name )] = true
+
+end
+
+function GetRenderTarget( name, ... )
+    rememberRenderTarget( name )
+    return oldGetRenderTarget( name, ... )
+
+end
+
+function GetRenderTargetEx( name, ... )
+    rememberRenderTarget( name )
+    return oldGetRenderTargetEx( name, ... )
+
+end
+
+-- the name to wait on, or nil if it's fine to use
+local function missingTexture( name )
+    if not string.find( name, "[/\\]" ) then return end -- the engine's own, like _rt_fullframefb
+
+    local key = normalizeTexName( name )
+    if safeTextures[key] then return end
+    if string.find( key, ".", 1, true ) then return end -- made from a png or the like
+
+    if file.Exists( "materials/" .. key .. ".vtf", "GAME" ) then
+        safeTextures[key] = true
+        return
+
+    end
+    return key
+
+end
+
+local function textureNameOf( mat, param )
+    local tex = mat:GetTexture( param )
+    return tex and tex:GetName()
+
+end
+
+local function waitForTexture( mat, param, key )
+    waitingTextures[mat:GetName() .. param] = {
+        mat = mat,
+        param = param,
+        key = key,
+        standIn = textureNameOf( mat, param ),
+    }
+end
+
+function CreateMaterial( name, shader, data )
+    if not istable( data ) then return oldCreateMaterial( name, shader, data ) end
+
+    local missing
+    for param, value in pairs( data ) do
+        if isstring( param ) and isstring( value ) and textureParams[string.lower( param )] then
+            local key = missingTexture( value )
+            if key then
+                missing = missing or {}
+                missing[param] = key
+
+            end
+        end
+    end
+    if not missing then return oldCreateMaterial( name, shader, data ) end
+
+    -- a copy, the table's the caller's
+    local withStandIns = {}
+    for param, value in pairs( data ) do
+        withStandIns[param] = missing[param] and checkerboard or value
+
+    end
+
+    local mat = oldCreateMaterial( name, shader, withStandIns )
+    for param, key in pairs( missing ) do
+        waitForTexture( mat, param, key )
+
+    end
+    return mat
+
+end
+
+-- can run every frame, so it's straight through when it's given a texture, not a name
+function matMeta:SetTexture( param, texture )
+    if not isstring( texture ) then return oldSetTexture( self, param, texture ) end
+
+    local key = missingTexture( texture )
+    if not key then return oldSetTexture( self, param, texture ) end
+
+    oldSetTexture( self, param, checkerboard )
+    waitForTexture( self, param, key )
+
+end
+
+local function giveWaitingTextures( stuffMounted )
+    local mounted = {}
+    for _, mountedName in ipairs( stuffMounted ) do
+        if string.EndsWith( mountedName, ".vtf" ) then
+            mounted[normalizeTexName( mountedName )] = true
+
+        end
+    end
+
+    for id, waiting in pairs( waitingTextures ) do
+        if not mounted[waiting.key] then continue end
+        waitingTextures[id] = nil
+
+        -- it was given something else since
+        if textureNameOf( waiting.mat, waiting.param ) ~= waiting.standIn then continue end
+
+        oldSetTexture( waiting.mat, waiting.param, waiting.key )
+        waiting.mat:Recompute()
+        devPrint( "terminator_Extras: gave " .. waiting.mat:GetName() .. " its " .. waiting.param .. ", " .. waiting.key )
+
+    end
+end
+
+
+-- SWAPPING MISSING VMTS --
+-- addons save what Material() gives them, so one that asked too early holds the error material forever
+-- once the real one mounts, anything done with the saved one gets done with the real one instead
+
+terminator_Extras.swappedVmts = terminator_Extras.swappedVmts or setmetatable( {}, { __mode = "k" } )
+local swappedVmts = terminator_Extras.swappedVmts
+
+local function swapFirstArg( tbl, funcName )
+    local old = tbl[funcName]
+    tbl[funcName] = function( mat, ... )
+        return old( swappedVmts[mat] or mat, ... )
+
+    end
+end
+
+-- these are really hot, so they're left alone until there's something to swap
+local function startSwapping()
+    if terminator_Extras.swappingVmts then return end
+    terminator_Extras.swappingVmts = true
+
+    swapFirstArg( render, "SetMaterial" )
+    swapFirstArg( render, "MaterialOverride" )
+    swapFirstArg( render, "ModelMaterialOverride" )
+    swapFirstArg( surface, "SetMaterial" )
+
+    -- SetFloat, IsError, and so on
+    for funcName, func in pairs( matMeta ) do
+        if isfunction( func ) and not string.StartsWith( funcName, "__" ) then
+            swapFirstArg( matMeta, funcName )
+
+        end
+    end
+end
+
+local function swapMissingVmts( stuffMounted )
+    local mounted = {}
+    for _, mountedName in ipairs( stuffMounted ) do
+        if string.EndsWith( mountedName, ".vmt" ) then
+            mounted[normalizeMatName( mountedName )] = true
+
+        end
+    end
+
+    for mat, name in pairs( missingVmts ) do
+        if not mounted[normalizeMatName( name )] then continue end
+
+        local real = oldMaterial( name )
+        if real:IsError() then continue end
+
+        missingVmts[mat] = nil
+        swappedVmts[mat] = real
+        startSwapping()
+        devPrint( "terminator_Extras: swapped in " .. name )
+
+    end
+end
+
+
 -- DOWNLOADING --
 -- one download at a time, each id only ever tried once
 
@@ -180,7 +413,9 @@ local function tryDoingContent()
         MsgN( "terminator_Extras: successfully mounted " .. currContent )
 
         if not stuffMounted then return end
+        giveWaitingTextures( stuffMounted ) -- first, the other two can use these textures
         fixBrokeMaterials( stuffMounted )
+        swapMissingVmts( stuffMounted )
 
     end )
 end
