@@ -1,81 +1,81 @@
 terminator_Extras = terminator_Extras or {}
 
 -- every surface a body's foot could go, floors, walls and ceilings alike
--- lines are traced along all three axes, both ways, on a lattice, every hit is a foothold
+-- lines are traced along all three axes, both ways, on a lattice, every hit is a surface point
 -- built in chunks, only where a body asks, a few ms a tick, then kept till nobody's asked for any in a while, see Forgetting
 --
--- footholds.Request( pos, 600 ) -- true once everything within 600 of pos is built, queues it otherwise
--- local count = footholds.Gather( pos, 150, 500, out ) -- out is x, y, z, nx, ny, nz, then the next
--- footholds.RequestChunk( footholds.ChunkKey( footholds.ChunkAt( pos ) ), false ) -- a coarse look at one chunk, for planning far ahead, see Coarse
+-- surfacePoints.Request( pos, 600 ) -- true once everything within 600 of pos is built, queues it otherwise
+-- local count = surfacePoints.Gather( pos, 150, 500, out ) -- out is x, y, z, nx, ny, nz, then the next
+-- surfacePoints.RequestChunk( surfacePoints.ChunkKey( surfacePoints.ChunkAt( pos ) ), false ) -- a coarse look at one chunk, for planning far ahead, see Coarse
 --
 -- nothing here knows who's climbing, any body that stands on surfaces can ask
--- a body's own pieces set ENT.bigVehicle_NoFootholds, so a foot never lands on its own leg
--- whatever a body works out from footholds, it forgets when they go, see Telling bodies
+-- a body's own pieces set ENT.bigVehicle_NoSurfacePoints, so a foot never lands on its own leg
+-- whatever a body works out from surface points, it forgets when they go, see Telling bodies
 --
--- on the world, and what's built to stay put, the map's own big pieces and anything frozen, see footholds.Steppable
+-- on the world, and what's built to stay put, the map's own big pieces and anything frozen, see surfacePoints.Steppable
 -- a loose prop is looked through, never stood on, whoever plants a foot traces again, live, and lands on props too
 -- the world's never go stale, ones on anything else, a door, a frozen prop, a bridge, go when it breaks or moves, see Ground that breaks
--- every trace deciding where a body can go should see the same, footholds.SolidTrace, see What's solid
+-- every trace deciding where a body can go should see the same, surfacePoints.SolidTrace, see What's solid
 -- never on glass, legs go through it, see Glass
-local footholds = terminator_Extras.bigVehicleFootholds or {}
-terminator_Extras.bigVehicleFootholds = footholds
+local surfacePoints = terminator_Extras.bigVehicleSurfacePoints or {}
+terminator_Extras.bigVehicleSurfacePoints = surfacePoints
 local cfg = terminator_Extras.bigVehicleCfg
 local costCfg = cfg.Cost
-local footholdCfg = cfg.Foothold
+local surfacePointCfg = cfg.SurfacePoint
 local idleCfg = cfg.Idle
 
 local timing = terminator_Extras.bigVehicleTiming
 local thinking = terminator_Extras.bigVehicleThinking
 
-footholds.Debugging = CreateConVar( "terminator_bigvehicle_debug_footholds", "0", { FCVAR_NONE }, "Draw the built footholds near each player?" )
+surfacePoints.Debugging = CreateConVar( "terminator_bigvehicle_debug_surfacepoints", "0", { FCVAR_NONE }, "Draw the built surface points near each player?" )
 
 -- the lattice spacing, a body's own nodes can sit on it too, the strider's do
 -- the routes count their chunks and spots in these cells, see sv_routes.lua
-footholds.Cell = 35
+surfacePoints.Cell = 35
 
-local cell = footholds.Cell
+local cell = surfacePoints.Cell
 local chunkCells = 30
 local chunkSize = cell * chunkCells
-assert( chunkCells % footholdCfg.coarseEvery == 0, "bigvehicle footholds, coarseEvery has to divide a chunk's " .. chunkCells .. " cells" )
+assert( chunkCells % surfacePointCfg.coarseEvery == 0, "bigvehicle surface points, coarseEvery has to divide a chunk's " .. chunkCells .. " cells" )
 
 -- how big a chunk is, a cube from cx * ChunkSize, built and asked for whole
-footholds.ChunkSize = chunkSize
--- footholds are stored in buckets this big, so a reach sized query only reads a few
+surfacePoints.ChunkSize = chunkSize
+-- surface points are stored in buckets this big, so a reach sized query only reads a few
 local bucketSize = cell * 4
 
 -- a line stops at most this many times, a wall of thin brushes shouldn't hang the builder
 local maxHitsPerLine = 16
 
--- built chunks and their footholds outlive autorefresh, they're expensive and the world doesn't change
-footholds.buckets = footholds.buckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, x, ... }
-footholds.chunks = footholds.chunks or {} -- [chunkKey] = "queued" or true once built in full
-footholds.coarse = footholds.coarse or {} -- [chunkKey] = "queued" or true once its coarse lines are in, a chunk built in full is true here too
-footholds.queue = footholds.queue or {} -- chunk keys to build in full, nearest to whoever asked first
-footholds.coarseQueue = footholds.coarseQueue or {} -- chunk keys to build coarse, only once the full queue's empty
-footholds.worldIn = footholds.worldIn or {} -- [chunkKey] = "coarse" or "full", whose lines' world footholds are in buckets, built again those only add what's on something
-footholds.hosts = footholds.hosts or {} -- [ent] = its host, see footholds.Host
-footholds.heldBuckets = footholds.heldBuckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, host, x, ... }
-footholds.heldChunks = footholds.heldChunks or {} -- [chunkKey] = true, it has footholds on something
-footholds.dirtyBuckets = footholds.dirtyBuckets or {} -- [bucketKey] = true, heldBuckets with a gone host's footholds still in, see Ground that breaks
-footholds.refreshQueue = footholds.refreshQueue or {} -- chunk keys to look over again for what's been frozen since, see footholds.Refresh
-footholds.refreshedAt = footholds.refreshedAt or {} -- [chunkKey] = CurTime() it was last asked to
-footholds.askedAt = footholds.askedAt or nil -- CurTime() a body last asked for ground, nil when nobody has since it was all forgotten
-footholds.thinned = footholds.thinned or false -- it's all gone back to coarse, or is on its way, and nobody's asked since
-footholds.thinning = footholds.thinning or false -- on its way, nothing's built till it's done
-footholds.buildSerial = footholds.buildSerial or 0 -- which build this is, a host notes the build that put its footholds in each chunk, kept with hosts, see footholds.Refresh
+-- built chunks and their surface points outlive autorefresh, they're expensive and the world doesn't change
+surfacePoints.buckets = surfacePoints.buckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, x, ... }
+surfacePoints.chunks = surfacePoints.chunks or {} -- [chunkKey] = "queued" or true once built in full
+surfacePoints.coarse = surfacePoints.coarse or {} -- [chunkKey] = "queued" or true once its coarse lines are in, a chunk built in full is true here too
+surfacePoints.queue = surfacePoints.queue or {} -- chunk keys to build in full, nearest to whoever asked first
+surfacePoints.coarseQueue = surfacePoints.coarseQueue or {} -- chunk keys to build coarse, only once the full queue's empty
+surfacePoints.worldIn = surfacePoints.worldIn or {} -- [chunkKey] = "coarse" or "full", whose lines' world surface points are in buckets, built again those only add what's on something
+surfacePoints.hosts = surfacePoints.hosts or {} -- [ent] = its host, see surfacePoints.Host
+surfacePoints.heldBuckets = surfacePoints.heldBuckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, host, x, ... }
+surfacePoints.heldChunks = surfacePoints.heldChunks or {} -- [chunkKey] = true, it has surface points on something
+surfacePoints.dirtyBuckets = surfacePoints.dirtyBuckets or {} -- [bucketKey] = true, heldBuckets with a gone host's surface points still in, see Ground that breaks
+surfacePoints.refreshQueue = surfacePoints.refreshQueue or {} -- chunk keys to look over again for what's been frozen since, see surfacePoints.Refresh
+surfacePoints.refreshedAt = surfacePoints.refreshedAt or {} -- [chunkKey] = CurTime() it was last asked to
+surfacePoints.askedAt = surfacePoints.askedAt or nil -- CurTime() a body last asked for ground, nil when nobody has since it was all forgotten
+surfacePoints.thinned = surfacePoints.thinned or false -- it's all gone back to coarse, or is on its way, and nobody's asked since
+surfacePoints.thinning = surfacePoints.thinning or false -- on its way, nothing's built till it's done
+surfacePoints.buildSerial = surfacePoints.buildSerial or 0 -- which build this is, a host notes the build that put its surface points in each chunk, kept with hosts, see surfacePoints.Refresh
 
-local buckets = footholds.buckets
-local chunks = footholds.chunks
-local coarse = footholds.coarse
-local queue = footholds.queue
-local coarseQueue = footholds.coarseQueue
-local worldIn = footholds.worldIn
-local hosts = footholds.hosts
-local heldBuckets = footholds.heldBuckets
-local heldChunks = footholds.heldChunks
-local dirtyBuckets = footholds.dirtyBuckets
-local refreshQueue = footholds.refreshQueue
-local refreshedAt = footholds.refreshedAt
+local buckets = surfacePoints.buckets
+local chunks = surfacePoints.chunks
+local coarse = surfacePoints.coarse
+local queue = surfacePoints.queue
+local coarseQueue = surfacePoints.coarseQueue
+local worldIn = surfacePoints.worldIn
+local hosts = surfacePoints.hosts
+local heldBuckets = surfacePoints.heldBuckets
+local heldChunks = surfacePoints.heldChunks
+local dirtyBuckets = surfacePoints.dirtyBuckets
+local refreshQueue = surfacePoints.refreshQueue
+local refreshedAt = surfacePoints.refreshedAt
 
 -- the chunk being built was lost with the old file's locals, and Request and RequestChunk never queue a "queued" one again
 -- so whatever was waiting is forgotten, whoever wanted it asks again
@@ -101,27 +101,27 @@ local function bucketKey( bx, by, bz )
 end
 
 --[[---
-    footholds.ChunkKey
+    surfacePoints.ChunkKey
     @desc A number naming a chunk, for keying tables by chunk.
     @param cx number
     @param cy number
     @param cz number
     @return number
 ---]]
-function footholds.ChunkKey( cx, cy, cz )
+function surfacePoints.ChunkKey( cx, cy, cz )
     return ( cx + 32 ) + ( cy + 32 ) * 64 + ( cz + 32 ) * 4096
 
 end
 
 --[[---
-    footholds.ChunkCoords
+    surfacePoints.ChunkCoords
     @desc The chunk a key names, ChunkKey backwards.
     @param key number
     @return number cx
     @return number cy
     @return number cz
 ---]]
-function footholds.ChunkCoords( key )
+function surfacePoints.ChunkCoords( key )
     local cx = key % 64 - 32
     local cy = math_floor( key / 64 ) % 64 - 32
     local cz = math_floor( key / 4096 ) - 32
@@ -130,22 +130,22 @@ function footholds.ChunkCoords( key )
 end
 
 --[[---
-    footholds.ChunkAt
+    surfacePoints.ChunkAt
     @desc The chunk pos is in.
     @param pos Vector
     @return number cx
     @return number cy
     @return number cz
 ---]]
-function footholds.ChunkAt( pos )
+function surfacePoints.ChunkAt( pos )
     return math_floor( pos.x / chunkSize ), math_floor( pos.y / chunkSize ), math_floor( pos.z / chunkSize )
 
 end
 
-local chunkKey = footholds.ChunkKey
-local chunkCoords = footholds.ChunkCoords
+local chunkKey = surfacePoints.ChunkKey
+local chunkCoords = surfacePoints.ChunkCoords
 
-local function addFoothold( pos, normal )
+local function addSurfacePoint( pos, normal )
     local x, y, z = pos:Unpack()
     local key = bucketKey( math_floor( x / bucketSize ), math_floor( y / bucketSize ), math_floor( z / bucketSize ) )
     local bucket = buckets[key]
@@ -164,27 +164,27 @@ end
 
 --[[------------------------------------
     Telling bodies
-    whatever a body works out from footholds, support scores, a graph, is stale once they change
-    hook.Add( "terminator_bigvehicle_footholds_changed", ... ) gets the box they went from, or came to, mins, maxs
-    hook.Add( "terminator_bigvehicle_footholds_reset", ... ) means they could have changed anywhere, a cleanup or a rebuild, forget it all
-    hook.Add( "terminator_bigvehicle_footholds_built", ... ) gets a chunk's key once it's built, and true when that was in full, for whatever waits on footholds
+    whatever a body works out from surface points, support scores, a graph, is stale once they change
+    hook.Add( "terminator_bigvehicle_surfacepoints_changed", ... ) gets the box they went from, or came to, mins, maxs
+    hook.Add( "terminator_bigvehicle_surfacepoints_reset", ... ) means they could have changed anywhere, a cleanup or a rebuild, forget it all
+    hook.Add( "terminator_bigvehicle_surfacepoints_built", ... ) gets a chunk's key once it's built, and true when that was in full, for whatever waits on surface points
 --------------------------------------]]
 
 local function changed( mins, maxs )
-    hook.Run( "terminator_bigvehicle_footholds_changed", mins, maxs )
+    hook.Run( "terminator_bigvehicle_surfacepoints_changed", mins, maxs )
 
 end
 
 local function reset()
-    hook.Run( "terminator_bigvehicle_footholds_reset" )
+    hook.Run( "terminator_bigvehicle_surfacepoints_reset" )
 
 end
 
 --[[------------------------------------
     Ground that breaks
-    a foothold on anything but the world is kept with its host, the thing it's on, and where that was
-    broken, removed or moved, its footholds are gone, checked lazily, the first search to reach them that tick, and freed the tick after
-    nothing builds them again where it moved to, or finds what's been frozen since, a body getting nowhere asks, see footholds.Refresh
+    a surface point on anything but the world is kept with its host, the thing it's on, and where that was
+    broken, removed or moved, its surface points are gone, checked lazily, the first search to reach them that tick, and freed the tick after
+    nothing builds them again where it moved to, or finds what's been frozen since, a body getting nowhere asks, see surfacePoints.Refresh
     a map cleanup builds the chunks they were in again, for what's on something, see Building
 --------------------------------------]]
 
@@ -192,61 +192,61 @@ end
 local function couldHold( ent )
     if not IsValid( ent ) or ent:IsWorld() then return false end
     if ent:IsNPC() or ent:IsPlayer() or ent:IsNextBot() or ent:IsRagdoll() then return false end
-    return not ent.bigVehicle_NoFootholds
+    return not ent.bigVehicle_NoSurfacePoints
 
 end
 
 --[[---
-    footholds.Steppable
-    @desc Whether ent is ground footholds go on, built to stay put. Anything frozen.
+    surfacePoints.Steppable
+    @desc Whether ent is ground surface points go on, built to stay put. Anything frozen.
         Loose, only the map's big pieces, its heavy bridges, see looseMapEntityMinSize, a barrel's looked through.
     @param ent Entity
     @return bool, false for the world too, it isn't held by anything
 ---]]
-function footholds.Steppable( ent )
+function surfacePoints.Steppable( ent )
     if not couldHold( ent ) then return false end
 
     local physObj = ent:GetPhysicsObject()
     if not IsValid( physObj ) or not physObj:IsMotionEnabled() then return true end
     if ent:MapCreationID() == -1 then return false end
     local size = ent:OBBMaxs() - ent:OBBMins()
-    return math.max( size.x, size.y, size.z ) >= footholdCfg.looseMapEntityMinSize
+    return math.max( size.x, size.y, size.z ) >= surfacePointCfg.looseMapEntityMinSize
 
 end
 
 --[[---
-    footholds.Host
-    @desc Something a foot can be on, and where it is now, for footholds.HostThere.
-        A loose prop too, a planted foot lets go when it rolls away, only footholds need footholds.Steppable.
+    surfacePoints.Host
+    @desc Something a foot can be on, and where it is now, for surfacePoints.HostThere.
+        A loose prop too, a planted foot lets go when it rolls away, only surface points need surfacePoints.Steppable.
     @param hitEnt Entity, a trace's
     @return table or nil, nil for the world, and for what isn't ground, someone, a ragdoll, a body's own piece
 ---]]
-function footholds.Host( hitEnt )
+function surfacePoints.Host( hitEnt )
     if not couldHold( hitEnt ) then return end
     return { ent = hitEnt, pos = hitEnt:GetPos(), forward = hitEnt:GetForward(), up = hitEnt:GetUp() }
 
 end
 
 --[[---
-    footholds.HostThere
+    surfacePoints.HostThere
     @desc Whether host is still where it was, unbroken, see hostMovedDistance in sv_bigvehiclecfg.lua.
         Not whether it's still frozen, a physics object's no free ask, a loose prop moves soon enough.
-    @param host table, footholds.Host's
+    @param host table, surfacePoints.Host's
     @return bool
 ---]]
-function footholds.HostThere( host )
+function surfacePoints.HostThere( host )
     local ent = host.ent
     if not IsValid( ent ) then return false end
 
-    local moved = footholdCfg.hostMovedDistance
+    local moved = surfacePointCfg.hostMovedDistance
     if ent:GetPos():DistToSqr( host.pos ) > moved * moved then return false end
-    local within = math.cos( math.rad( footholdCfg.hostMovedDegrees ) )
+    local within = math.cos( math.rad( surfacePointCfg.hostMovedDegrees ) )
     return ent:GetForward():Dot( host.forward ) >= within and ent:GetUp():Dot( host.up ) >= within
 
 end
 
--- host broke, moved or was removed, its footholds are skipped from now on, and taken out of heldBuckets next tick
--- can run mid Gather, a footholds_changed hook that gathers would scramble the Gather it's inside, and so would taking them out now
+-- host broke, moved or was removed, its surface points are skipped from now on, and taken out of heldBuckets next tick
+-- can run mid Gather, a surfacepoints_changed hook that gathers would scramble the Gather it's inside, and so would taking them out now
 local function forgetHost( host )
     if host.gone then return end
     host.gone = true
@@ -256,8 +256,8 @@ local function forgetHost( host )
 
 end
 
--- a gone host's footholds out of its buckets, never mid Gather, see forgetHost
-hook.Add( "Tick", "terminator_bigvehicle_compactfootholds", function()
+-- a gone host's surface points out of its buckets, never mid Gather, see forgetHost
+hook.Add( "Tick", "terminator_bigvehicle_compactsurfacepoints", function()
     if not next( dirtyBuckets ) then return end
 
     for key in pairs( dirtyBuckets ) do
@@ -283,8 +283,8 @@ end )
 
 --[[------------------------------------
     Glass
-    a leg goes straight through glass, there are no footholds on it, and every trace that checks where a leg can go sees past it
-    glass breaks, and footholds are kept for the whole map, one on a window outlived the window
+    a leg goes straight through glass, there are no surface points on it, and every trace that checks where a leg can go sees past it
+    glass breaks, and surface points are kept for the whole map, one on a window outlived the window
     the leg should shatter what it goes through, the strider's do, see Contact in brutal combine's sv_stridersolid.lua
     the body still won't fit through a window, its own traces stop at glass
 --------------------------------------]]
@@ -292,13 +292,13 @@ end )
 local mostPanes = 8 -- glass after glass, this many, then whatever's next counts, glass or not
 
 --[[---
-    footholds.GlassSmashingTrace
+    surfacePoints.GlassSmashingTrace
     @desc util.TraceLine as a leg that smashes glass sees the world, straight through it, the result is the first thing past it.
         Fraction is of the last stretch it traced, not the whole line, read HitPos instead.
     @param data table, util.TraceLine's, with output, its start is put back after
     @return table, data.output
 ---]]
-function footholds.GlassSmashingTrace( data )
+function surfacePoints.GlassSmashingTrace( data )
     local result = data.output
     util.TraceLine( data )
     if not result.Hit or result.MatType ~= MAT_GLASS then return result end
@@ -339,30 +339,30 @@ end
 
 --[[------------------------------------
     What's solid
-    every trace that decides where a body can go sees what footholds stand on, the world and what's footholds.Steppable
+    every trace that decides where a body can go sees what surface points stand on, the world and what's surfacePoints.Steppable
     a loose prop's looked through, it'd be swatted aside, players, npcs and nextbots too, the collision group skips them
-    local result = footholds.SolidTrace( trData, util.TraceHull ) -- trData.mask = footholds.SolidMask, collisiongroup = footholds.SolidGroup, with an output, no filter
+    local result = surfacePoints.SolidTrace( trData, util.TraceHull ) -- trData.mask = surfacePoints.SolidMask, collisiongroup = surfacePoints.SolidGroup, with an output, no filter
 --------------------------------------]]
 
 -- props are only hit by masks with CONTENTS_MONSTER, a brush only mask sees the world and brush entities alone
--- CONTENTS_ORIGIN is only ever on brushes while a map compiles, it hits nothing, it marks the trace as a footholds one
+-- CONTENTS_ORIGIN is only ever on brushes while a map compiles, it hits nothing, it marks the trace as a surface points one
 -- a body's own pieces let it through by that, so they're never in its way, see the TestCollision of Brutal Combine's brutalcombine_strider_part.lua
-footholds.SolidMask = bit.bor( MASK_SOLID, CONTENTS_ORIGIN )
-footholds.SolidGroup = COLLISION_GROUP_DEBRIS -- traces with this skip players, npcs and nextbots, still hit props
+surfacePoints.SolidMask = bit.bor( MASK_SOLID, CONTENTS_ORIGIN )
+surfacePoints.SolidGroup = COLLISION_GROUP_DEBRIS -- traces with this skip players, npcs and nextbots, still hit props
 
--- footholds.Steppable's answers, asked again after steppableRecheckSeconds, a physics object's no free ask
+-- surfacePoints.Steppable's answers, asked again after steppableRecheckSeconds, a physics object's no free ask
 local steppableAnswer = {} -- [ent] = bool
 local steppableAskedAt = {} -- [ent] = CurTime()
 
--- a live host stays steppable, frozen or not, until it moves, as its footholds do
+-- a live host stays steppable, frozen or not, until it moves, as its surface points do
 local function steppableLately( ent )
     if hosts[ent] then return true end
 
     local now = CurTime()
     local askedAt = steppableAskedAt[ent]
-    if askedAt and now - askedAt < footholdCfg.steppableRecheckSeconds then return steppableAnswer[ent] end
+    if askedAt and now - askedAt < surfacePointCfg.steppableRecheckSeconds then return steppableAnswer[ent] end
 
-    local answer = footholds.Steppable( ent )
+    local answer = surfacePoints.Steppable( ent )
     steppableAnswer[ent] = answer
     steppableAskedAt[ent] = now
     return answer
@@ -373,13 +373,13 @@ local solidFilter = {}
 local mostLoose = 8 -- loose things on one trace, then whatever's next counts, loose or not
 
 --[[---
-    footholds.SolidTrace
-    @desc A trace that only stops at what footholds stand on, straight through anything loose.
-    @param data table, the trace's, mask footholds.SolidMask, collisiongroup footholds.SolidGroup, with output, and no filter, it uses its own
-    @param traceFn function or nil, util.TraceLine when nil, util.TraceHull, footholds.GlassSmashingTrace
+    surfacePoints.SolidTrace
+    @desc A trace that only stops at what surface points stand on, straight through anything loose.
+    @param data table, the trace's, mask surfacePoints.SolidMask, collisiongroup surfacePoints.SolidGroup, with output, and no filter, it uses its own
+    @param traceFn function or nil, util.TraceLine when nil, util.TraceHull, surfacePoints.GlassSmashingTrace
     @return table, data.output
 ---]]
-function footholds.SolidTrace( data, traceFn )
+function surfacePoints.SolidTrace( data, traceFn )
     traceFn = traceFn or util.TraceLine
     local result = data.output
     traceFn( data )
@@ -406,7 +406,7 @@ function footholds.SolidTrace( data, traceFn )
     return result
 
 end
-footholds.SolidTrace = timing.Wrap( "SolidTrace", footholds.SolidTrace )
+surfacePoints.SolidTrace = timing.Wrap( "SolidTrace", surfacePoints.SolidTrace )
 
 --[[------------------------------------
     Building
@@ -422,13 +422,13 @@ local trResult = {}
 local trData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = footholds.SolidMask,
-    collisiongroup = footholds.SolidGroup,
+    mask = surfacePoints.SolidMask,
+    collisiongroup = surfacePoints.SolidGroup,
     filter = filter,
     output = trResult,
 }
 
-local refreshing = false -- the build is footholds.Refresh's, it only adds what's new
+local refreshing = false -- the build is surfacePoints.Refresh's, it only adds what's new
 
 local function filterOut( ent, forChunk )
     filter[#filter + 1] = ent
@@ -452,22 +452,22 @@ local function endLine( n )
     end
 end
 
-local addedAny = false -- the build put a foothold on something
+local addedAny = false -- the build put a surface point on something
 
-local function addHeldFoothold( chunk, hitEnt, pos, normal )
+local function addHeldSurfacePoint( chunk, hitEnt, pos, normal )
     local host = hosts[hitEnt]
     if not host then
-        host = footholds.Host( hitEnt )
+        host = surfacePoints.Host( hitEnt )
         if not host then return end
         host.mins, host.maxs = Vector( pos ), Vector( pos )
-        host.buckets = {} -- [bucketKey] = true, where its footholds are, freed from when it's gone
-        host.builtIn = {} -- [chunkKey] = the footholds.buildSerial that put them there
+        host.buckets = {} -- [bucketKey] = true, where its surface points are, freed from when it's gone
+        host.builtIn = {} -- [chunkKey] = the surfacePoints.buildSerial that put them there
         hosts[hitEnt] = host
 
     end
     host.mins:SetUnpacked( math.min( host.mins.x, pos.x ), math.min( host.mins.y, pos.y ), math.min( host.mins.z, pos.z ) )
     host.maxs:SetUnpacked( math.max( host.maxs.x, pos.x ), math.max( host.maxs.y, pos.y ), math.max( host.maxs.z, pos.z ) )
-    host.builtIn[chunk] = footholds.buildSerial
+    host.builtIn[chunk] = surfacePoints.buildSerial
     heldChunks[chunk] = true
     addedAny = true
 
@@ -490,21 +490,21 @@ local function addHeldFoothold( chunk, hitEnt, pos, normal )
 
 end
 
--- a refresh only adds what the chunk's earlier builds didn't, a host still there whose footholds here are in is passed by
+-- a refresh only adds what the chunk's earlier builds didn't, a host still there whose surface points here are in is passed by
 local function alreadyIn( chunk, hitEnt )
     if not refreshing then return false end
     local host = hosts[hitEnt]
     if not host then return false end
     local builtBy = host.builtIn[chunk]
-    if not builtBy or builtBy == footholds.buildSerial then return false end
-    if footholds.HostThere( host ) then return true end
+    if not builtBy or builtBy == surfacePoints.buildSerial then return false end
+    if surfacePoints.HostThere( host ) then return true end
     forgetHost( host ) -- moved and frozen again, a fresh host takes its place
     return false
 
 end
 
 -- the outside of the map is marked solid, but there's no brushes out there, a line sails through it and hits the backs of the map's walls
--- over a quarter of gm_construct_backrooms' footholds were out there
+-- over a quarter of gm_construct_backrooms' surface points were out there
 local function inMap( pos )
     return bit_band( util.PointContents( pos ), CONTENTS_SOLID ) == 0
 
@@ -524,7 +524,7 @@ end
 
 -- one lattice line, every surface it passes through the front of, for chunk
 -- the opposite direction's line catches the backs
--- keepWorld false, the chunk's world footholds are already in, it only adds what's on something
+-- keepWorld false, the chunk's world surface points are already in, it only adds what's on something
 -- in plain numbers, a chunk's thousands of lines, a new Vector for each end of each trace was garbage by the megabyte
 local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
     local startX, startY, startZ = startPos:Unpack()
@@ -548,7 +548,7 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
             local steppable = steppableLately( hitEnt )
             if steppable and not trResult.StartSolid and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 and not alreadyIn( chunk, hitEnt ) then
                 if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
-                if mapStretch then addHeldFoothold( chunk, hitEnt, trResult.HitPos, trResult.HitNormal ) end
+                if mapStretch then addHeldSurfacePoint( chunk, hitEnt, trResult.HitPos, trResult.HitNormal ) end
 
             end
             filterOut( hitEnt, not steppable )
@@ -567,7 +567,7 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
             local hitWorld = keepWorld and trResult.HitWorld and not trResult.HitSky and trResult.MatType ~= MAT_GLASS
             if hitWorld and trResult.HitNormal:Dot( dir ) < 0 then
                 if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
-                if mapStretch then addFoothold( trResult.HitPos, trResult.HitNormal ) end
+                if mapStretch then addSurfacePoint( trResult.HitPos, trResult.HitNormal ) end
 
             end
             -- 1 unit in, the next trace starts solid and skips to the far side
@@ -624,15 +624,15 @@ local lineStart = Vector( 0, 0, 0 )
 
 -- yields after every line, the tick hook decides when it's spent enough
 -- full, every line the chunk doesn't have yet, otherwise only its coarse lines
--- refresh, every line, for what's on something it doesn't have yet, see footholds.Refresh
+-- refresh, every line, for what's on something it doesn't have yet, see surfacePoints.Refresh
 local function buildChunk( key, full, refresh )
     local cx, cy, cz = chunkCoords( key )
     local chunkMin = Vector( cx * chunkSize, cy * chunkSize, cz * chunkSize )
     local minX, minY, minZ = chunkMin:Unpack()
-    local every = footholdCfg.coarseEvery
+    local every = surfacePointCfg.coarseEvery
     local coarseIn = coarse[key] == true
     local world = worldIn[key]
-    footholds.buildSerial = footholds.buildSerial + 1
+    surfacePoints.buildSerial = surfacePoints.buildSerial + 1
     refreshing = refresh
     addedAny = false
     table.Empty( filter )
@@ -688,7 +688,7 @@ local function nextBuild()
     end
 end
 
--- done, the world's footholds are in, and what was on something, unless a cleanup came mid build
+-- done, the world's surface points are in, and what was on something, unless a cleanup came mid build
 local function finishBuilding()
     local key, full = building.key, building.full
     if building.refresh then
@@ -727,7 +727,7 @@ local function finishBuilding()
 
     if full then chunks[key] = true end
     coarse[key] = true
-    hook.Run( "terminator_bigvehicle_footholds_built", key, full )
+    hook.Run( "terminator_bigvehicle_surfacepoints_built", key, full )
 
 end
 
@@ -735,23 +735,23 @@ end
     Forgetting
     nobody's asked for ground in a while, it's let go in steps, see Idle in sv_bigvehiclecfg.lua
     the builds pause, then every full chunk goes back to coarse, then it's all dropped
-    coarse, the routes over it are kept, they're what takes longest to build, a body back in time only fills its footholds in
+    coarse, the routes over it are kept, they're what takes longest to build, a body back in time only fills its surface points in
 --------------------------------------]]
 
 --[[---
-    footholds.Wanted
+    surfacePoints.Wanted
     @desc Whether a body's asked for ground lately, the builders only start something new while one has.
     @return bool
 ---]]
-function footholds.Wanted()
-    local askedAt = footholds.askedAt
+function surfacePoints.Wanted()
+    local askedAt = surfacePoints.askedAt
     return askedAt ~= nil and CurTime() - askedAt < idleCfg.pauseBuildsAfter
 
 end
 
--- whether a coarse line made this foothold, two of its coordinates are the line's own, the third's where it hit
+-- whether a coarse line made this surface point, two of its coordinates are the line's own, the third's where it hit
 local function onCoarseLine( x, y, z )
-    local step = cell * footholdCfg.coarseEvery
+    local step = cell * surfacePointCfg.coarseEvery
     local on = 0
     -- a hit stops 0.03 short of a surface, so one that's on the lattice by luck isn't counted
     if ( x + 0.01 ) % step < 0.02 then on = on + 1 end
@@ -761,7 +761,7 @@ local function onCoarseLine( x, y, z )
 
 end
 
--- every bucket in from down to its coarse footholds, a yield a bucket
+-- every bucket in from down to its coarse surface points, a yield a bucket
 -- into new tables, emptying a table's end doesn't give its memory back
 local function thinBuckets( from, stride )
     for key, bucket in pairs( from ) do
@@ -786,7 +786,7 @@ local function thinAll()
 end
 
 -- a reload lost the thread, thinning what's already thin changes nothing, so it starts over
-local thinThread = footholds.thinning and coroutine.create( thinAll ) or nil
+local thinThread = surfacePoints.thinning and coroutine.create( thinAll ) or nil
 
 -- never mid build, that chunk's lines are half in, and nothing says which
 local function startThinning()
@@ -799,8 +799,8 @@ local function startThinning()
     table.Empty( queue )
     table.Empty( coarseQueue )
     table.Empty( refreshQueue )
-    footholds.thinned = true
-    footholds.thinning = true
+    surfacePoints.thinned = true
+    surfacePoints.thinning = true
     thinThread = coroutine.create( thinAll )
 
 end
@@ -808,17 +808,17 @@ end
 local function thinSome()
     local ok, err = coroutine.resume( thinThread )
     if ok and coroutine.status( thinThread ) ~= "dead" then return end
-    if not ok then ErrorNoHaltWithStack( "bigvehicle footholds, thinning failed: " .. tostring( err ) ) end
-    footholds.thinning = false
+    if not ok then ErrorNoHaltWithStack( "bigvehicle surface points, thinning failed: " .. tostring( err ) ) end
+    surfacePoints.thinning = false
     thinThread = nil
 
 end
 
 --[[---
-    footholds.ForgetAll
-    @desc Drops every foothold, and has everyone drop what they worked out from them, the routes too. Whoever still needs them asks again.
+    surfacePoints.ForgetAll
+    @desc Drops every surface point, and has everyone drop what they worked out from them, the routes too. Whoever still needs them asks again.
 ---]]
-function footholds.ForgetAll()
+function surfacePoints.ForgetAll()
     table.Empty( buckets )
     table.Empty( chunks )
     table.Empty( coarse )
@@ -832,23 +832,23 @@ function footholds.ForgetAll()
     table.Empty( refreshQueue )
     table.Empty( refreshedAt )
     building = nil
-    footholds.thinned = false
-    footholds.thinning = false
+    surfacePoints.thinned = false
+    surfacePoints.thinning = false
     thinThread = nil
     reset()
 
 end
 
-timer.Create( "terminator_bigvehicle_footholds_forget", 10, 0, function()
-    local askedAt = footholds.askedAt
+timer.Create( "terminator_bigvehicle_surfacepoints_forget", 10, 0, function()
+    local askedAt = surfacePoints.askedAt
     if not askedAt then return end
 
     local idle = CurTime() - askedAt
     if idle >= idleCfg.forgetAfter then
-        footholds.ForgetAll()
-        footholds.askedAt = nil
+        surfacePoints.ForgetAll()
+        surfacePoints.askedAt = nil
 
-    elseif idle >= idleCfg.thinAfter and not footholds.thinned and not building then
+    elseif idle >= idleCfg.thinAfter and not surfacePoints.thinned and not building then
         startThinning()
 
     end
@@ -857,15 +857,15 @@ end )
 -- someone's back, what moved while nobody was gathering went unnoticed, and the routes still go over it
 local function checkHosts()
     for _, host in pairs( hosts ) do
-        if not footholds.HostThere( host ) then forgetHost( host ) end
+        if not surfacePoints.HostThere( host ) then forgetHost( host ) end
 
     end
 end
 
-local buildTick = timing.Wrap( "footholds build", function()
-    local wanted = footholds.Wanted()
-    if wanted and footholds.thinned and not thinThread then
-        footholds.thinned = false
+local buildTick = timing.Wrap( "surface points build", function()
+    local wanted = surfacePoints.Wanted()
+    if wanted and surfacePoints.thinned and not thinThread then
+        surfacePoints.thinned = false
         checkHosts()
 
     end
@@ -889,36 +889,36 @@ local buildTick = timing.Wrap( "footholds build", function()
 
         local ok, err = coroutine.resume( building.thread, building.key, building.full, building.refresh )
         if not ok then
-            ErrorNoHaltWithStack( "bigvehicle footholds, chunk build failed: " .. tostring( err ) )
+            ErrorNoHaltWithStack( "bigvehicle surface points, chunk build failed: " .. tostring( err ) )
             building.again = false -- don't retry it forever
             finishBuilding()
 
         elseif coroutine.status( building.thread ) == "dead" then
-            if timing.On then timing.Work( "footholds build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
+            if timing.On then timing.Work( "surface points build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
             finishBuilding()
 
         end
     end
 end )
-hook.Add( "Tick", "terminator_bigvehicle_buildfootholds", buildTick )
+hook.Add( "Tick", "terminator_bigvehicle_buildsurfacepoints", buildTick )
 
 -- how much is waiting, and how much ground's on something, for the timing report, see sh_timing.lua
-timing.CountOut( "foothold chunks queued", function() return #queue + #coarseQueue + #refreshQueue end )
-timing.CountOut( "foothold hosts", function() return table.Count( hosts ) end )
+timing.CountOut( "surface point chunks queued", function() return #queue + #coarseQueue + #refreshQueue end )
+timing.CountOut( "surface point hosts", function() return table.Count( hosts ) end )
 
 --[[------------------------------------
     Asking
 --------------------------------------]]
 
 --[[---
-    footholds.Request
+    surfacePoints.Request
     @desc Have the chunks within radius of pos built, nearest first.
     @param pos Vector
     @param radius number
     @return bool, true when they're all built already.
 ---]]
-function footholds.Request( pos, radius )
-    footholds.askedAt = CurTime()
+function surfacePoints.Request( pos, radius )
+    surfacePoints.askedAt = CurTime()
     local allBuilt = true
     local x0, x1 = math_floor( ( pos.x - radius ) / chunkSize ), math_floor( ( pos.x + radius ) / chunkSize )
     local y0, y1 = math_floor( ( pos.y - radius ) / chunkSize ), math_floor( ( pos.y + radius ) / chunkSize )
@@ -951,16 +951,16 @@ function footholds.Request( pos, radius )
     return allBuilt
 
 end
-footholds.Request = timing.Wrap( "footholds.Request", footholds.Request )
+surfacePoints.Request = timing.Wrap( "surfacePoints.Request", surfacePoints.Request )
 
 --[[---
-    footholds.IsBuilt
+    surfacePoints.IsBuilt
     @desc Whether every chunk within radius of pos is built in full, Request without asking for anything.
     @param pos Vector
     @param radius number
     @return bool
 ---]]
-function footholds.IsBuilt( pos, radius )
+function surfacePoints.IsBuilt( pos, radius )
     for cx = math_floor( ( pos.x - radius ) / chunkSize ), math_floor( ( pos.x + radius ) / chunkSize ) do
         for cy = math_floor( ( pos.y - radius ) / chunkSize ), math_floor( ( pos.y + radius ) / chunkSize ) do
             for cz = math_floor( ( pos.z - radius ) / chunkSize ), math_floor( ( pos.z + radius ) / chunkSize ) do
@@ -974,25 +974,25 @@ function footholds.IsBuilt( pos, radius )
 end
 
 --[[---
-    footholds.ChunkLevel
+    surfacePoints.ChunkLevel
     @desc How much of a chunk is built, see Coarse.
     @param key number, see ChunkKey
     @return string or nil, "full", "coarse", or nil when neither's done yet
 ---]]
-function footholds.ChunkLevel( key )
+function surfacePoints.ChunkLevel( key )
     if chunks[key] == true then return "full" end
     if coarse[key] == true then return "coarse" end
 
 end
 
 --[[---
-    footholds.RequestChunk
+    surfacePoints.RequestChunk
     @desc Have one chunk built, at the back of the queue, coarse ones behind every full one, see Coarse.
-        terminator_bigvehicle_footholds_built says when it's done.
+        terminator_bigvehicle_surfacepoints_built says when it's done.
     @param key number, see ChunkKey
     @param full bool, false for a coarse build
 ---]]
-function footholds.RequestChunk( key, full )
+function surfacePoints.RequestChunk( key, full )
     -- built in full or queued to be, either covers a coarse build too
     if chunks[key] ~= nil then return end
 
@@ -1010,19 +1010,19 @@ function footholds.RequestChunk( key, full )
 end
 
 --[[---
-    footholds.Refresh
+    surfacePoints.Refresh
     @desc Look a chunk built in full over again, for what's been frozen or built since, ahead of every other build.
         For a body getting nowhere there, nothing else notices a prop frozen after its chunk was built.
         At most once a chunk every refreshCooldownSeconds, it's a whole chunk's lines again.
-        terminator_bigvehicle_footholds_changed says when it found something.
+        terminator_bigvehicle_surfacepoints_changed says when it found something.
     @param key number, see ChunkKey
     @return bool, false when it isn't built in full, or was refreshed too recently
 ---]]
-function footholds.Refresh( key )
+function surfacePoints.Refresh( key )
     if chunks[key] ~= true then return false end
     local now = CurTime()
     local last = refreshedAt[key]
-    if last and now - last < footholdCfg.refreshCooldownSeconds then return false end
+    if last and now - last < surfacePointCfg.refreshCooldownSeconds then return false end
 
     refreshedAt[key] = now
     refreshQueue[#refreshQueue + 1] = key
@@ -1037,14 +1037,14 @@ local gatherX, gatherY, gatherZ, gatherMinSqr, gatherMaxSqr, gatherNow
 local function stillHeld( host )
     if host.gone then return false end
     if gatherNow < ( host.recheckAt or 0 ) then return true end
-    host.recheckAt = gatherNow + footholdCfg.hostRecheckSeconds
-    if footholds.HostThere( host ) then return true end
+    host.recheckAt = gatherNow + surfacePointCfg.hostRecheckSeconds
+    if surfacePoints.HostThere( host ) then return true end
     forgetHost( host )
     return false
 
 end
 
--- the footholds in bucket Gather wants, onto out after its first n numbers, returns n after them
+-- the surface points in bucket Gather wants, onto out after its first n numbers, returns n after them
 -- stride 7 for heldBuckets, the 7th is the host
 local function gatherBucket( bucket, stride, out, n )
     for k = 1, #bucket, stride do
@@ -1068,16 +1068,16 @@ local function gatherBucket( bucket, stride, out, n )
 end
 
 --[[---
-    footholds.Gather
-    @desc Fill out with every foothold between minDist and maxDist of pos, six numbers each, x, y, z, nx, ny, nz.
+    surfacePoints.Gather
+    @desc Fill out with every surface point between minDist and maxDist of pos, six numbers each, x, y, z, nx, ny, nz.
         Only what's built, Request first. The world's, and what's on something still where it was.
     @param pos Vector
     @param minDist number
     @param maxDist number
     @param out table, reused, entries past the returned count are stale
-    @return number, how many footholds, out holds 6 times this many numbers
+    @return number, how many surface points, out holds 6 times this many numbers
 ---]]
-function footholds.Gather( pos, minDist, maxDist, out )
+function surfacePoints.Gather( pos, minDist, maxDist, out )
     local px, py, pz = pos.x, pos.y, pos.z
     gatherX, gatherY, gatherZ = px, py, pz
     gatherMinSqr, gatherMaxSqr = minDist * minDist, maxDist * maxDist
@@ -1109,9 +1109,9 @@ local debugGather = {}
 local drawRadius = 600
 local drawSeconds = 1.05 -- a hair past the second between draws, so nothing flickers
 
--- a short line out of every foothold near pos, along its normal
+-- a short line out of every surface point near pos, along its normal
 local function drawNear( pos )
-    local count = footholds.Gather( pos, 0, drawRadius, debugGather )
+    local count = surfacePoints.Gather( pos, 0, drawRadius, debugGather )
     local color = Color( 255, 255, 255 )
     for i = 0, count - 1 do
         local k = i * 6
@@ -1126,8 +1126,8 @@ local function drawNear( pos )
     end
 end
 
-timer.Create( "terminator_bigvehicle_footholds_debug", 1, 0, function()
-    if not footholds.Debugging:GetBool() then return end
+timer.Create( "terminator_bigvehicle_surfacepoints_debug", 1, 0, function()
+    if not surfacePoints.Debugging:GetBool() then return end
 
     for _, ply in ipairs( player.GetHumans() ) do
         drawNear( ply:GetPos() )
@@ -1135,10 +1135,10 @@ timer.Create( "terminator_bigvehicle_footholds_debug", 1, 0, function()
     end
 end )
 
--- forget every chunk, for when the foothold code changes, the cache outlives autorefresh
-concommand.Add( "terminator_bigvehicle_rebuildfootholds", function( ply )
+-- forget every chunk, for when the surface point code changes, the cache outlives autorefresh
+concommand.Add( "terminator_bigvehicle_rebuildsurfacepoints", function( ply )
     if IsValid( ply ) and not ply:IsAdmin() then return end
-    footholds.ForgetAll()
+    surfacePoints.ForgetAll()
 
 end )
 
@@ -1146,8 +1146,8 @@ end )
 -- coarse and full alike, they're unbuilt till someone asks again
 local cleaningUp = false
 
--- removed where no Gather reaches, its host and footholds would be kept forever
-hook.Add( "EntityRemoved", "terminator_bigvehicle_footholds", function( ent )
+-- removed where no Gather reaches, its host and surface points would be kept forever
+hook.Add( "EntityRemoved", "terminator_bigvehicle_surfacepoints", function( ent )
     steppableAnswer[ent] = nil
     steppableAskedAt[ent] = nil
     if cleaningUp then return end -- the cleanup forgets them all at once
@@ -1157,12 +1157,12 @@ hook.Add( "EntityRemoved", "terminator_bigvehicle_footholds", function( ent )
 
 end )
 
-hook.Add( "PreCleanupMap", "terminator_bigvehicle_footholds", function()
+hook.Add( "PreCleanupMap", "terminator_bigvehicle_surfacepoints", function()
     cleaningUp = true
 
 end )
 
-hook.Add( "PostCleanupMap", "terminator_bigvehicle_footholds", function()
+hook.Add( "PostCleanupMap", "terminator_bigvehicle_surfacepoints", function()
     cleaningUp = false
     for key in pairs( heldChunks ) do
         if chunks[key] == true then chunks[key] = nil end

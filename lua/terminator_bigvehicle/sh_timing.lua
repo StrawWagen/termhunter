@@ -505,7 +505,7 @@ end
 
 --[[---
     timing.Work
-    @desc Adds to what name got through, footholds priced and the like, check timing.On first, it isn't free.
+    @desc Adds to what name got through, surface points priced and the like, check timing.On first, it isn't free.
     @param name string
     @param amount number
 ---]]

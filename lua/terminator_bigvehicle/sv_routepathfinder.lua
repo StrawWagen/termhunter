@@ -11,18 +11,18 @@ local routePathfinder = terminator_Extras.bigVehicleRoutePathfinder or {}
 terminator_Extras.bigVehicleRoutePathfinder = routePathfinder
 
 local routes = terminator_Extras.bigVehicleRoutes
-local footholds = terminator_Extras.bigVehicleFootholds
+local surfacePoints = terminator_Extras.bigVehicleSurfacePoints
 local walkCfg = terminator_Extras.bigVehicleCfg.RouteWalk
 
--- the footholds where it's stuck, and the next chunk toward where it's heading, what's blocking it can be just past the edge
+-- the surface points where it's stuck, and the next chunk toward where it's heading, what's blocking it can be just past the edge
 -- they could be missing what's been frozen since they were built, a prop wall, a dupe
 local function refreshAround( pos, approach )
-    footholds.Refresh( footholds.ChunkKey( footholds.ChunkAt( pos ) ) )
+    surfacePoints.Refresh( surfacePoints.ChunkKey( surfacePoints.ChunkAt( pos ) ) )
     local toApproach = approach - pos
     local dist = toApproach:Length()
     if dist <= 1 then return end
-    local ahead = pos + toApproach * ( math.min( dist, footholds.ChunkSize ) / dist )
-    footholds.Refresh( footholds.ChunkKey( footholds.ChunkAt( ahead ) ) )
+    local ahead = pos + toApproach * ( math.min( dist, surfacePoints.ChunkSize ) / dist )
+    surfacePoints.Refresh( surfacePoints.ChunkKey( surfacePoints.ChunkAt( ahead ) ) )
 
 end
 

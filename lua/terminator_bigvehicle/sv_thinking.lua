@@ -11,7 +11,7 @@ local vecZero = Vector( 0, 0, 0 )
 --[[------------------------------------
     Room for the builds
     a tick that takes longer than it lasts piles up, 6 striders and the builds together were 18ms of a 15ms tick, 2 fps
-    the bodies have to think, the footholds and routes can wait, so they build slower the more the bodies are using
+    the bodies have to think, the surface points and routes can wait, so they build slower the more the bodies are using
 --------------------------------------]]
 
 local averageOver = 10 -- ticks, bodies don't all think on the same one
@@ -45,11 +45,10 @@ end
 ---]]
 function thinking.BuildShare()
     nextTick()
-    -- looked up here, it loads after this file
-    local cfg = terminator_Extras.bigVehicleCfg
-    local costCfg = cfg.Cost
+    -- looked up here, they load after this file
+    local costCfg = terminator_Extras.bigVehicleCfg.Cost
     local left = engine.TickInterval() * costCfg.busyShare - averageSeconds
-    local buildsWant = costCfg.buildSecondsPerTick + cfg.Routes.buildSecondsPerTick
+    local buildsWant = costCfg.buildSecondsPerTick + terminator_Extras.regions.Cfg.buildSecondsPerTick
     return math.Clamp( left / buildsWant, costCfg.leastBuildShare, 1 )
 
 end

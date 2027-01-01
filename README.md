@@ -35,6 +35,8 @@ term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on
 term_debug_deprecated 0/1 "Throw a non-halting error, with its stack, every time a bot uses something deprecated?"
 term_debug_movealongpath 0/1 "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1"
 term_debug_ptwbutw 0/1 "Draw every PosThatWillBringUsTowards search, the likely ways round, the random samples, and what it picked. Needs developer 1"
+term_navregions 0/1 "Split the navmesh into regions while there's bots? Nothing paths with them yet"
+term_debug_navregions 0/1 "Draw the navmesh regions near you, and the ways out of the ones you're looking at? Needs developer 1"
 
 Perf debugging, finds laggy code running before the found yields. Each prints its report when turned off.
 term_debug_overbudgetyields 0/1 "Prints the yields whose work took a bot over its tick budget"
@@ -76,14 +78,14 @@ Workshop content
 terminator_myworkshopcontentids_ondemand 0/1 "Should clients download terminator nextbots' ENT.MyWorkshopContentIds when they first see one, instead of at join? For dedicated servers that don't want everyone downloading everything. Needs a map change."
 terminator_workshopcontent_download 0/1 "Clientside. Download and mount workshop content the server or bots need? Without it some models and materials may be missing."
 
-Big vehicles, footholds and routes for striders and the like. Drawing needs developer 1.
-terminator_bigvehicle_debug_footholds 0/1 "Draw the built footholds near each player?"
+Big vehicles, surface points and routes for striders and the like. Drawing needs developer 1.
+terminator_bigvehicle_debug_surfacepoints 0/1 "Draw the built surface points near each player?"
 terminator_bigvehicle_debug_timing 0/1 "Time big vehicles' hot spots on the server, and print the report when turned off?"
 terminator_bigvehicle_debug_routes 0/2 "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're looking at too"
 terminator_debug_paths 0/1 "Draw every path follower's plan, needs developer 1"
 terminator_bigvehicle_route <body name> "Admin. A route from where you stand to where you're looking, redrawn while it bakes"
-terminator_bigvehicle_rebuildroutes "Admin. Builds every body's routes over, keeps the footholds"
-terminator_bigvehicle_rebuildfootholds "Admin. Forgets every foothold, and the routes with them"
+terminator_bigvehicle_rebuildroutes "Admin. Builds every body's routes over, keeps the surface points"
+terminator_bigvehicle_rebuildsurfacepoints "Admin. Forgets every surface point, and the routes with them"
 ```
 
 

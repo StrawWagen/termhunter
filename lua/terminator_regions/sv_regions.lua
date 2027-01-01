@@ -1,0 +1,563 @@
+terminator_Extras = terminator_Extras or {}
+
+-- the map in chunks, each built on its own in the background, for whatever finds its way around
+-- the strider's routes sit on it, see terminator_bigvehicle/sv_routes.lua
+--
+-- local kind = regions.Register( "crawler", {
+--     chunkSize = 1024,
+--     isWanted = function() return crawlersOut > 0 end, -- nothing new's built otherwise
+--     levelFor = function( kind, key ) return "full" end, -- or "coarse", or nil, it can't be built yet
+--     build = function( kind, chunk ) return function() end end, -- works chunk out, returns what puts it in with its neighbours
+-- } )
+-- regions.Wake( kind, key ) -- a chunk could be built now
+-- regions.Rebuild( kind, key ) -- what's there changed
+-- kind.chunks[key] -- what's built, whatever build put on it
+--
+-- nothing here knows what's in a chunk, regions, crossings, what they cost, that's all the kind's
+-- Building makes the chunks, Searching is A* over whatever a kind steps between, Drawing is for a kind's debug view
+local regions = terminator_Extras.regions or {}
+terminator_Extras.regions = regions
+
+local timing = terminator_Extras.bigVehicleTiming
+local thinking = terminator_Extras.bigVehicleThinking
+
+local cfg = terminator_Extras.TuningTable( regions, "Cfg", {
+    buildSecondsPerTick = 0.002, -- every kind shares it, at most, see thinking.BuildShare
+    -- a chunk that changed is built again once it's stopped changing this long
+    -- props tumbling and a wall coming down change it over and over, every rebuild in between was thrown away
+    settleSeconds = 0.5,
+    -- a search in a coroutine yields every this many nodes it opens, every yield's one of the pathing budget every bot shares
+    searchYieldEvery = 16,
+    -- and it can stop for the tick every this many, that costs none of that budget
+    -- a strider wandering, scoring 16 places took 0.7ms, most of what a coroutine gets
+    searchPauseEvery = 4,
+} )
+
+-- built chunks outlive autorefresh, they're expensive
+-- [name] = what Register was given, plus chunks = { [key] = chunk }, queue = { key, ... }, oldest first, queued = { [key] = true }
+-- settling = { [key] = when it's ready }, and building = { key, chunk, thread }
+regions.kinds = regions.kinds or {}
+
+local math_floor = math.floor
+
+--[[------------------------------------
+    Chunks
+    cubes of kind.chunkSize from the world's origin
+--------------------------------------]]
+
+--[[---
+    regions.ChunkKey
+    @desc A number naming a chunk, for keying tables by chunk. ±16384 maps fit in chunks of 32 and up.
+    @param cx number
+    @param cy number
+    @param cz number
+    @return number
+---]]
+function regions.ChunkKey( cx, cy, cz )
+    return ( cx + 512 ) + ( cy + 512 ) * 1024 + ( cz + 512 ) * 1048576
+
+end
+
+--[[---
+    regions.ChunkCoords
+    @desc The chunk a key names, ChunkKey backwards.
+    @param key number
+    @return number cx
+    @return number cy
+    @return number cz
+---]]
+function regions.ChunkCoords( key )
+    return key % 1024 - 512, math_floor( key / 1024 ) % 1024 - 512, math_floor( key / 1048576 ) - 512
+
+end
+
+--[[---
+    regions.ChunkAt
+    @desc The chunk pos is in.
+    @param kind table
+    @param pos Vector
+    @return number cx
+    @return number cy
+    @return number cz
+---]]
+function regions.ChunkAt( kind, pos )
+    local size = kind.chunkSize
+    return math_floor( pos.x / size ), math_floor( pos.y / size ), math_floor( pos.z / size )
+
+end
+
+local chunkKey = regions.ChunkKey
+local chunkCoords = regions.ChunkCoords
+local chunkAt = regions.ChunkAt
+
+--[[---
+    regions.ChunkBounds
+    @desc The corners of a chunk, built or not.
+    @param kind table
+    @param key number
+    @return Vector, Vector, mins and maxs
+---]]
+function regions.ChunkBounds( kind, key )
+    local size = kind.chunkSize
+    local cx, cy, cz = chunkCoords( key )
+    local mins = Vector( cx * size, cy * size, cz * size )
+    return mins, mins + Vector( size, size, size )
+
+end
+
+--[[------------------------------------
+    Building
+    one builder, a little each tick, the kinds take turns, or a strider would stand there waiting on a whole navmesh
+    a chunk's read as it was until its new one goes in
+--------------------------------------]]
+
+local function queueBuild( kind, key )
+    if kind.queued[key] then return end
+    kind.queued[key] = true
+    kind.queue[#kind.queue + 1] = key
+
+end
+
+local function isBuilding( kind, key )
+    local job = kind.building
+    return job ~= nil and job.key == key
+
+end
+
+--[[---
+    regions.Wake
+    @desc Queues a chunk if it can be built and isn't, or it's coarse and could be full now.
+        One that's being built is looked at again once it's done.
+    @param kind table
+    @param key number
+---]]
+function regions.Wake( kind, key )
+    if kind.queued[key] or isBuilding( kind, key ) then return end
+
+    local level = kind.levelFor( kind, key )
+    if not level then return end
+    local chunk = kind.chunks[key]
+    if chunk and ( chunk.level == "full" or level == "coarse" ) then return end
+    queueBuild( kind, key )
+
+end
+
+--[[---
+    regions.Rebuild
+    @desc What's in a built chunk changed, it's built over once that settles, see settleSeconds. Not built, nothing to do.
+        It only queues, so it's safe to call from anywhere, the middle of a build included.
+    @param kind table
+    @param key number
+---]]
+function regions.Rebuild( kind, key )
+    if not kind.chunks[key] and not isBuilding( kind, key ) then return end
+    -- the timing report's churn, a prop moved, a wall broke
+    if timing.On then timing.Work( "regions rebuilt", 1 ) end
+    kind.settling[key] = CurTime() + cfg.settleSeconds
+
+end
+
+local function queueSettled( kind )
+    local now = CurTime()
+    for key, readyAt in pairs( kind.settling ) do
+        if now < readyAt then continue end
+        kind.settling[key] = nil
+        queueBuild( kind, key )
+
+    end
+end
+
+--[[---
+    regions.Forget
+    @desc Drops everything a kind has built, queued or settling. Nothing's built again till something wakes it.
+    @param kind table
+---]]
+function regions.Forget( kind )
+    kind.building = nil
+    table.Empty( kind.chunks )
+    table.Empty( kind.queue )
+    table.Empty( kind.queued )
+    table.Empty( kind.settling )
+
+end
+
+-- the next chunk to build, skipping any that can't be any more
+local function nextJob( kind )
+    while #kind.queue > 0 do
+        local key = table.remove( kind.queue, 1 )
+        kind.queued[key] = nil
+        local level = kind.levelFor( kind, key )
+        if not level then continue end
+
+        local cx, cy, cz = chunkCoords( key )
+        local size = kind.chunkSize
+        local chunk = {
+            key = key,
+            cx = cx,
+            cy = cy,
+            cz = cz,
+            minX = cx * size,
+            minY = cy * size,
+            minZ = cz * size,
+            level = level,
+        }
+        return {
+            key = key,
+            chunk = chunk,
+            thread = coroutine.create( kind.build ),
+        }
+
+    end
+end
+
+-- putIn is out here so it can't yield, a search never sees a chunk half in
+local function finishJob( kind, job, putIn )
+    kind.building = nil
+    putIn()
+    local chunk = job.chunk
+    -- which build this is, stamped as it goes in, a search part way through read the old one
+    chunk.builtAt = CurTime()
+    kind.chunks[job.key] = chunk
+    if timing.On then timing.Work( "regions build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
+    -- it could have gone full while it was built coarse
+    regions.Wake( kind, job.key )
+
+end
+
+-- the kind's build, up to its next yield, false when it's got nothing to do
+local function buildSome( kind )
+    local job = kind.building
+    if not job then
+        job = kind.isWanted( kind ) and nextJob( kind )
+        if not job then return false end
+        kind.building = job
+
+    end
+
+    local ok, result = coroutine.resume( job.thread, kind, job.chunk )
+    if not ok then
+        ErrorNoHaltWithStack( "regions, a " .. kind.name .. " chunk failed to build: " .. tostring( result ) )
+        kind.building = nil -- not again, it'd only fail again
+
+    elseif coroutine.status( job.thread ) == "dead" then
+        finishJob( kind, job, result )
+
+    end
+    return true
+
+end
+
+local busy = {} -- the kinds with something to build, refilled every tick
+local turn = 0 -- carries on over ticks, or the first kind would always go first
+
+local buildTick = timing.Wrap( "regions build", function()
+    table.Empty( busy )
+    for _, kind in pairs( regions.kinds ) do
+        queueSettled( kind )
+        -- what it's started is finished, wanted or not
+        if kind.building or ( #kind.queue > 0 and kind.isWanted( kind ) ) then busy[#busy + 1] = kind end
+
+    end
+    if #busy == 0 then return end
+
+    local giveUpAt = SysTime() + cfg.buildSecondsPerTick * thinking.BuildShare()
+    while #busy > 0 and SysTime() < giveUpAt do
+        turn = turn % #busy + 1
+        if not buildSome( busy[turn] ) then table.remove( busy, turn ) end
+
+    end
+end )
+hook.Add( "Tick", "terminator_regions_build", buildTick )
+
+--[[---
+    regions.Register
+    @desc Adds a kind, or updates it when its file's saved again, its chunks are kept.
+    @param name string
+    @param def table
+        chunkSize, number, how big its chunks are. A new one drops what's built.
+        isWanted, function( kind ), whether anyone's using it, nothing new's built while it's false.
+        levelFor, function( kind, key ), how well a chunk could be built now, "full", or "coarse", it's built over once it could be full.
+            Nil, it can't be yet, whatever it waits on calls regions.Wake.
+        build, function( kind, chunk ), runs in a coroutine, yield often. chunk has its key, cx, cy, cz, minX, minY, minZ and level, put the rest on it.
+            Returns a function that puts it in with the chunks already built, everything that changes one of those goes in there.
+    @return table, the kind
+---]]
+function regions.Register( name, def )
+    local kind = regions.kinds[name]
+    if not kind then
+        kind = {
+            name = name,
+            chunks = {},
+            queue = {},
+            queued = {},
+            settling = {},
+        }
+        regions.kinds[name] = kind
+        -- still queued when the timing report's printed, draining or not
+        timing.CountOut( name .. " chunks queued", function() return #kind.queue end )
+        timing.CountOut( name .. " chunks built", function() return table.Count( kind.chunks ) end )
+
+    end
+    if kind.chunkSize and kind.chunkSize ~= def.chunkSize then regions.Forget( kind ) end
+
+    -- it's being built by the old build
+    local lost = kind.building
+    kind.building = nil
+    if lost then queueBuild( kind, lost.key ) end
+
+    kind.chunkSize = def.chunkSize
+    kind.isWanted = def.isWanted
+    kind.levelFor = def.levelFor
+    kind.build = def.build
+    return kind
+
+end
+
+--[[------------------------------------
+    Searching
+    A* over nodes, any table with a pos, what's next to one is up to the kind
+    local search = regions.StartSearch( goalPos )
+    regions.Reach( search, first, 0 )
+    local node, g = regions.NextNode( search ) -- the cheapest, then Reach everything next to it, and round again
+    if not regions.CarryOn( search ) then ... end -- once a node
+    regions.EndSearch( search )
+
+    a search in a coroutine yields as it goes, so several can be part way at once, each has its own
+    one can be left and carried on later too, it only ends at EndSearch
+    the chunks can change while it's yielded, what it read stays whole
+--------------------------------------]]
+
+-- the tables are emptied and kept, a table per node would be garbage every search
+-- one dropped part way, its coroutine killed, is never handed back, the collector has it
+local searchPool = {}
+
+local function newSearch()
+    return {
+        heapNodes = {}, -- a binary heap of nodes, by heapKeys, cheapest on top
+        heapKeys = {},
+        heapSize = 0,
+        gScore = {},
+        closed = {},
+        cameFrom = {}, -- [node] = the node it was reached from
+        cameBy = {}, -- [node] = whatever Reach was given, how it got there
+        opened = 0,
+        goalPos = nil,
+        yields = false,
+    }
+end
+
+--[[---
+    regions.StartSearch
+    @param goalPos Vector or nil, what the estimate's toward, in a straight line, so nothing can cost less than its length. Nil, it spreads out cheapest first.
+    @return table, the search
+---]]
+function regions.StartSearch( goalPos )
+    local search = table.remove( searchPool ) or newSearch()
+    search.goalPos = goalPos
+    search.yields = coroutine.running() ~= nil
+    return search
+
+end
+
+--[[---
+    regions.EndSearch
+    @desc Hands a search back to be used again, whatever's needed off it has to be read first.
+    @param search table
+---]]
+function regions.EndSearch( search )
+    table.Empty( search.heapNodes )
+    table.Empty( search.heapKeys )
+    search.heapSize = 0
+    table.Empty( search.gScore )
+    table.Empty( search.closed )
+    table.Empty( search.cameFrom )
+    table.Empty( search.cameBy )
+    search.opened = 0
+    search.goalPos = nil
+    searchPool[#searchPool + 1] = search
+
+end
+
+local function heapPush( search, node, key )
+    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
+    local i = search.heapSize + 1
+    search.heapSize = i
+    while i > 1 do
+        local parent = math_floor( i / 2 )
+        if heapKeys[parent] <= key then break end
+        heapNodes[i], heapKeys[i] = heapNodes[parent], heapKeys[parent]
+        i = parent
+
+    end
+    heapNodes[i], heapKeys[i] = node, key
+
+end
+
+local function heapPop( search )
+    local heapSize = search.heapSize
+    if heapSize == 0 then return end
+
+    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
+    local top = heapNodes[1]
+    local lastNode, lastKey = heapNodes[heapSize], heapKeys[heapSize]
+    heapNodes[heapSize] = nil
+    heapSize = heapSize - 1
+    search.heapSize = heapSize
+    if heapSize == 0 then return top end
+
+    local i = 1
+    while true do
+        local child = i * 2
+        if child > heapSize then break end
+        if child < heapSize and heapKeys[child + 1] < heapKeys[child] then child = child + 1 end
+        if heapKeys[child] >= lastKey then break end
+        heapNodes[i], heapKeys[i] = heapNodes[child], heapKeys[child]
+        i = child
+
+    end
+    heapNodes[i], heapKeys[i] = lastNode, lastKey
+    return top
+
+end
+
+--[[---
+    regions.Reach
+    @desc There's a way to node for g. Kept if it's the cheapest so far.
+    @param search table
+    @param node table
+    @param g number, from the start
+    @param previous any, the node it's reached from
+    @param by any, how it got there, kept in search.cameBy
+---]]
+function regions.Reach( search, node, g, previous, by )
+    if search.closed[node] then return end
+    local gScore = search.gScore
+    local known = gScore[node]
+    if known and known <= g then return end
+
+    gScore[node] = g
+    search.cameFrom[node], search.cameBy[node] = previous, by
+    local goalPos = search.goalPos
+    heapPush( search, node, goalPos and g + node.pos:Distance( goalPos ) or g )
+
+end
+
+--[[---
+    regions.NextNode
+    @desc The cheapest node that's been reached and not been handed out yet.
+    @param search table
+    @return table or nil, nil when that's all of them
+    @return number, what it costs to get there
+---]]
+function regions.NextNode( search )
+    local closed = search.closed
+    while true do
+        local node = heapPop( search )
+        if not node then return end
+        if closed[node] then continue end
+
+        closed[node] = true
+        search.opened = search.opened + 1
+        return node, search.gScore[node]
+
+    end
+end
+
+--[[---
+    regions.CarryOn
+    @desc Lets everything else have a go, call it once a node.
+        In a coroutine, a yield every searchPauseEvery nodes, and a PATHING one every searchYieldEvery, see AiCore.ThinkThreads.
+        Outside one, a console command's, it runs straight through.
+    @param search table
+    @param stillWanted function or nil, asked after a yield
+    @return bool, false when stillWanted says it's no longer wanted
+---]]
+function regions.CarryOn( search, stillWanted )
+    if not search.yields then return true end
+    local opened = search.opened
+    if opened % cfg.searchYieldEvery == 0 then
+        -- looked up here, autorun/server/terminator_aicore.lua loads after this file
+        timing.Yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
+
+    elseif opened % cfg.searchPauseEvery == 0 then
+        timing.Yield()
+
+    else
+        return true
+
+    end
+    return not stillWanted or stillWanted()
+
+end
+
+--[[------------------------------------
+    Drawing
+    a kind's debug view, on a timer of its own, once a second
+--------------------------------------]]
+
+regions.DrawSeconds = 1.05 -- a hair past the second between draws, so nothing flickers
+
+local drawRange = 3000
+local outlineColor = Color( 255, 255, 255, 60 )
+
+local function centreOf( kind, chunk )
+    local half = kind.chunkSize / 2
+    return Vector( chunk.minX + half, chunk.minY + half, chunk.minZ + half )
+
+end
+
+local function drawBox( kind, chunk )
+    local lo = Vector( chunk.minX, chunk.minY, chunk.minZ )
+    local size = kind.chunkSize
+    for axis = 1, 3 do
+        -- the four edges along this axis
+        for corner = 0, 3 do
+            local a = Vector( lo )
+            local u, v = axis % 3 + 1, ( axis + 1 ) % 3 + 1
+            a[u] = a[u] + ( corner % 2 ) * size
+            a[v] = a[v] + math_floor( corner / 2 ) * size
+            local b = Vector( a )
+            b[axis] = b[axis] + size
+            debugoverlay.Line( a, b, regions.DrawSeconds, outlineColor, true )
+
+        end
+    end
+end
+
+-- the built chunk you're looking at, or the one you're in, nil when neither's built
+local function lookedAt( kind, ply )
+    local seen = kind.chunks[chunkKey( chunkAt( kind, ply:GetEyeTrace().HitPos ) )]
+    return seen or kind.chunks[chunkKey( chunkAt( kind, ply:GetPos() ) )]
+
+end
+
+--[[---
+    regions.DrawNear
+    @desc Every built chunk near ply as a box, with the kind's own drawing in it.
+    @param kind table
+    @param ply Player
+    @param draw function( kind, chunk, looked ), looked, it's the one they're looking at
+    @param describe function( kind, chunk ), a line about it, shown on the one they're looking at
+---]]
+function regions.DrawNear( kind, ply, draw, describe )
+    local pos = ply:GetPos()
+    local looked = lookedAt( kind, ply )
+    local most = math.ceil( drawRange / kind.chunkSize )
+    local px, py, pz = chunkAt( kind, pos )
+    for dx = -most, most do
+        for dy = -most, most do
+            for dz = -most, most do
+                local chunk = kind.chunks[chunkKey( px + dx, py + dy, pz + dz )]
+                if not chunk or centreOf( kind, chunk ):DistToSqr( pos ) > drawRange * drawRange then continue end
+
+                drawBox( kind, chunk )
+                draw( kind, chunk, chunk == looked )
+
+            end
+        end
+    end
+
+    if not looked then return end
+    debugoverlay.Text( centreOf( kind, looked ), describe( kind, looked ), regions.DrawSeconds, false )
+
+end

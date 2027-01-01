@@ -10,14 +10,14 @@ terminator_Extras = terminator_Extras or {}
 -- interior.LookoutAt( rooms, pos ), interior.SpotsOnto( rooms, lookout, score ) -- it still sees them, where to see that one place from
 -- interior.LostAgain( rooms, lastSeenPos, others ) -- seen, and gone again, or someone else is, nothing it's worked out about the place is lost
 --
--- it walks the floor footholds, every one a person could stand on, see Floors
+-- it walks the floor surface points, every one a person could stand on, see Floors
 -- it doesn't know indoors from outdoors, nothing can tell that reliably, whoever's looking says what it can get at, with its own body
 -- it's guesses, it never asks where they really are, something that always knew would feel like cheating
 -- terminator_bigvehicle_debug_interior starts one where you're looking, and draws it, start reading at interior.Think
 local interior = terminator_Extras.bigVehicleInterior or {}
 terminator_Extras.bigVehicleInterior = interior
 
-local footholds = terminator_Extras.bigVehicleFootholds
+local surfacePoints = terminator_Extras.bigVehicleSurfacePoints
 local timing = terminator_Extras.bigVehicleTiming
 local cfg = terminator_Extras.bigVehicleCfg.Interior
 
@@ -26,7 +26,7 @@ local math_floor = math.floor
 local math_sqrt = math.sqrt
 local util_TraceLine = util.TraceLine
 
-local cellSize = footholds.Cell
+local cellSize = surfacePoints.Cell
 -- how high over the floor it's traced at, someone's chest, over furniture and railings
 local chest = Vector( 0, 0, 50 )
 -- crawling, through a vent, or a hole in a wall
@@ -44,7 +44,7 @@ local sameFloor = 60
 
 local function stopsPeople( ent )
     if string.find( ent:GetClass(), "door", 1, true ) then return false end
-    return footholds.Steppable( ent )
+    return surfacePoints.Steppable( ent )
 
 end
 
@@ -103,14 +103,14 @@ end
 
 --[[------------------------------------
     Floors
-    every foothold someone could stand on, and which ones they could step between, worked out as someone's looked for there
-    shared by everyone looking, and kept, till footholds there change
-    a box of them is read off the footholds at once, a chunk that isn't built is asked for, and waited on
-    one only built coarse has every second foothold, so a step there is two cells
-    not a body of the routes', those bake wherever footholds are built, it'd be baking people's routes over the whole map
+    every surface point someone could stand on, and which ones they could step between, worked out as someone's looked for there
+    shared by everyone looking, and kept, till surface points there change
+    a box of them is read off the surface points at once, a chunk that isn't built is asked for, and waited on
+    one only built coarse has every second surface point, so a step there is two cells
+    not a body of the routes', those bake wherever surface points are built, it'd be baking people's routes over the whole map
 --------------------------------------]]
 
-local boxCells = 5 -- has to divide a footholds chunk's 30
+local boxCells = 5 -- has to divide a surface points chunk's 30
 local boxSize = cellSize * boxCells
 
 -- { mins, columns, coarse } each, columns[columnKey] = { floor, ... }
@@ -132,7 +132,7 @@ end
 
 local gathered = {}
 
--- nil while the footholds there aren't built
+-- nil while the surface points there aren't built
 local function boxAt( bx, by, bz )
     local key = boxKey( bx, by, bz )
     local box = boxes[key]
@@ -140,9 +140,9 @@ local function boxAt( bx, by, bz )
 
     local mins = Vector( bx * boxSize, by * boxSize, bz * boxSize )
     local middle = mins + Vector( boxSize, boxSize, boxSize ) * 0.5
-    local chunk = footholds.ChunkKey( footholds.ChunkAt( middle ) )
-    local level = footholds.ChunkLevel( chunk )
-    if level ~= "full" then footholds.RequestChunk( chunk, true ) end
+    local chunk = surfacePoints.ChunkKey( surfacePoints.ChunkAt( middle ) )
+    local level = surfacePoints.ChunkLevel( chunk )
+    if level ~= "full" then surfacePoints.RequestChunk( chunk, true ) end
     if not level then return end
 
     box = {
@@ -150,7 +150,7 @@ local function boxAt( bx, by, bz )
         columns = {},
         coarse = level == "coarse",
     }
-    local count = footholds.Gather( middle, 0, boxSize * 0.5 * math.sqrt( 3 ) + 2, gathered )
+    local count = surfacePoints.Gather( middle, 0, boxSize * 0.5 * math.sqrt( 3 ) + 2, gathered )
     for i = 0, count - 1 do
         local k = i * 6
         if gathered[k + 6] < 0.7 then continue end
@@ -282,18 +282,18 @@ local function forgetFloors( mins, maxs, opened )
     end
 end
 
-hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_interior", function( mins, maxs ) forgetFloors( mins, maxs, true ) end )
+hook.Add( "terminator_bigvehicle_surfacepoints_changed", "terminator_bigvehicle_interior", function( mins, maxs ) forgetFloors( mins, maxs, true ) end )
 
-hook.Add( "terminator_bigvehicle_footholds_reset", "terminator_bigvehicle_interior", function()
+hook.Add( "terminator_bigvehicle_surfacepoints_reset", "terminator_bigvehicle_interior", function()
     for key, box in pairs( boxes ) do forgetBox( key, box, false ) end
 
 end )
 
 -- coarse till now
-hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_interior", function( chunk, full )
+hook.Add( "terminator_bigvehicle_surfacepoints_built", "terminator_bigvehicle_interior", function( chunk, full )
     if not full then return end
-    local size = footholds.ChunkSize
-    local cx, cy, cz = footholds.ChunkCoords( chunk )
+    local size = surfacePoints.ChunkSize
+    local cx, cy, cz = surfacePoints.ChunkCoords( chunk )
     local mins = Vector( cx * size, cy * size, cz * size )
     forgetFloors( mins, mins + Vector( size, size, size ), false )
 
@@ -412,7 +412,7 @@ local function begin( rooms )
         addCell( rooms, best, rooms.startedAt, 0 )
 
     else
-        -- up on something loose, or a ledge too thin for a foothold
+        -- up on something loose, or a ledge too thin for a surface point
         rooms.nowhere = true
 
     end
@@ -693,7 +693,7 @@ end
     @return table or nil, the rooms, keep it and hand it to the rest, nil with no floor under pos
         startedAt, when. left, how many cells they could still be in, as of the last time it looked at them all.
         lookouts, the cells worth working anything dear out for, see Cells, whoever's looking can keep its own notes on them.
-        nowhere, true, there's no foothold near there to start from.
+        nowhere, true, there's no surface point near there to start from.
 ---]]
 function interior.New( pos )
     local floor = floorUnder( pos + Vector( 0, 0, 10 ), 400 )
@@ -707,7 +707,7 @@ function interior.New( pos )
         cells = {}, -- in the order they could have got to them
         byKey = {}, -- [cell.key] = cell
         toSpread = {}, -- cells, whose neighbours are worked out next
-        waiting = {}, -- cells beside footholds that aren't built yet, or only coarse
+        waiting = {}, -- cells beside surface points that aren't built yet, or only coarse
         lookouts = {},
         lookoutsAt = {}, -- [columnKey] = { lookout, ... }
         views = {}, -- [viewKey] = { [cell] = true }, what a gun there would see
@@ -1070,7 +1070,7 @@ function interior.Draw( rooms, duration )
         debugoverlay.Box( cell.floor, cellMins, cellMaxs, duration, color )
 
     end
-    debugoverlay.Text( rooms.from, string.format( "%d cells, %d left, %d waiting on footholds, %d of %d looked out of", #rooms.cells, rooms.left, #rooms.waiting, lookedOut, #rooms.lookouts ), duration, false )
+    debugoverlay.Text( rooms.from, string.format( "%d cells, %d left, %d waiting on surface points, %d of %d looked out of", #rooms.cells, rooms.left, #rooms.waiting, lookedOut, #rooms.lookouts ), duration, false )
 
 end
 

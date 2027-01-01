@@ -209,7 +209,7 @@ ENT.InformRadius = 20000
 
 - **Every bot behaviour the terminators and the big vehicles both have is a hemisphere of `terminator_Extras.SharedBrain`,** one file each in [terminator_sharedbrain/](lua/terminator_sharedbrain/). Tasks, the ai convars, hearing, allies, informing, what it can break through, enemies, special actions.
 - **A base includes each hemisphere it uses, and everything it does to fit that hemisphere sits directly under that include.** Its numbers, its overrides, its tasks. Reading a base top to bottom says which hemispheres it has, and how each one's wired in.
-- **A new shared behaviour is a new hemisphere, not a new autorun file.** A world system stays a library of its own, state every bot shares, or hooks on the world, eg the alerter, the heat map, footholds, routes, paths.
+- **A new shared behaviour is a new hemisphere, not a new autorun file.** A world system stays a library of its own, state every bot shares, or hooks on the world, eg the alerter, the heat map, surface points, routes, paths.
 - **A class's own method wins.** Include copies the hemisphere's methods onto the class, but never over one the class defines itself. Moving a method into a hemisphere means deleting the class's copy, or the old one keeps running.
 
 ---

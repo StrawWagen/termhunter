@@ -1,6 +1,6 @@
 terminator_Extras = terminator_Extras or {}
 
--- every number you'd tune on what big vehicles share, the footholds and the routes over them, grouped by what it changes
+-- every number you'd tune on what big vehicles share, the surface points and the routes over them, grouped by what it changes
 -- nothing here is one body's, a body's own numbers go to routes.Register, or live with the body
 -- saving this file reaches every bigvehicle file, they all read these same tables
 local cfg = terminator_Extras.bigVehicleCfg or {}
@@ -11,8 +11,8 @@ local function define( name, values )
 
 end
 
-define( "Foothold", {
-    -- what a foothold's on, a door, a breakable wall, moved this far or turned this much, it's gone, and a foot on it lets go
+define( "SurfacePoint", {
+    -- what a surface point's on, a door, a breakable wall, moved this far or turned this much, it's gone, and a foot on it lets go
     -- a loose prop settling shouldn't count
     hostMovedDistance = 2,
     hostMovedDegrees = 2,
@@ -21,36 +21,27 @@ define( "Foothold", {
     hostRecheckSeconds = 0.1,
     -- the map's own loose entities only count as ground this long along their longest side, bridges and beams, not barrels and crates
     looseMapEntityMinSize = 200,
-    -- whether something's still ground is asked again after this long, for the traces deciding where a body can go, see footholds.SolidTrace
+    -- whether something's still ground is asked again after this long, for the traces deciding where a body can go, see surfacePoints.SolidTrace
     steppableRecheckSeconds = 1,
-    -- a chunk is looked over again for what's been frozen since at most this often, see footholds.Refresh
+    -- a chunk is looked over again for what's been frozen since at most this often, see surfacePoints.Refresh
     refreshCooldownSeconds = 30,
-    -- a coarse build traces every this many lattice lines each way, 2 is a quarter of them, see Coarse in sv_footholds.lua
-    -- has to divide a chunk's 30 cells, changed live, chunks already built keep the old lines, terminator_bigvehicle_rebuildfootholds after
+    -- a coarse build traces every this many lattice lines each way, 2 is a quarter of them, see Coarse in sv_surfacepoints.lua
+    -- has to divide a chunk's 30 cells, changed live, chunks already built keep the old lines, terminator_bigvehicle_rebuildsurfacepoints after
     coarseEvery = 2,
 } )
 
--- once nobody's asking for ground, no big vehicles out, or they're all frozen, seconds since the last ask, see Forgetting in sv_footholds.lua
+-- once nobody's asking for ground, no big vehicles out, or they're all frozen, seconds since the last ask, see Forgetting in sv_surfacepoints.lua
 define( "Idle", {
-    pauseBuildsAfter = 5, -- nothing new's built, footholds or routes
+    pauseBuildsAfter = 5, -- nothing new's built, surface points or routes
     thinAfter = 120, -- every full chunk goes back to coarse, the routes stay
     forgetAfter = 360, -- all of it's dropped, routes too, the next one out starts cold
 } )
 
--- the routes, over chunks of footholds, see sv_routes.lua
--- how a body prices its chunks is its own, see weights in routes.Register
+-- the routes, over chunks of surface points, see sv_routes.lua
+-- how a body prices its chunks is its own, see weights in routes.Register, when they're built is terminator_regions/sv_regions.lua's
 define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
-    buildSecondsPerTick = 0.002, -- building the routes, shared by every body, at most, see busyShare
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
-    -- a search in a coroutine yields every this many nodes it opens, every yield's one of the pathing budget every bot shares
-    searchYieldEvery = 16,
-    -- and it can stop for the tick every this many, that costs none of that budget
-    -- wandering, scoring 16 places took 0.7ms, most of what a coroutine gets
-    searchPauseEvery = 4,
-    -- a chunk whose footholds changed is built again once they've stopped changing this long
-    -- props tumbling and a wall coming down change them over and over, every rebuild in between was thrown away
-    settleSeconds = 0.5,
 } )
 
 -- walking a route, see sv_routepathfinder.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
@@ -64,7 +55,7 @@ define( "Interior", {
     -- how much time a body looking for someone gets a tick, of baseCoroutineThresh, on top of what its coroutines get
     -- a search always uses all of it, 1ms each was nearly half of what 5 striders cost
     sliceShare = 1 / 40,
-    mostCells = 3000, -- outdoors it'd never stop, each is a foothold, 35 across
+    mostCells = 3000, -- outdoors it'd never stop, each is a surface point, 35 across
     headStartSeconds = 1.5, -- they got out of sight somehow, after that they'd have been seen crossing anywhere it's looking at
     runSpeed = 300, -- how fast they'd get about in there
     lostAgainWithin = 100, -- of somewhere it knows, seen and lost there again, it goes on with what it's worked out
@@ -87,7 +78,7 @@ define( "Interior", {
 
 -- how much it costs the server
 define( "Cost", {
-    buildSecondsPerTick = 0.003, -- building footholds, shared by every body, at most, see busyShare
+    buildSecondsPerTick = 0.003, -- building surface points, shared by every body, at most, see busyShare
     -- of a tick, the bodies' thinking and the builds together, the builds slow down to fit, see Room for the builds in sv_thinking.lua
     busyShare = 0.5,
     leastBuildShare = 0.2, -- of the builds' own time, however busy it is, a body's stood waiting on them

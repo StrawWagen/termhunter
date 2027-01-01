@@ -1,60 +1,43 @@
 terminator_Extras = terminator_Extras or {}
 
--- routes for big vehicles, across every surface footholds are built on, walls and ceilings too for a body that climbs
+-- routes for big vehicles, across everything surface points are built on, walls and ceilings too for a body that climbs
 -- each body cuts the world into chunks of its own size, a chunk's spots that can hold the body are joined into islands
 -- islands meet their neighbours' at portals on the chunk faces
 -- A* runs over the portals, never over spots, so a long route costs about what a short one does
--- baked lazily, wherever footholds get built, and wherever a route asks to look further
+-- baked lazily, wherever surface points get built, and wherever a route asks to look further
 --
 -- routes.Register( "crawler", { spotOk = canHold, hull = Vector( 40, 40, 30 ), reach = 600, attachRadius = 500 } ) -- once, as the body's file loads
 -- local route = routes.Route( "crawler", from, to, costs ) -- route.status, route.points to walk, see routes.Route
 -- local spot = routes.Flood( "crawler", { from = pos, most = 6000, score = scoreFn } ) -- the best place in reach by your own score, see routes.Flood
 --
 -- nothing here knows who's moving, a body only says where it can be held and what a step there costs, how big it is moving, and how it prices a chunk
--- footholds chunks are only where footholds are kept, a body's chunks are its own grid, they wait on the footholds chunks they read
+-- the chunks, when they're built, and the searching are terminator_regions/sv_regions.lua's, this is what the routes put in them
+-- surface points chunks are only where surface points are kept, a body's chunks are its own grid, they wait on the surface points chunks they read
 -- start at routes.Route and routes.Flood, near the bottom, Building is what it reads, Bodies says what a body can ask for
 -- terminator_bigvehicle_debug_routes draws it, terminator_bigvehicle_route tries a route, terminator_bigvehicle_flood a flood, see Debugging
 local routes = terminator_Extras.bigVehicleRoutes or {}
 terminator_Extras.bigVehicleRoutes = routes
 
-local footholds = terminator_Extras.bigVehicleFootholds
+local surfacePoints = terminator_Extras.bigVehicleSurfacePoints
 local routesCfg = terminator_Extras.bigVehicleCfg.Routes
-local thinking = terminator_Extras.bigVehicleThinking
+local regions = terminator_Extras.regions
 
 routes.Debugging = CreateConVar( "terminator_bigvehicle_debug_routes", "0", { FCVAR_NONE }, "Draw every body's routes near each player? 1 its chunks, portals and edges, 2 the spots of the chunk you're looking at too" )
 
 local math_floor = math.floor
 local band, bor, lshift = bit.band, bit.bor, bit.lshift
+local chunkKey = regions.ChunkKey
+local chunkCoords = regions.ChunkCoords
+local chunkAt = regions.ChunkAt
 
--- built chunks outlive autorefresh, each is a thousand spotOk calls
-routes.bodies = routes.bodies or {} -- [name] = the body's def, its layout, plus chunks = { [chunkKey] = chunk }, queued = { [chunkKey] = true }, settling = { [chunkKey] = readyAt }
-routes.queue = routes.queue or {} -- { name, key } each, every body's chunks to build, oldest first
+-- what each body was registered with, kept through autorefresh, see the bottom
+routes.defs = routes.defs or {}
 routes.nextEndId = routes.nextEndId or 0
 
+-- [name] = a body, the kind of regions it is, plus its layout, see routes.Register
+local bodies = {}
+
 local timing = terminator_Extras.bigVehicleTiming
-
---[[------------------------------------
-    Chunks
-    a body's chunks are cubes of body.chunkSize from the world's origin, keyed by these, not footholds.ChunkKey
-    their spots are body.spacing apart, on a grid from the origin too, so it lines up with the chunk faces
---------------------------------------]]
-
--- ±16384 maps in chunks no smaller than a footholds cell, the offsets keep every index positive
-local function chunkKey( cx, cy, cz )
-    return ( cx + 512 ) + ( cy + 512 ) * 1024 + ( cz + 512 ) * 1048576
-
-end
-
-local function chunkCoords( key )
-    return key % 1024 - 512, math_floor( key / 1024 ) % 1024 - 512, math_floor( key / 1048576 ) - 512
-
-end
-
-local function chunkAt( body, pos )
-    local size = body.chunkSize
-    return math_floor( pos.x / size ), math_floor( pos.y / size ), math_floor( pos.z / size )
-
-end
 
 -- the cells of size that [lo, hi) touches, never none, a box of one point still touches its own
 local function span( lo, hi, size )
@@ -65,7 +48,8 @@ end
 
 --[[------------------------------------
     Spots
-    a chunk's spots are numbered 1 to perChunk, x fastest, so a step along an axis is a fixed step in the number
+    a body's spots are body.spacing apart, on a grid from the world's origin, so it lines up with the chunk faces
+    a chunk's are numbered 1 to perChunk, x fastest, so a step along an axis is a fixed step in the number
     chunk.island[index] is the island a spot's in, nil when it can't hold the body
     chunk.links[index] says which of the six moves out of it are clear, a bit per dir
 --------------------------------------]]
@@ -240,19 +224,19 @@ end
 
 --[[------------------------------------
     Building
-    a chunk is built once every footholds chunk within the body's reach of it has footholds, coarse at least, spotOk reads that far
-    it's "full" once the footholds chunks inside its own box are built in full, until then it's "coarse", priced higher, and built over when they are
+    a chunk is built once every surface points chunk within the body's reach of it has surface points, coarse at least, spotOk reads that far
+    it's "full" once the surface points chunks inside its own box are built in full, until then it's "coarse", priced higher, and built over when they are
     an end is where a route comes into or leaves an island, a portal's end has a partner across the face, a stub has none
     a stub faces a chunk that isn't built, a route that can't get there asks for what's past its cheapest ones
-    everything here yields, it runs in the builder's coroutine, a little each tick
+    everything here yields, it runs in the builder's coroutine, a little each tick, see Building in sv_regions.lua
 --------------------------------------]]
 
 local trResult = {}
 local moveTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = footholds.SolidMask,
-    collisiongroup = footholds.SolidGroup,
+    mask = surfacePoints.SolidMask,
+    collisiongroup = surfacePoints.SolidGroup,
     output = trResult,
 }
 
@@ -263,12 +247,12 @@ local function hullClear( body, a, b )
     moveTrData.maxs = body.hull
     moveTrData.start = a
     moveTrData.endpos = b
-    footholds.SolidTrace( moveTrData, util.TraceHull )
+    surfacePoints.SolidTrace( moveTrData, util.TraceHull )
     if trResult.Hit or trResult.StartSolid then return false end
 
     moveTrData.start = b
     moveTrData.endpos = a
-    footholds.SolidTrace( moveTrData, util.TraceHull )
+    surfacePoints.SolidTrace( moveTrData, util.TraceHull )
     return not trResult.Hit and not trResult.StartSolid
 
 end
@@ -276,8 +260,8 @@ end
 local sightTrData = {
     start = Vector( 0, 0, 0 ),
     endpos = Vector( 0, 0, 0 ),
-    mask = footholds.SolidMask,
-    collisiongroup = footholds.SolidGroup,
+    mask = surfacePoints.SolidMask,
+    collisiongroup = surfacePoints.SolidGroup,
     output = trResult,
 }
 
@@ -285,12 +269,12 @@ local sightTrData = {
 local function inSight( a, b )
     sightTrData.start = a
     sightTrData.endpos = b
-    footholds.SolidTrace( sightTrData )
+    surfacePoints.SolidTrace( sightTrData )
     if trResult.Hit then return false end
 
     sightTrData.start = b
     sightTrData.endpos = a
-    footholds.SolidTrace( sightTrData )
+    surfacePoints.SolidTrace( sightTrData )
     return not trResult.Hit
 
 end
@@ -374,7 +358,7 @@ local function findIslands( body, chunk, supported )
 
 end
 
-local gatheredFootholds = {}
+local gatheredPoints = {}
 
 -- what moving through the chunk costs, from how open it is, see weights in routes.Register
 local function chunkMultiplier( body, chunk )
@@ -382,20 +366,20 @@ local function chunkMultiplier( body, chunk )
     local chunkSize = body.chunkSize
     local faceBand = weights.clearFaceBand
     local half, quarter = chunkSize / 2, chunkSize / 4
-    local nearFace = {} -- [face] = true once a foothold's within faceBand of it
+    local nearFace = {} -- [face] = true once a surface point's within faceBand of it
     local inside = 0
     local centre = Vector( 0, 0, 0 )
 
-    -- an octant a yield, a whole chunk's footholds can be thousands
+    -- an octant a yield, a whole chunk's surface points can be thousands
     for octant = 0, 7 do
         local ox = ( octant % 2 ) * half
         local oy = ( math_floor( octant / 2 ) % 2 ) * half
         local oz = math_floor( octant / 4 ) * half
         centre:SetUnpacked( chunk.minX + ox + quarter, chunk.minY + oy + quarter, chunk.minZ + oz + quarter )
-        local count = footholds.Gather( centre, 0, quarter * math.sqrt( 3 ), gatheredFootholds )
+        local count = surfacePoints.Gather( centre, 0, quarter * math.sqrt( 3 ), gatheredPoints )
         for i = 0, count - 1 do
             local k = i * 6
-            local x, y, z = gatheredFootholds[k + 1] - chunk.minX, gatheredFootholds[k + 2] - chunk.minY, gatheredFootholds[k + 3] - chunk.minZ
+            local x, y, z = gatheredPoints[k + 1] - chunk.minX, gatheredPoints[k + 2] - chunk.minY, gatheredPoints[k + 3] - chunk.minZ
             -- each octant only counts its own, the spheres overlap
             if x < ox or x >= ox + half or y < oy or y >= oy + half or z < oz or z >= oz + half then continue end
 
@@ -614,12 +598,8 @@ local function islandEdges( body, chunk, ends )
 
 end
 
--- builds the chunk, and the faces of the built chunks round it that face it
--- nothing goes into the graph until the very end, a route mid build sees the old graph whole
-local function buildChunk( body, key, level )
-    local cx, cy, cz = chunkCoords( key )
-    local size = body.chunkSize
-    local chunk = { key = key, cx = cx, cy = cy, cz = cz, minX = cx * size, minY = cy * size, minZ = cz * size, level = level }
+-- works out the chunk, and the faces of the built chunks round it that face it, returns what puts them in
+local function buildChunk( body, chunk )
     findIslands( body, chunk, scanSpots( body, chunk ) )
     chunk.multiplier = chunkMultiplier( body, chunk )
 
@@ -627,7 +607,7 @@ local function buildChunk( body, key, level )
     local neighbours = {} -- { chunk, faceEnds, ends, edgesOf } each, what a built neighbour's getting
     for d = 1, 6 do
         local dir = body.dirs[d]
-        local other = body.chunks[chunkKey( cx + dir.dx, cy + dir.dy, cz + dir.dz )]
+        local other = body.chunks[chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz )]
         if other then
             local mine, theirs = portalsBetween( body, chunk, d, other )
             chunk.faceEnds[d] = mine
@@ -650,45 +630,43 @@ local function buildChunk( body, key, level )
 
     end
 
-    -- nothing yields from here on
-    for _, e in ipairs( chunk.ends ) do e.edges = edgesOf[e] end
-    for _, n in ipairs( neighbours ) do
-        local other = n.chunk
-        other.faceEnds, other.ends = n.faceEnds, n.ends
-        for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
+    return function()
+        for _, e in ipairs( chunk.ends ) do e.edges = edgesOf[e] end
+        for _, n in ipairs( neighbours ) do
+            local other = n.chunk
+            other.faceEnds, other.ends = n.faceEnds, n.ends
+            for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
 
+        end
     end
-    -- which build this is, a route records the one it read, see routes.ChunkBuiltAt, stamped as it lands, a route mid build used the old one
-    chunk.builtAt = CurTime()
-    body.chunks[key] = chunk
 
 end
 
 --[[------------------------------------
     Waking
-    footholds landing wake the chunks that read them, so the routes bake themselves wherever anyone asked for footholds
-    footholds gone build the chunks that read them over, a reset drops every body's graph, see Telling bodies in sv_footholds.lua
+    surface points landing wake the chunks that read them, so the routes bake themselves wherever anyone asked for surface points
+    surface points gone build the chunks that read them over, a reset drops every body's graph, see Telling bodies in sv_surfacepoints.lua
 --------------------------------------]]
 
--- "full" when the footholds chunks in the chunk's own box are built in full, and the rest within reach at least coarse
+-- "full" when the surface points chunks in the chunk's own box are built in full, and the rest within reach at least coarse
 -- "coarse" when they're all at least coarse, nil otherwise
 local function neighbourhoodLevel( body, key )
     local cx, cy, cz = chunkCoords( key )
     local size, reach = body.chunkSize, body.reach
-    local footholdsSize = footholds.ChunkSize
+    local pointsChunkSize = surfacePoints.ChunkSize
     local minX, minY, minZ = cx * size, cy * size, cz * size
-    local ownX0, ownX1 = span( minX, minX + size, footholdsSize )
-    local ownY0, ownY1 = span( minY, minY + size, footholdsSize )
-    local ownZ0, ownZ1 = span( minZ, minZ + size, footholdsSize )
+    local ownX0, ownX1 = span( minX, minX + size, pointsChunkSize )
+    local ownY0, ownY1 = span( minY, minY + size, pointsChunkSize )
+    local ownZ0, ownZ1 = span( minZ, minZ + size, pointsChunkSize )
 
     local level = "full"
-    local x0, x1 = span( minX - reach, minX + size + reach, footholdsSize )
-    local y0, y1 = span( minY - reach, minY + size + reach, footholdsSize )
-    local z0, z1 = span( minZ - reach, minZ + size + reach, footholdsSize )
+    local x0, x1 = span( minX - reach, minX + size + reach, pointsChunkSize )
+    local y0, y1 = span( minY - reach, minY + size + reach, pointsChunkSize )
+    local z0, z1 = span( minZ - reach, minZ + size + reach, pointsChunkSize )
     for fx = x0, x1 do
         for fy = y0, y1 do
             for fz = z0, z1 do
-                local built = footholds.ChunkLevel( footholds.ChunkKey( fx, fy, fz ) )
+                local built = surfacePoints.ChunkLevel( surfacePoints.ChunkKey( fx, fy, fz ) )
                 if not built then return end
                 if built == "coarse" and fx >= ownX0 and fx <= ownX1 and fy >= ownY0 and fy <= ownY1 and fz >= ownZ0 and fz <= ownZ1 then level = "coarse" end
 
@@ -699,7 +677,7 @@ local function neighbourhoodLevel( body, key )
 
 end
 
--- fn( body, key ) on every chunk of the body that reads footholds in the box, its own box grown by its reach touches it
+-- fn( body, key ) on every chunk of the body that reads surface points in the box, its own box grown by its reach touches it
 local function eachChunkReading( body, mins, maxs, fn )
     local size, reach = body.chunkSize, body.reach
     local x0, x1 = span( mins.x - reach, maxs.x + reach, size )
@@ -715,205 +693,83 @@ local function eachChunkReading( body, mins, maxs, fn )
     end
 end
 
--- a footholds chunk's box, two new Vectors
-local function footholdsBox( footholdsKey )
-    local size = footholds.ChunkSize
-    local fx, fy, fz = footholds.ChunkCoords( footholdsKey )
+-- a surface points chunk's box, two new Vectors
+local function pointsChunkBox( pointsKey )
+    local size = surfacePoints.ChunkSize
+    local fx, fy, fz = surfacePoints.ChunkCoords( pointsKey )
     local mins = Vector( fx * size, fy * size, fz * size )
     return mins, mins + Vector( size, size, size )
 
 end
 
-local function queueBuild( body, key )
-    if body.queued[key] then return end
-    body.queued[key] = true
-    routes.queue[#routes.queue + 1] = { name = body.name, key = key }
-
-end
-
-local function isBuilding( body, key )
-    local job = routes.building
-    return job ~= nil and job.body == body and job.key == key
-
-end
-
--- queues the chunk if it can be built and isn't, or it's coarse and could be full now
--- one mid build is looked at again once it's done
-local function wake( body, key )
-    if body.queued[key] or isBuilding( body, key ) then return end
-
-    local level = neighbourhoodLevel( body, key )
-    if not level then return end
-    local chunk = body.chunks[key]
-    if chunk and ( chunk.level == "full" or level == "coarse" ) then return end
-    queueBuild( body, key )
-
-end
-
--- built over, its footholds changed, once they've settled, see settleSeconds
--- the old chunk is read till then, one mid build finishes and is built over after
-local function rebuild( body, key )
-    if not body.chunks[key] and not isBuilding( body, key ) then return end
-    -- the timing report's churn, footholds changing under what's built, a prop moved, a wall broke
-    if timing.On then timing.Work( "routes rebuilt", 1 ) end
-    body.settling[key] = CurTime() + routesCfg.settleSeconds
-
-end
-
--- queues every chunk that's settled
-local function queueSettled()
-    local now = CurTime()
-    for _, body in pairs( routes.bodies ) do
-        for key, readyAt in pairs( body.settling ) do
-            if now < readyAt then continue end
-            body.settling[key] = nil
-            queueBuild( body, key )
-
-        end
-    end
-end
-
 -- every chunk that could be built now, for a body that's new, or a graph that was dropped
--- a chunk can only build once footholds within its reach are, so only the chunks reading built ones need asking
+-- a chunk can only build once surface points within its reach are, so only the chunks reading built ones need asking
 local function wakeAll( body )
     local seen = {}
     local function wakeOnce( _, key )
         if seen[key] then return end
         seen[key] = true
-        wake( body, key )
+        regions.Wake( body, key )
 
     end
-    for footholdsKey, built in pairs( footholds.coarse ) do
+    for pointsKey, built in pairs( surfacePoints.coarse ) do
         if built ~= true then continue end
-        local mins, maxs = footholdsBox( footholdsKey )
+        local mins, maxs = pointsChunkBox( pointsKey )
         eachChunkReading( body, mins, maxs, wakeOnce )
 
     end
 end
 
--- coarse footholds for everything the chunk reads, the body builds it when they land
+-- coarse surface points for everything the chunk reads, the body builds it when they land
 local function requestAround( body, key )
     local cx, cy, cz = chunkCoords( key )
     local size, reach = body.chunkSize, body.reach
-    local footholdsSize = footholds.ChunkSize
-    local x0, x1 = span( cx * size - reach, ( cx + 1 ) * size + reach, footholdsSize )
-    local y0, y1 = span( cy * size - reach, ( cy + 1 ) * size + reach, footholdsSize )
-    local z0, z1 = span( cz * size - reach, ( cz + 1 ) * size + reach, footholdsSize )
+    local pointsChunkSize = surfacePoints.ChunkSize
+    local x0, x1 = span( cx * size - reach, ( cx + 1 ) * size + reach, pointsChunkSize )
+    local y0, y1 = span( cy * size - reach, ( cy + 1 ) * size + reach, pointsChunkSize )
+    local z0, z1 = span( cz * size - reach, ( cz + 1 ) * size + reach, pointsChunkSize )
     for fx = x0, x1 do
         for fy = y0, y1 do
             for fz = z0, z1 do
-                footholds.RequestChunk( footholds.ChunkKey( fx, fy, fz ), false )
+                surfacePoints.RequestChunk( surfacePoints.ChunkKey( fx, fy, fz ), false )
 
             end
         end
     end
     -- they may all be in already, nothing would wake it then
-    wake( body, key )
+    regions.Wake( body, key )
 
 end
-
--- the next chunk to build, skipping any whose footholds went since it was queued
-local function nextJob()
-    while #routes.queue > 0 do
-        local entry = table.remove( routes.queue, 1 )
-        local body = routes.bodies[entry.name]
-        body.queued[entry.key] = nil
-        local level = neighbourhoodLevel( body, entry.key )
-        if level then
-            return { body = body, key = entry.key, level = level, thread = coroutine.create( buildChunk ) }
-
-        end
-    end
-end
-
-local function finishJob( job )
-    if timing.On then timing.Work( "routes build", 1 ) end -- chunks finished, the report's us/work is a chunk's cost
-    routes.building = nil
-    -- its footholds could have gone full while it built coarse
-    wake( job.body, job.key )
-
-end
-
-local buildTick = timing.Wrap( "routes build", function()
-    queueSettled()
-    -- one it's started is finished, the footholds under it could be thinned after
-    local wanted = footholds.Wanted()
-    if not routes.building and ( not wanted or #routes.queue == 0 ) then return end
-
-    local giveUpAt = SysTime() + routesCfg.buildSecondsPerTick * thinking.BuildShare()
-    while SysTime() < giveUpAt do
-        local job = routes.building
-        if not job then
-            job = wanted and nextJob()
-            if not job then return end
-            routes.building = job
-
-        end
-
-        local ok, err = coroutine.resume( job.thread, job.body, job.key, job.level )
-        if not ok then
-            ErrorNoHaltWithStack( "bigvehicle routes, chunk build failed: " .. tostring( err ) )
-            routes.building = nil -- not again, it'd only fail again
-
-        elseif coroutine.status( job.thread ) == "dead" then
-            finishJob( job )
-
-        end
-    end
-end )
-hook.Add( "Tick", "terminator_bigvehicle_buildroutes", buildTick )
--- still queued when the report's printed, draining or not
-timing.CountOut( "route chunks queued", function() return #routes.queue end )
--- every body's, a search that doesn't reach its goal opens every node it can reach, see routes.Route
-timing.CountOut( "route chunks built", function()
-    local count = 0
-    for _, body in pairs( routes.bodies ) do count = count + table.Count( body.chunks ) end
-    return count
-
-end )
 
 -- a full build is where a body really is, the chunks reading it ask for the rest of what they read, coarse
--- a body only asks for footholds about its reach out, a chunk reads its box plus reach, so on their own they never all landed
+-- a body only asks for surface points about its reach out, a chunk reads its box plus reach, so on their own they never all landed
 -- only full builds ask, coarse ones landing never ask for more, or it'd spread over the whole map
-hook.Add( "terminator_bigvehicle_footholds_built", "terminator_bigvehicle_routes", function( footholdsKey, full )
-    local mins, maxs = footholdsBox( footholdsKey )
-    for _, body in pairs( routes.bodies ) do
-        eachChunkReading( body, mins, maxs, full and requestAround or wake )
+hook.Add( "terminator_bigvehicle_surfacepoints_built", "terminator_bigvehicle_routes", function( pointsKey, full )
+    local mins, maxs = pointsChunkBox( pointsKey )
+    for _, body in pairs( bodies ) do
+        eachChunkReading( body, mins, maxs, full and requestAround or regions.Wake )
 
     end
 end )
 
--- runs mid Gather, the builder's own included, so it only queues
-hook.Add( "terminator_bigvehicle_footholds_changed", "terminator_bigvehicle_routes", function( mins, maxs )
-    for _, body in pairs( routes.bodies ) do
-        eachChunkReading( body, mins, maxs, rebuild )
+-- runs mid Gather, the builder's own included, Rebuild only queues
+hook.Add( "terminator_bigvehicle_surfacepoints_changed", "terminator_bigvehicle_routes", function( mins, maxs )
+    for _, body in pairs( bodies ) do
+        eachChunkReading( body, mins, maxs, regions.Rebuild )
 
     end
 end )
 
--- the body's graph, gone, nothing of it built, queued or settling
-local function forgetBody( body )
-    if routes.building and routes.building.body == body then routes.building = nil end
-    for i = #routes.queue, 1, -1 do
-        if routes.queue[i].name == body.name then table.remove( routes.queue, i ) end
-
-    end
-    table.Empty( body.chunks )
-    table.Empty( body.queued )
-    table.Empty( body.settling )
-
-end
-
--- every body's graph, gone, built again wherever its footholds already are
+-- every body's graph, gone, built again wherever its surface points already are
 local function forgetAll()
-    for _, body in pairs( routes.bodies ) do
-        forgetBody( body )
+    for _, body in pairs( bodies ) do
+        regions.Forget( body )
         wakeAll( body )
 
     end
 end
 
-hook.Add( "terminator_bigvehicle_footholds_reset", "terminator_bigvehicle_routes", forgetAll )
+hook.Add( "terminator_bigvehicle_surfacepoints_reset", "terminator_bigvehicle_routes", forgetAll )
 
 --[[------------------------------------
     Bodies
@@ -922,16 +778,16 @@ hook.Add( "terminator_bigvehicle_footholds_reset", "terminator_bigvehicle_routes
 -- how a body prices its chunks, when it doesn't say
 -- every multiplier has to stay 1 or more, a route's estimate is the straight line, it's only a safe guess while nothing costs less than its length
 local defaultWeights = {
-    openMultiplier = 1.0, -- a chunk with openFacesNeeded clear faces or more, or no footholds at all, open air's preferred, lightly
+    openMultiplier = 1.0, -- a chunk with openFacesNeeded clear faces or more, or no surface points at all, open air's preferred, lightly
     openFacesNeeded = 5,
     plainMultiplier = 1.1,
     islandsMultiplier = 1.22, -- a chunk split into more than one island, walls and gaps to find a way round
-    coarseMultiplier = 1.3, -- on top, while a chunk's read from coarse footholds, it could be worse than it looks
-    clearFaceBand = 105, -- a chunk's face is clear when none of the chunk's footholds are this close to it
+    coarseMultiplier = 1.3, -- on top, while a chunk's read from coarse surface points, it could be worse than it looks
+    clearFaceBand = 105, -- a chunk's face is clear when none of the chunk's surface points are this close to it
 }
 local multiplierNames = { "openMultiplier", "plainMultiplier", "islandsMultiplier", "coarseMultiplier" }
 
-local defaultChunkCells = 30 -- 1050 units, the size footholds chunks are
+local defaultChunkCells = 30 -- 1050 units, the size surface points chunks are
 local defaultSpotCells = 3 -- 105 units
 
 -- every spot offset within radius, nearest first, { dx, dy, dz, lengthSqr } each, in spots
@@ -955,29 +811,29 @@ end
 
 --[[---
     routes.Register
-    @desc Adds a body the routes are baked for. Its chunks build round every footholds already built, and wherever more land.
+    @desc Adds a body the routes are baked for. Its chunks build round every surface points already built, and wherever more land.
         Registered again, on autorefresh, the chunks it has are kept, terminator_bigvehicle_rebuildroutes builds them over.
         A new chunkCells or spotCells drops them, they're built again at the new size.
     @param name string
     @param def table
-        spotOk, function( pos ), whether the body could be held at a spot, from whatever footholds are built, coarse included.
-            It's asked about every spot of a chunk that's in the map, and may only read footholds within reach, the chunk only waits for those.
+        spotOk, function( pos ), whether the body could be held at a spot, from whatever surface points are built, coarse included.
+            It's asked about every spot of a chunk that's in the map, and may only read surface points within reach, the chunk only waits for those.
             It can return a cost too, how much more a step there costs, 1 or more, eg a wall it climbs slowly, under 1 counts as 1.
         changeCost, number, optional, units a step costs on top for every unit its two spots' costs differ by, a body that slows changing surface.
             Without it, climbing anything was only ever its length, and routes went up over a building and back down to save a little wall. Defaults to 0.
-        reach, number, the furthest a foothold can be and still change spotOk.
+        reach, number, the furthest a surface point can be and still change spotOk.
         attachRadius, number, how far from a route's start and goal to look for a spot the body can be held at.
         hull, Vector, half the body's size moving between spots, the move trace is -hull to hull. Only read by the default moveOk.
         moveOk, function( a, b ), optional, whether the body can get straight from spot a to spot b, asked both ways round.
             Defaults to a hull trace each way, a displacement only stops a trace from the side it faces.
-        chunkCells, number, optional, how big its chunks are, in footholds lattice cells, see footholds.Cell. Defaults to 30, 1050 units.
+        chunkCells, number, optional, how big its chunks are, in surface points lattice cells, see surfacePoints.Cell. Defaults to 30, 1050 units.
             Smaller chunks build sooner and wait on less, a long route crosses more of them.
         spotCells, number, optional, how far apart its spots are, in lattice cells, has to divide chunkCells. Defaults to 3.
         weights, table, optional, how it prices its chunks, any it leaves out are defaultWeights', every multiplier 1 or more.
         note, function( key ), optional, a string of its own about a chunk, for terminator_bigvehicle_debug_routes.
 ---]]
 function routes.Register( name, def )
-    local cell = footholds.Cell
+    local cell = surfacePoints.Cell
     local chunkCells = def.chunkCells or defaultChunkCells
     local spotCells = def.spotCells or defaultSpotCells
     assert( chunkCells % spotCells == 0, "bigvehicle routes, " .. name .. "'s spotCells has to divide its chunkCells" )
@@ -991,15 +847,18 @@ function routes.Register( name, def )
 
     end
 
-    local body = routes.bodies[name] or { chunks = {}, queued = {}, settling = {} }
-    body.name = name
-    -- laid out anew, its chunks can't be read at the new size, they go and are built again
-    if body.chunkCells and ( body.chunkCells ~= chunkCells or body.spotCells ~= spotCells ) then forgetBody( body ) end
+    local body = regions.Register( name, {
+        chunkSize = cell * chunkCells,
+        isWanted = surfacePoints.Wanted,
+        levelFor = neighbourhoodLevel,
+        build = buildChunk,
+    } )
+    -- laid out anew, its chunks can't be read at the new spacing, they go and are built again
+    if body.spotCells and body.spotCells ~= spotCells then regions.Forget( body ) end
 
     local spacing = cell * spotCells
     local perSide = chunkCells / spotCells
-    body.chunkCells, body.spotCells = chunkCells, spotCells
-    body.chunkSize = cell * chunkCells
+    body.spotCells = spotCells
     body.spacing = spacing
     body.changeSteps = ( def.changeCost or 0 ) / spacing -- see stepCost
     body.perSide = perSide -- spots along a chunk's edge
@@ -1015,7 +874,8 @@ function routes.Register( name, def )
     body.weights = weights
     body.note = def.note
     body.attachOffsets = attachOffsets( def.attachRadius, spacing )
-    routes.bodies[name] = body
+    bodies[name] = body
+    routes.defs[name] = def
     wakeAll( body )
 
 end
@@ -1044,109 +904,30 @@ local function attach( body, pos )
     end
 end
 
--- one search's state, Route's and Flood's alike
--- a search in a coroutine yields as it goes, so several can be part way at once, each has its own
--- pooled, its tables emptied and kept, a table per node would be garbage every route
--- one dropped part way, its coroutine killed, is never handed back, the collector has it
-local searchPool = {}
+-- a search, with what a route needs on top, Route's and Flood's alike
+-- goalPos, what the estimate's toward, nil for a Flood, it spreads out cheapest first
+local function takeSearch( goalPos )
+    local search = regions.StartSearch( goalPos )
+    if not search.startNode then
+        search.startNode = {} -- stand ins for the start and goal spots
+        search.goalNode = {}
+        search.startDist = {}
+        search.startParent = {}
+        search.goalDist = {}
+        search.goalParent = {}
 
-local function newSearch()
-    return {
-        heapNodes = {}, -- a binary heap of nodes, by heapKeys, cheapest on top
-        heapKeys = {},
-        heapSize = 0,
-        startNode = {}, -- stand ins for the start and goal spots
-        goalNode = {},
-        startDist = {},
-        startParent = {},
-        goalDist = {},
-        goalParent = {},
-        gScore = {},
-        closed = {},
-        cameFrom = {}, -- [node] = the node it was reached from
-        cameBy = {}, -- [node] = the path of that move, see relax
-        goalPos = nil, -- what the estimate's toward, see beginSearch
-    }
-end
-
-local function takeSearch()
-    local search = table.remove( searchPool )
-    if search then return search end
-    return newSearch()
+    end
+    return search
 
 end
 
 local function giveBack( search )
-    table.Empty( search.heapNodes )
-    table.Empty( search.heapKeys )
-    search.heapSize = 0
     table.Empty( search.startDist )
     table.Empty( search.startParent )
     table.Empty( search.goalDist )
     table.Empty( search.goalParent )
-    table.Empty( search.gScore )
-    table.Empty( search.closed )
-    table.Empty( search.cameFrom )
-    table.Empty( search.cameBy )
-    search.goalPos = nil
     search.goalNode.pos = nil
-    searchPool[#searchPool + 1] = search
-
-end
-
-local function heapPush( search, node, key )
-    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
-    local i = search.heapSize + 1
-    search.heapSize = i
-    while i > 1 do
-        local parent = math_floor( i / 2 )
-        if heapKeys[parent] <= key then break end
-        heapNodes[i], heapKeys[i] = heapNodes[parent], heapKeys[parent]
-        i = parent
-
-    end
-    heapNodes[i], heapKeys[i] = node, key
-
-end
-
-local function heapPop( search )
-    local heapSize = search.heapSize
-    if heapSize == 0 then return end
-
-    local heapNodes, heapKeys = search.heapNodes, search.heapKeys
-    local top = heapNodes[1]
-    local lastNode, lastKey = heapNodes[heapSize], heapKeys[heapSize]
-    heapNodes[heapSize] = nil
-    heapSize = heapSize - 1
-    search.heapSize = heapSize
-    if heapSize == 0 then return top end
-
-    local i = 1
-    while true do
-        local child = i * 2
-        if child > heapSize then break end
-        if child < heapSize and heapKeys[child + 1] < heapKeys[child] then child = child + 1 end
-        if heapKeys[child] >= lastKey then break end
-        heapNodes[i], heapKeys[i] = heapNodes[child], heapKeys[child]
-        i = child
-
-    end
-    heapNodes[i], heapKeys[i] = lastNode, lastKey
-    return top
-
-end
-
--- path, a route's points for the move, or "start", "goal" or "direct", worked out only for the route that's kept
-local function relax( search, node, g, previous, path )
-    if search.closed[node] then return end
-    local gScore = search.gScore
-    local known = gScore[node]
-    if known and known <= g then return end
-
-    gScore[node] = g
-    search.cameFrom[node], search.cameBy[node] = previous, path
-    local goalPos = search.goalPos
-    heapPush( search, node, goalPos and g + node.pos:Distance( goalPos ) or g )
+    regions.EndSearch( search )
 
 end
 
@@ -1164,11 +945,11 @@ local function chunkCost( chunk, costs )
 
 end
 
--- a search from the spot from attaches to, the ends of that spot's island relaxed
--- goal, Vector, what the estimate's toward, nil for a Flood, it spreads out cheapest first
+-- a search from the spot from attaches to, the ends of that spot's island reached
+-- goal, see takeSearch
 -- returns the search, its startChunk and startIndex set, or, when there's nowhere to start, nil and the result to hand back
 local function beginSearch( body, from, costs, goal )
-    footholds.askedAt = CurTime() -- a debug route has no body asking, it bakes too
+    surfacePoints.askedAt = CurTime() -- a debug route has no body asking, it bakes too
     local startChunk, startIndex = attach( body, from )
     if not startChunk then
         local key = chunkKey( chunkAt( body, from ) )
@@ -1178,10 +959,9 @@ local function beginSearch( body, from, costs, goal )
 
     end
 
-    local search = takeSearch()
+    local search = takeSearch( goal )
     search.body, search.from = body, from
     search.startChunk, search.startIndex = startChunk, startIndex
-    search.goalPos = goal
     -- spread never yields, its heap's every spread's own, see Within a chunk
     spread( body, startChunk, startIndex, search.startDist, search.startParent )
 
@@ -1189,7 +969,7 @@ local function beginSearch( body, from, costs, goal )
     local startIsland = startChunk.island[startIndex]
     local perStep = body.spacing * chunkCost( startChunk, costs )
     for _, e in ipairs( startChunk.ends ) do
-        if e.island == startIsland then relax( search, e, startDist[e.index] * perStep, search.startNode, "start" ) end
+        if e.island == startIsland then regions.Reach( search, e, startDist[e.index] * perStep, search.startNode, "start" ) end
 
     end
     return search
@@ -1200,11 +980,11 @@ end
 local function expand( search, node, g, costs )
     local body = search.body
     local cost = chunkCost( node.chunk, costs )
-    for _, edge in ipairs( node.edges ) do relax( search, edge.to, g + edge.cost * cost, node, edge.path ) end
+    for _, edge in ipairs( node.edges ) do regions.Reach( search, edge.to, g + edge.cost * cost, node, edge.path ) end
     local partner = node.partner
     if partner then
         local crossing = stepCost( node.chunk.spotCosts[node.index] or 1, partner.chunk.spotCosts[partner.index] or 1, body.changeSteps )
-        relax( search, partner, g + crossing * body.spacing, node, node.crossing )
+        regions.Reach( search, partner, g + crossing * body.spacing, node, node.crossing )
 
     end
 
@@ -1288,30 +1068,9 @@ local function towardFirst( stubs, from, goalPos )
 end
 
 local function bodyNamed( name )
-    local body = routes.bodies[name]
+    local body = bodies[name]
     assert( body, "bigvehicle routes, no body registered as " .. tostring( name ) )
     return body
-
-end
-
--- in a coroutine, every searchPauseEvery nodes opened, a yield, every searchYieldEvery, a PATHING one, every bot's pathing shares one budget, see AiCore.ThinkThreads
--- outside one, a console command's, it runs straight through
--- the graph can change while it's yielded, what it read stays whole, the old chunk's ends still join up, a route's versions says it's stale
--- the results are looked up here, autorun/server/terminator_aicore.lua loads after this file
--- returns false when it yielded and stillWanted, nil for always, says it's no longer wanted, the terminator's term_cancelPathGen
-local function carryOn( opened, yields, stillWanted )
-    if not yields then return true end
-    if opened % routesCfg.searchYieldEvery == 0 then
-        timing.Yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
-
-    elseif opened % routesCfg.searchPauseEvery == 0 then
-        timing.Yield()
-
-    else
-        return true
-
-    end
-    return not stillWanted or stillWanted()
 
 end
 
@@ -1319,7 +1078,7 @@ end
     routes.Route
     @desc The cheapest way the body can get from one place to another, over what's built of its graph so far.
         Ask again as it goes, it bakes further each time it can't get there.
-        In a coroutine it yields as it goes, see carryOn, outside one it runs straight through.
+        In a coroutine it yields as it goes, see regions.CarryOn, outside one it runs straight through.
     @param name string, the body's, see Register
     @param from Vector
     @param to Vector
@@ -1340,7 +1099,6 @@ end
 ---]]
 function routes.Route( name, from, to, costs, stillWanted )
     local body = bodyNamed( name )
-    local yields = coroutine.running() ~= nil
 
     local goalChunk, goalIndex = attach( body, to )
     local goalIsland = goalChunk and goalChunk.island[goalIndex]
@@ -1357,43 +1115,38 @@ function routes.Route( name, from, to, costs, stillWanted )
     local goalDist = search.goalDist
     if goalChunk then spread( body, goalChunk, goalIndex, goalDist, search.goalParent ) end
     if goalChunk == startChunk and goalIsland == startChunk.island[startIndex] then
-        relax( search, goalNode, search.startDist[goalIndex] * spacing * chunkCost( startChunk, costs ), search.startNode, "direct" )
+        regions.Reach( search, goalNode, search.startDist[goalIndex] * spacing * chunkCost( startChunk, costs ), search.startNode, "direct" )
 
     end
 
     local found = false
     local stubs = {} -- in the order they're reached, so cheapest first
-    local opened = 0 -- for the timing report, its us/work is a node's cost, and work per call how far each search spread
-    local closed, gScore = search.closed, search.gScore
+    local gScore = search.gScore
     while true do
-        local node = heapPop( search )
+        local node, g = regions.NextNode( search )
         if not node then break end
         if node == goalNode then
             found = true
             break
 
         end
-        if closed[node] then continue end
-
-        closed[node] = true
-        opened = opened + 1
-        local g = gScore[node]
         if not node.partner then stubs[#stubs + 1] = node end
 
         expand( search, node, g, costs )
         local chunk = node.chunk
         if chunk == goalChunk and node.island == goalIsland then
-            relax( search, goalNode, g + goalDist[node.index] * spacing * chunkCost( chunk, costs ), node, "goal" )
+            regions.Reach( search, goalNode, g + goalDist[node.index] * spacing * chunkCost( chunk, costs ), node, "goal" )
 
         end
-        if not carryOn( opened, yields, stillWanted ) then
+        if not regions.CarryOn( search, stillWanted ) then
             giveBack( search )
             return noRoute( "cancelled" )
 
         end
     end
 
-    if timing.On then timing.Work( "routes.Route", opened ) end
+    -- the report's us/work is a node's cost, and work per call how far each search spread
+    if timing.On then timing.Work( "routes.Route", search.opened ) end
     local result
     if found then
         local points, segKeys, versions = routePoints( search, goalNode )
@@ -1443,7 +1196,6 @@ routes.Route = timing.Wrap( "routes.Route", routes.Route )
 function routes.Flood( name, args )
     local body = bodyNamed( name )
     local costs = args.costs
-    local yields = coroutine.running() ~= nil
 
     local search, failed = beginSearch( body, args.from, costs, nil )
     if not search then return failed end
@@ -1451,18 +1203,11 @@ function routes.Flood( name, args )
     local most, score = args.most, args.score
     local info = {}
     local best, bestScore
-    local opened = 0
-    local closed, gScore = search.closed, search.gScore
+    local gScore = search.gScore
     while true do
-        local node = heapPop( search )
-        if not node then break end
-        if closed[node] then continue end
-
-        local g = gScore[node]
-        -- with no estimate the heap is in cost order, everything left costs more
-        if g > most then break end
-        closed[node] = true
-        opened = opened + 1
+        local node, g = regions.NextNode( search )
+        -- with no estimate they come in cost order, everything left costs more
+        if not node or g > most then break end
 
         local chunk = node.chunk
         info.pos = node.pos
@@ -1474,7 +1219,7 @@ function routes.Flood( name, args )
         if scored and ( not bestScore or scored > bestScore ) then best, bestScore = node, scored end
 
         expand( search, node, g, costs )
-        if not carryOn( opened, yields, args.stillWanted ) then
+        if not regions.CarryOn( search, args.stillWanted ) then
             giveBack( search )
             return noRoute( "cancelled" )
 
@@ -1529,10 +1274,7 @@ end
     @return Vector, Vector, mins and maxs
 ---]]
 function routes.ChunkBounds( name, key )
-    local size = bodyNamed( name ).chunkSize
-    local cx, cy, cz = chunkCoords( key )
-    local mins = Vector( cx * size, cy * size, cz * size )
-    return mins, mins + Vector( size, size, size )
+    return regions.ChunkBounds( bodyNamed( name ), key )
 
 end
 
@@ -1608,7 +1350,6 @@ end
 -- the chunk you're looking at gets the words, what it costs, its level and islands, and each edge's cost
 -- at 2, that chunk's spots too, a colour per island, and its edges as the paths they really take
 
-local outlineColor = Color( 255, 255, 255, 60 )
 local faceColors = {
     portals = Color( 0, 255, 0, 25 ),
     frontier = Color( 255, 140, 0, 25 ),
@@ -1618,8 +1359,7 @@ local endColor = Color( 255, 255, 255 )
 local routeColors = { found = Color( 0, 255, 0 ), partial = Color( 255, 220, 0 ) }
 local noRouteColor = Color( 255, 0, 0 )
 
-local drawRange = 3000
-local drawSeconds = 1.05 -- a hair past the second between draws, so nothing flickers
+local drawSeconds = regions.DrawSeconds
 -- each face is drawn as a thin slab this far inside its chunk, so the two chunks sharing a face don't draw over each other
 local faceInset = 12
 local faceThickness = 2
@@ -1640,24 +1380,6 @@ local function faceKind( body, chunk, d )
     if body.chunks[chunkKey( chunk.cx + dir.dx, chunk.cy + dir.dy, chunk.cz + dir.dz )] then return "closed" end
     return "frontier"
 
-end
-
-local function drawBox( body, chunk )
-    local lo = Vector( chunk.minX, chunk.minY, chunk.minZ )
-    local size = body.chunkSize
-    for axis = 1, 3 do
-        -- the four edges along this axis
-        for corner = 0, 3 do
-            local a = Vector( lo )
-            local u, v = axis % 3 + 1, ( axis + 1 ) % 3 + 1
-            a[u] = a[u] + ( corner % 2 ) * size
-            a[v] = a[v] + math.floor( corner / 2 ) * size
-            local b = Vector( a )
-            b[axis] = b[axis] + size
-            debugoverlay.Line( a, b, drawSeconds, outlineColor, true )
-
-        end
-    end
 end
 
 local function drawFaces( body, chunk )
@@ -1724,45 +1446,25 @@ local function drawSpots( body, chunk )
     end
 end
 
--- the built chunk you're looking at, or the one you're in, nil when neither's built
-local function lookedAt( body, ply )
-    local seen = body.chunks[chunkKey( chunkAt( body, ply:GetEyeTrace().HitPos ) )]
-    return seen or body.chunks[chunkKey( chunkAt( body, ply:GetPos() ) )]
+local function drawChunk( body, chunk, looked )
+    local detailed = looked and routes.Debugging:GetInt() >= 2
+    drawFaces( body, chunk )
+    drawEdges( chunk, looked, detailed )
+    if detailed then drawSpots( body, chunk ) end
 
 end
 
-local function drawNear( body, ply, level )
-    local pos = ply:GetPos()
-    local looked = lookedAt( body, ply )
-    local most = math.ceil( drawRange / body.chunkSize )
-    local px, py, pz = chunkAt( body, pos )
-    for dx = -most, most do
-        for dy = -most, most do
-            for dz = -most, most do
-                local chunk = body.chunks[chunkKey( px + dx, py + dy, pz + dz )]
-                if not chunk or centreOf( body, chunk ):DistToSqr( pos ) > drawRange * drawRange then continue end
-
-                drawBox( body, chunk )
-                drawFaces( body, chunk )
-                drawEdges( chunk, chunk == looked, chunk == looked and level >= 2 )
-
-            end
-        end
-    end
-
-    if not looked then return end
-    local note = body.note and ", " .. body.note( looked.key ) or ""
-    debugoverlay.Text( centreOf( body, looked ), string.format( "%s x%.2f, %s, %d island%s%s", body.name, looked.multiplier, looked.level, looked.islandCount, looked.islandCount == 1 and "" or "s", note ), drawSeconds, false )
-    if level >= 2 then drawSpots( body, looked ) end
+local function describeChunk( body, chunk )
+    local note = body.note and ", " .. body.note( chunk.key ) or ""
+    return string.format( "%s x%.2f, %s, %d island%s%s", body.name, chunk.multiplier, chunk.level, chunk.islandCount, chunk.islandCount == 1 and "" or "s", note )
 
 end
 
 timer.Create( "terminator_bigvehicle_routes_debug", 1, 0, function()
-    local level = routes.Debugging:GetInt()
-    if level <= 0 then return end
+    if routes.Debugging:GetInt() <= 0 then return end
 
     for _, ply in ipairs( player.GetHumans() ) do
-        for _, body in pairs( routes.bodies ) do drawNear( body, ply, level ) end
+        for _, body in pairs( bodies ) do regions.DrawNear( body, ply, drawChunk, describeChunk ) end
 
     end
 end )
@@ -1785,8 +1487,8 @@ local routeTries = 60 -- every half second, 30 seconds of watching it bake its w
 concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
     if not IsValid( ply ) or not ply:IsAdmin() then return end
 
-    local name = args[1] or next( routes.bodies )
-    local body = name and routes.bodies[name]
+    local name = args[1] or next( bodies )
+    local body = name and bodies[name]
     if not body then
         ply:PrintMessage( HUD_PRINTCONSOLE, "bigvehicle route, no body registered as " .. tostring( name ) )
         return
@@ -1809,7 +1511,7 @@ concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
         drawRoute( route, from, to, settled and 10 or 0.55 )
 
         local line = string.format( "bigvehicle route %s, %s, cost %d, %d points, %d chunks built, %d queued",
-            name, route.status, route.cost, #route.points, table.Count( body.chunks ), #routes.queue )
+            name, route.status, route.cost, #route.points, table.Count( body.chunks ), #body.queue )
         if line ~= lastLine then
             ply:PrintMessage( HUD_PRINTCONSOLE, line )
             lastLine = line
@@ -1832,8 +1534,8 @@ local frontierColor = Color( 255, 140, 0 )
 concommand.Add( "terminator_bigvehicle_flood", function( ply, _, args )
     if not IsValid( ply ) or not ply:IsAdmin() then return end
 
-    local name = args[1] or next( routes.bodies )
-    local body = name and routes.bodies[name]
+    local name = args[1] or next( bodies )
+    local body = name and bodies[name]
     if not body then
         ply:PrintMessage( HUD_PRINTCONSOLE, "bigvehicle flood, no body registered as " .. tostring( name ) )
         return
@@ -1869,7 +1571,7 @@ concommand.Add( "terminator_bigvehicle_flood", function( ply, _, args )
         end
 
         local line = string.format( "bigvehicle flood %s, %s, cost %d, %d points, %d frontier ends reached, %d chunks built, %d queued",
-            name, flood.status, flood.cost, #flood.points, #frontiers, table.Count( body.chunks ), #routes.queue )
+            name, flood.status, flood.cost, #flood.points, #frontiers, table.Count( body.chunks ), #body.queue )
         if line ~= lastLine then
             ply:PrintMessage( HUD_PRINTCONSOLE, line )
             lastLine = line
@@ -1883,7 +1585,7 @@ concommand.Add( "terminator_bigvehicle_flood", function( ply, _, args )
 
 end )
 
--- every body's whole graph, built over, the footholds are kept, terminator_bigvehicle_rebuildfootholds takes the graph with them
+-- every body's whole graph, built over, the surface points are kept, terminator_bigvehicle_rebuildsurfacepoints takes the graph with them
 concommand.Add( "terminator_bigvehicle_rebuildroutes", function( ply )
     if IsValid( ply ) and not ply:IsAdmin() then return end
     forgetAll()
@@ -1892,16 +1594,7 @@ end )
 
 --[[------------------------------------
     Autorefresh
-    built chunks are kept, the chunk mid build was the old file's coroutine, it's queued again from the start
+    every body's registered over, its chunks are kept, or it'd go on with the old file's functions till its own file's saved
 --------------------------------------]]
 
-local lost = routes.building
-routes.building = nil
-if lost then queueBuild( lost.body, lost.key ) end
-
--- a body's laid out by its Register, and its file saving again lays it out anew, until then it's laid out from before this file
--- a field this file reads that the old Register didn't set is nil then, a build reading it fails, and a failed build isn't tried again
-for _, body in pairs( routes.bodies ) do
-    body.changeSteps = body.changeSteps or 0
-
-end
+for name, def in pairs( routes.defs ) do routes.Register( name, def ) end

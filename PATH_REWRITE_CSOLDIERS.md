@@ -128,7 +128,7 @@ end
 
 **`soldier_fearsounds_handler`**, priority coroutine
 Kills every movement task, decides, `RestartMotionCoroutine`. A build mid yield is dropped.
-`clearSearchState` has to clear `m_PathBuilding` first, see Found while planning. Csoldiers drop the motion coroutine more than anything, it's in five tasks here.
+`clearSearchState` has to clear `m_PathBuilding` first, see Found while planning in [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md). Csoldiers drop the motion coroutine more than anything, it's in five tasks here.
 
 **`soldier_heat_handler`, `soldier_meleeattack_handler`, `soldier_handler`**
 No pathing.
