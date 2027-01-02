@@ -279,14 +279,54 @@ local function inSight( a, b )
 
 end
 
+-- the first of count filled buckets that could have a surface point within reach of pos, from, then the rest, nil when none could
+-- a spot's neighbours are mostly near the same one, so the last answer's asked first
+local function bucketInReach( filled, count, pos, reach, from )
+    local size = surfacePoints.BucketSize
+    local reachSqr = reach * reach
+    local x, y, z = pos:Unpack()
+    for i = 0, count do
+        local at = i == 0 and from or i
+        local k = ( at - 1 ) * 3
+        local minX, minY, minZ = filled[k + 1], filled[k + 2], filled[k + 3]
+        local dx = math.max( minX - x, x - minX - size, 0 )
+        local dy = math.max( minY - y, y - minY - size, 0 )
+        local dz = math.max( minZ - z, z - minZ - size, 0 )
+        if dx * dx + dy * dy + dz * dz <= reachSqr then return at end
+
+    end
+end
+
 -- which of the chunk's spots can hold the body, what each costs, into chunk.spotCosts, and the clear moves between them, into chunk.links
 -- returns the supported spots, [index] = true
 local function scanSpots( body, chunk )
     local supported = {}
     local spotCosts = {}
     chunk.spotCosts = spotCosts
-    for index = 1, body.perChunk do
+
+    -- most spots are open air, 4 in 5 on gm_bigcity, each was a hull trace and a Gather to find nothing
+    local filled, filledCount, nearest = body.filled, 0, 1
+    local spots = body.perChunk
+    if body.needsGround then
+        local reach = Vector( body.reach, body.reach, body.reach )
+        local mins, maxs = regions.ChunkBounds( body, chunk.key )
+        filledCount = surfacePoints.FilledBuckets( mins - reach, maxs + reach, filled )
+        if filledCount == 0 then spots = 0 end
+
+    end
+    local skipped = body.perChunk - spots
+    for index = 1, spots do
         local pos = spotPos( body, chunk, index )
+        if body.needsGround then
+            local found = bucketInReach( filled, filledCount, pos, body.reach, nearest )
+            if not found then
+                skipped = skipped + 1
+                continue
+
+            end
+            nearest = found
+
+        end
         -- nearly half of gm_construct_backrooms' spots were outside the map, and scoring one's the slow part
         if not util.IsInWorld( pos ) then continue end
 
@@ -300,6 +340,7 @@ local function scanSpots( body, chunk )
         coroutine.yield()
 
     end
+    if timing.On then timing.Work( "routes spots in open air", skipped ) end -- never scored, see needsGround in routes.Register
 
     local dirs = body.dirs
     local perSide = body.perSide
@@ -598,6 +639,12 @@ local function islandEdges( body, chunk, ends )
 
 end
 
+-- what a chunk past a route's dead end is called, as a consumer, see expandStubs
+local function deadEndName( body, key )
+    return body.name .. " " .. key
+
+end
+
 -- works out the chunk, and the faces of the built chunks round it that face it, returns what puts them in
 local function buildChunk( body, chunk )
     findIslands( body, chunk, scanSpots( body, chunk ) )
@@ -638,8 +685,9 @@ local function buildChunk( body, chunk )
             for _, e in ipairs( n.ends ) do e.edges = n.edgesOf[e] end
 
         end
-    end
+        surfacePoints.RemoveConsumer( deadEndName( body, chunk.key ) )
 
+    end
 end
 
 --[[------------------------------------
@@ -760,6 +808,33 @@ hook.Add( "terminator_bigvehicle_surfacepoints_changed", "terminator_bigvehicle_
     end
 end )
 
+-- a route chunk goes with any of the surface points it read, so asking for those again is what builds it again
+-- its neighbours' portals into it become stubs, dead ends a route can ask past, like it was never built
+local function removeChunk( body, key )
+    if body.chunks[key] then
+        local cx, cy, cz = chunkCoords( key )
+        for d = 1, 6 do
+            local dir = body.dirs[d]
+            local other = body.chunks[chunkKey( cx + dir.dx, cy + dir.dy, cz + dir.dz )]
+            if not other then continue end
+            for _, e in ipairs( other.faceEnds[dir.opposite] ) do
+                e.partner = nil
+                e.crossing = nil
+
+            end
+        end
+    end
+    regions.Remove( body, key )
+
+end
+
+hook.Add( "terminator_bigvehicle_surfacepoints_forgotten", "terminator_bigvehicle_routes", function( mins, maxs )
+    for _, body in pairs( bodies ) do
+        eachChunkReading( body, mins, maxs, removeChunk )
+
+    end
+end )
+
 -- every body's graph, gone, built again wherever its surface points already are
 local function forgetAll()
     for _, body in pairs( bodies ) do
@@ -822,6 +897,8 @@ end
         changeCost, number, optional, units a step costs on top for every unit its two spots' costs differ by, a body that slows changing surface.
             Without it, climbing anything was only ever its length, and routes went up over a building and back down to save a little wall. Defaults to 0.
         reach, number, the furthest a surface point can be and still change spotOk.
+        needsGround, bool, optional, spotOk's never true with no surface points within reach, so spots in open air aren't asked about.
+            Not for anything that flies.
         attachRadius, number, how far from a route's start and goal to look for a spot the body can be held at.
         hull, Vector, half the body's size moving between spots, the move trace is -hull to hull. Only read by the default moveOk.
         moveOk, function( a, b ), optional, whether the body can get straight from spot a to spot b, asked both ways round.
@@ -852,6 +929,7 @@ function routes.Register( name, def )
         isWanted = surfacePoints.Wanted,
         levelFor = neighbourhoodLevel,
         build = buildChunk,
+        consumers = surfacePoints.Consumers,
     } )
     -- laid out anew, its chunks can't be read at the new spacing, they go and are built again
     if body.spotCells and body.spotCells ~= spotCells then regions.Forget( body ) end
@@ -871,6 +949,8 @@ function routes.Register( name, def )
     body.hullMins = def.hull and -def.hull
     body.moveOk = def.moveOk or function( a, b ) return hullClear( body, a, b ) end
     body.reach = def.reach
+    body.needsGround = def.needsGround
+    body.filled = {} -- scanSpots' own, refilled every chunk, a body only ever builds one at a time
     body.weights = weights
     body.note = def.note
     body.attachOffsets = attachOffsets( def.attachRadius, spacing )
@@ -1049,6 +1129,8 @@ local function expandStubs( body, stubs )
         asked[stub.past] = true
         count = count + 1
         requestAround( body, stub.past )
+        -- it can be far off from any body, the route's stuck till it's built
+        surfacePoints.AddConsumer( deadEndName( body, stub.past ), stub.pos, routesCfg.deadEndSeconds )
 
     end
     return asked
@@ -1264,6 +1346,28 @@ function routes.ChunkBuiltAt( name, key )
     local chunk = bodyNamed( name ).chunks[key]
     return chunk and chunk.builtAt
 
+end
+
+--[[---
+    routes.KeepAhead
+    @desc Keeps what's left of a route from being forgotten, for whoever's walking it, see Ground nobody uses in sv_surfacepoints.lua.
+        Everything its chunks read, they'd go with any of it.
+    @param name string, the body's, see Register
+    @param segKeys table, the route's
+    @param from number, the first of them still ahead
+---]]
+function routes.KeepAhead( name, segKeys, from )
+    local body = bodyNamed( name )
+    local reach = Vector( body.reach, body.reach, body.reach )
+    local last
+    for i = from, #segKeys do
+        local key = segKeys[i]
+        if key == last then continue end
+        last = key
+        local mins, maxs = regions.ChunkBounds( body, key )
+        surfacePoints.KeepAround( mins - reach, maxs + reach )
+
+    end
 end
 
 --[[---
@@ -1506,6 +1610,7 @@ concommand.Add( "terminator_bigvehicle_route", function( ply, _, args )
         end
 
         tries = tries + 1
+        surfacePoints.AddConsumer( timerName, from )
         local route = routes.Route( name, from, to )
         local settled = route.status == "found" or route.status == "none" or tries >= routeTries
         drawRoute( route, from, to, settled and 10 or 0.55 )
@@ -1562,6 +1667,7 @@ concommand.Add( "terminator_bigvehicle_flood", function( ply, _, args )
 
         tries = tries + 1
         table.Empty( frontiers )
+        surfacePoints.AddConsumer( timerName, from )
         local flood = routes.Flood( name, { from = from, most = most, score = furthest } )
         local settled = flood.status ~= "pending" or tries >= routeTries
         drawRoute( flood, from, flood.pos or from, settled and 10 or 0.55 )

@@ -26,6 +26,7 @@ local cfg = terminator_Extras.TuningTable( regions, "Cfg", {
     -- a chunk that changed is built again once it's stopped changing this long
     -- props tumbling and a wall coming down change it over and over, every rebuild in between was thrown away
     settleSeconds = 0.5,
+    sortSeconds = 1, -- the queues are sorted again this often, see regions.SortNearest
     -- a search in a coroutine yields every this many nodes it opens, every yield's one of the pathing budget every bot shares
     searchYieldEvery = 16,
     -- and it can stop for the tick every this many, that costs none of that budget
@@ -34,7 +35,7 @@ local cfg = terminator_Extras.TuningTable( regions, "Cfg", {
 } )
 
 -- built chunks outlive autorefresh, they're expensive
--- [name] = what Register was given, plus chunks = { [key] = chunk }, queue = { key, ... }, oldest first, queued = { [key] = true }
+-- [name] = what Register was given, plus chunks = { [key] = chunk }, queue = { key, ... }, see regions.SortNearest, queued = { [key] = true }
 -- settling = { [key] = when it's ready }, and building = { key, chunk, thread }
 regions.kinds = regions.kinds or {}
 
@@ -111,6 +112,68 @@ end
     a chunk's read as it was until its new one goes in
 --------------------------------------]]
 
+-- SortNearest's own, refilled every call
+local sortSpots = {} -- x, y, z for each consumer
+local sortKeys = {} -- the queue as it was
+local sortRanks = {} -- how far each is, and where it was in the queue, as one number
+local rankSpan = 1048576 -- past any queue's length, a squared distance times this still fits a number exactly
+
+--[[---
+    regions.SortNearest
+    @desc Sorts a queue of chunks, nearest to any consumer first.
+        Oldest first, a strider walked off faster than its chunks got built, they filled in where it used to be.
+    @param queue table, chunk keys, sorted in place
+    @param centreOf function( key ), returns x, y, z
+    @param consumers table, a list of Vectors, where chunks are needed. Empty, the queue's left as it was.
+---]]
+function regions.SortNearest( queue, centreOf, consumers )
+    local count = #queue
+    if count < 2 or #consumers == 0 then return end
+
+    local spotCount = #consumers * 3
+    for i, pos in ipairs( consumers ) do
+        local k = ( i - 1 ) * 3
+        sortSpots[k + 1], sortSpots[k + 2], sortSpots[k + 3] = pos:Unpack()
+
+    end
+    for i = 1, count do
+        local key = queue[i]
+        local x, y, z = centreOf( key )
+        local best = math.huge
+        for k = 1, spotCount, 3 do
+            local dx, dy, dz = sortSpots[k] - x, sortSpots[k + 1] - y, sortSpots[k + 2] - z
+            best = math.min( best, dx * dx + dy * dy + dz * dz )
+
+        end
+        sortKeys[i] = key
+        sortRanks[i] = math_floor( best ) * rankSpan + i
+
+    end
+    for i = count + 1, #sortRanks do
+        sortKeys[i] = nil
+        sortRanks[i] = nil
+
+    end
+    -- plain numbers, no compare function, calling one back for every pair was a 50ms stall a second with 3400 queued
+    table.sort( sortRanks )
+    for i = 1, count do queue[i] = sortKeys[sortRanks[i] % rankSpan] end
+
+end
+regions.SortNearest = timing.Wrap( "regions sort queue", regions.SortNearest )
+
+local function sortQueue( kind )
+    if not kind.consumers or CurTime() < kind.nextSort then return end
+    kind.nextSort = CurTime() + cfg.sortSeconds
+
+    local size = kind.chunkSize
+    regions.SortNearest( kind.queue, function( key )
+        local cx, cy, cz = chunkCoords( key )
+        return ( cx + 0.5 ) * size, ( cy + 0.5 ) * size, ( cz + 0.5 ) * size
+
+    end, kind.consumers( kind ) )
+
+end
+
 local function queueBuild( kind, key )
     if kind.queued[key] then return end
     kind.queued[key] = true
@@ -178,6 +241,27 @@ function regions.Forget( kind )
     table.Empty( kind.queue )
     table.Empty( kind.queued )
     table.Empty( kind.settling )
+
+end
+
+--[[---
+    regions.Remove
+    @desc Drops one built chunk. Whatever its neighbours keep of it is the kind's to clear first. Wake builds it again.
+        A build under way on it, or right beside it, could have read it, so that one starts over.
+    @param kind table
+    @param key number
+---]]
+function regions.Remove( kind, key )
+    kind.chunks[key] = nil
+    kind.settling[key] = nil
+
+    local job = kind.building
+    if not job then return end
+    local ax, ay, az = chunkCoords( key )
+    local bx, by, bz = chunkCoords( job.key )
+    if math.abs( ax - bx ) + math.abs( ay - by ) + math.abs( az - bz ) > 1 then return end
+    kind.building = nil
+    queueBuild( kind, job.key )
 
 end
 
@@ -259,6 +343,7 @@ local buildTick = timing.Wrap( "regions build", function()
 
     end
     if #busy == 0 then return end
+    for _, kind in ipairs( busy ) do sortQueue( kind ) end
 
     local giveUpAt = SysTime() + cfg.buildSecondsPerTick * thinking.BuildShare()
     while #busy > 0 and SysTime() < giveUpAt do
@@ -280,6 +365,8 @@ hook.Add( "Tick", "terminator_regions_build", buildTick )
             Nil, it can't be yet, whatever it waits on calls regions.Wake.
         build, function( kind, chunk ), runs in a coroutine, yield often. chunk has its key, cx, cy, cz, minX, minY, minZ and level, put the rest on it.
             Returns a function that puts it in with the chunks already built, everything that changes one of those goes in there.
+        consumers, function( kind ), optional, returns a list of Vectors, where chunks are needed, the nearest to one is built first.
+            Without it they're built oldest first.
     @return table, the kind
 ---]]
 function regions.Register( name, def )
@@ -309,6 +396,8 @@ function regions.Register( name, def )
     kind.isWanted = def.isWanted
     kind.levelFor = def.levelFor
     kind.build = def.build
+    kind.consumers = def.consumers
+    kind.nextSort = 0
     return kind
 
 end

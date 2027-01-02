@@ -1,5 +1,13 @@
 # The csoldiers on the new API
 
+**Agents, read all four of these, start to finish, before you plan, answer or change anything in the path rewrite.**
+They lean on each other, one on its own will mislead you. A long one comes in pages, keep going to the last line.
+
+- [PATH_REWRITE_PLAN.md](PATH_REWRITE_PLAN.md), where it's going, and the steps to get there
+- [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md), how it works today, and what's built already
+- [PATH_REWRITE_DEAD_ENDS.md](PATH_REWRITE_DEAD_ENDS.md), what got ruled out, and why
+- PATH_REWRITE_CSOLDIERS.md, this one, every csoldier task, rewritten
+
 Every task in `terminator_nextbot_csoldier/shared.lua`, and the helpers they path through, written on `PathTo`.
 Only the pathing. What each task decides, and when, doesn't change.
 Read the plan's The request first.

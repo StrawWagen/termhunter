@@ -1,5 +1,13 @@
 # Path rewrite plan
 
+**Agents, read all four of these, start to finish, before you plan, answer or change anything in the path rewrite.**
+They lean on each other, one on its own will mislead you. A long one comes in pages, keep going to the last line.
+
+- PATH_REWRITE_PLAN.md, this one, where it's going, and the steps to get there
+- [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md), how it works today, and what's built already
+- [PATH_REWRITE_DEAD_ENDS.md](PATH_REWRITE_DEAD_ENDS.md), what got ruled out, and why
+- [PATH_REWRITE_CSOLDIERS.md](PATH_REWRITE_CSOLDIERS.md), every csoldier task, rewritten
+
 Where pathing should end up: one plan per bot that we own, a walker that thinks along it, and tasks that only say where to go.
 
 ```lua
@@ -227,7 +235,7 @@ Intercept and the like hold `pos` still until their own condition says move it.
 
 A failed plan waits out its cooldown for that goal only. A goal that's moved past the repath distance, somewhere `SameGoal` says is a different place, builds as soon as the throttle lets it, a player stepping off a roof we can't reach.
 Up close the repath distance is 1 unit. On its own, a player shuffling about on that roof would be a failed build every time the throttle's up.
-Today the built follower waits regardless, [terminator_paths.lua:634](lua/autorun/server/terminator_paths.lua#L634). Step 4.
+Today the built follower waits regardless, [terminator_paths.lua:667](lua/autorun/server/terminator_paths.lua#L667). Step 4.
 
 Fail reasons:
 
@@ -291,10 +299,10 @@ plan.buildStartedAt = SysTime() -- when its build started, SysTime because NavAr
 ```
 
 **Heading for isn't on.**
-Looking ahead moves `headingIndex` to the furthest point it can head straight for, [terminator_paths.lua:594](lua/autorun/server/terminator_paths.lua#L594), several crossings past the one it's on.
+Looking ahead moves `headingIndex` to the furthest point it can head straight for, [terminator_paths.lua:627](lua/autorun/server/terminator_paths.lua#L627), several crossings past the one it's on.
 So the crossing it's failing is `passedIndex + 1`, not `headingIndex`. That's what gets flagged, what segment data counts from, and where the `type` phases start.
 Backing off starts from `passedIndex` too, and `Changed` looks ahead from there. From `headingIndex`, backing off walked forward.
-It's whichever leg we're nearest, of the ones from the last we passed up to `headingIndex`, `movePassedOn`, [terminator_paths.lua:417](lua/autorun/server/terminator_paths.lua#L417). No areas needed, so every pathfinder gets it.
+It's whichever leg we're nearest, of the ones from the last we passed up to `headingIndex`, `movePassedOn`, [terminator_paths.lua:472](lua/autorun/server/terminator_paths.lua#L472). No areas needed, so every pathfinder gets it.
 A look never reaches past where the plan turns away, so there's no doubling back for the nearest leg to get wrong.
 A crossing that isn't ground holds it until its phase has landed.
 
@@ -720,7 +728,7 @@ And on its own:
   - Both generic, both tuned per pathfinder, the strider's slow body gets its own numbers.
   - A plan that was expensive to build makes both patient. Today an expensive path checks every 2s, not 0.2s, about 5 to 10 times longer before it gives up on it.
   - Neither ticks while we aren't trying to move, today's `loco:GetAcceleration() <= 0`, [pathoverrides.lua:2174](lua/entities/terminator_nextbot/pathoverrides.lua#L2174). People make static bots with `AccelerationSpeed = 0`, it doesn't regress.
-    The follower only pauses its clocks for a `PathPause`, [terminator_paths.lua:328-337](lua/autorun/server/terminator_paths.lua#L328-L337), an excuse for a busy body once left it stuck in a loop of being busy. So the terminator side calls it every loop it has no acceleration, the follower doesn't learn about acceleration. See One mover at a time.
+    The follower only pauses its clocks for a `PathPause`, [terminator_paths.lua:383-392](lua/autorun/server/terminator_paths.lua#L383-L392), an excuse for a busy body once left it stuck in a loop of being busy. So the terminator side calls it every loop it has no acceleration, the follower doesn't learn about acceleration. See One mover at a time.
   - Neither counts a `"standStill"` build, the time it took is taken off both. We stood still because we were told to, and a slow build is longer than wedged takes. `"keepWalking"` still counts, that body never stopped.
   - Both start over after a pause, or a gap in following, `followGapSeconds`. Wedged throws away its position samples, or it'd call us stuck for where we stood while paused.
   A new plan to the same place keeps the clocks, the pathfinder's `SameGoal` says what's the same place. A goal that keeps moving somewhere new, a chase, starts them over each time.

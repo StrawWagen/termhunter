@@ -18,9 +18,9 @@ if not SERVER then return end
 
 include( "terminator_bigvehicle/sv_thinking.lua" )
 include( "terminator_bigvehicle/sv_bigvehiclecfg.lua" )
-include( "terminator_bigvehicle/sv_surfacepoints.lua" ) -- needs its cfg
 include( "terminator_regions/sv_regions.lua" ) -- needs the timing and the thinking
 include( "terminator_regions/sv_navregions.lua" ) -- the navmesh cut up with it, for the bots
+include( "terminator_bigvehicle/sv_surfacepoints.lua" ) -- needs its cfg, and the regions to sort its queues
 include( "terminator_bigvehicle/sv_routes.lua" ) -- needs the surface points, the regions and its cfg
 include( "terminator_bigvehicle/sv_routepathfinder.lua" ) -- needs the routes
 -- how it fights, how it's hurt, who it holds a grudge against, and how it circles them, who it fights is every bot's, see terminator_sharedbrain/sv_enemies.lua

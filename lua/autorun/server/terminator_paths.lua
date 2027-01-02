@@ -209,6 +209,61 @@ local function waitUntil( self, myTbl, plan )
 
 end
 
+-- |dx| + |dy| + |dz|, what a plan stepping over the grid walks, so a diagonal of steps walks as far as its straight line does
+local function gridWalk( a, b )
+    local ax, ay, az = a:Unpack()
+    local bx, by, bz = b:Unpack()
+    return math.abs( bx - ax ) + math.abs( by - ay ) + math.abs( bz - az )
+
+end
+
+-- how many times the straight line's way, grid walked, the plan's way there is, planWalk, 1 as straight as it gets
+local function detour( planWalk, pos, target )
+    return planWalk / math.max( gridWalk( pos, target ), 1 )
+
+end
+
+-- whether it can head straight for point and see it, see CanSeePoint in Pathfinders
+local function canHeadFor( self, pathfinder, point )
+    if not pathfinder.CanWalkLineTo( self, point ) then return false end
+    local canSee = pathfinder.CanSeePoint
+    return not canSee or canSee( self, point )
+
+end
+
+-- the corner a new plan starts from, the nearest to where the body is now, it can walk on a long way while the plan builds
+-- only corners about as far along as it's walked since, the plan can come back under it later on, off a roof, that's not where it's up to
+-- and one it can head straight for, the next one from where it started if there's none
+local function firstHeading( self, pathfinder, points, pos )
+    local count = #points
+    if count <= 2 then return count end
+    local cfg = pathfinder.cfg
+    local start = points[1]
+    local startDistSqr = pos:DistToSqr( start )
+    local nearer = {}
+    local planWalk = 0
+    for i = 2, count do
+        planWalk = planWalk + gridWalk( points[i - 1], points[i] )
+        if detour( planWalk, start, pos ) > cfg.mostDetour then break end
+        local distSqr = pos:DistToSqr( points[i] )
+        if distSqr < startDistSqr then
+            nearer[#nearer + 1] = {
+                index = i,
+                distSqr = distSqr,
+            }
+
+        end
+    end
+    table.sort( nearer, function( a, b ) return a.distSqr < b.distSqr end )
+    for i = 1, math.min( #nearer, cfg.approachChecks ) do
+        local index = nearer[i].index
+        if canHeadFor( self, pathfinder, points[index] ) then return index end
+
+    end
+    return 2
+
+end
+
 -- a fresh plan for request, kept already, the pathfinder's build, then what it found, all at once
 -- the build can yield, the plan it'd replace is still the one followed and read meanwhile, see PathApproachPos
 -- PathStop, the task ending, or another build starting while it's yielded cancels it, see Paths.Release
@@ -226,8 +281,8 @@ local function build( self, myTbl, request )
     -- from here nothing yields
     local now = CurTime()
     plan.path = path
-    plan.headingIndex = math.min( 2, #path.points )
-    plan.passedIndex = math.min( 1, #path.points )
+    plan.headingIndex = firstHeading( self, myTbl.m_Pathfinder, path.points, self:GetPos() )
+    plan.passedIndex = math.min( math.max( plan.headingIndex - 1, 1 ), #path.points )
     plan.nextApproach = 0
     plan.nextReplanCheck = now + cfg.replanCheckSeconds
 
@@ -426,28 +481,6 @@ local function movePassedOn( plan, pos )
 
         end
     end
-end
-
--- |dx| + |dy| + |dz|, what a plan stepping over the grid walks, so a diagonal of steps walks as far as its straight line does
-local function gridWalk( a, b )
-    local ax, ay, az = a:Unpack()
-    local bx, by, bz = b:Unpack()
-    return math.abs( bx - ax ) + math.abs( by - ay ) + math.abs( bz - az )
-
-end
-
--- how many times the straight line's way, grid walked, the plan's way there is, planWalk, 1 as straight as it gets
-local function detour( planWalk, pos, target )
-    return planWalk / math.max( gridWalk( pos, target ), 1 )
-
-end
-
--- whether it can head straight for point and see it, see CanSeePoint in Pathfinders
-local function canHeadFor( self, pathfinder, point )
-    if not pathfinder.CanWalkLineTo( self, point ) then return false end
-    local canSee = pathfinder.CanSeePoint
-    return not canSee or canSee( self, point )
-
 end
 
 -- halvings of the leg past the last corner that stayed, finding how far along it still does, ~1% of the leg

@@ -1,5 +1,13 @@
 # Path rewrite, dead ends
 
+**Agents, read all four of these, start to finish, before you plan, answer or change anything in the path rewrite.**
+They lean on each other, one on its own will mislead you. A long one comes in pages, keep going to the last line.
+
+- [PATH_REWRITE_PLAN.md](PATH_REWRITE_PLAN.md), where it's going, and the steps to get there
+- [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md), how it works today, and what's built already
+- PATH_REWRITE_DEAD_ENDS.md, this one, what got ruled out, and why
+- [PATH_REWRITE_CSOLDIERS.md](PATH_REWRITE_CSOLDIERS.md), every csoldier task, rewritten
+
 What got ruled out for [PATH_REWRITE_PLAN.md](PATH_REWRITE_PLAN.md) and why, and what got measured along the way.
 Each of these sounded right, and the code says no. Don't bring them back without new evidence.
 

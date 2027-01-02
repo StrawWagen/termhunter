@@ -103,9 +103,38 @@ end
 local ceilingGap = 300
 navigator.CeilingGap = ceilingGap
 
+local aHairUp = Vector( 0, 0, 1 )
+
+--[[---
+    navigator.WaterOver
+    @desc How high the water over some ground is. The floor traces go straight through water, they find the bottom.
+    @param groundPos Vector
+    @return number or nil, its z, nil when it's dry
+---]]
+function navigator.WaterOver( groundPos )
+    if bit.band( util.PointContents( groundPos + aHairUp ), MASK_WATER ) == 0 then return end
+
+    -- from the first roof over it, or a river over a tunnel would count
+    local roofTr = util.TraceLine( {
+        start = groundPos + aHairUp,
+        endpos = groundPos + skyHigh,
+        mask = MASK_SOLID_BRUSHONLY,
+
+    } )
+    local waterTr = util.TraceLine( {
+        start = roofTr.HitPos,
+        endpos = groundPos,
+        mask = MASK_WATER,
+
+    } )
+    if waterTr.StartSolid or not waterTr.Hit then return end
+    return waterTr.HitPos.z
+
+end
+
 --[[---
     navigator.AboveTheFloor
-    @desc height above the floor under pos, where a flier cruises or wanders, lower if the sky or an invisible ceiling's in the way.
+    @desc height above the floor or water under pos, where a flier cruises or wanders, lower if the sky or an invisible ceiling's in the way.
         No floor in reach, off the map or over a pit, and it keeps pos's own height.
     @param pos Vector
     @param height number
@@ -115,7 +144,7 @@ function navigator.AboveTheFloor( pos, height )
     local floorTr = terminator_Extras.getFloorTr( pos )
     if not floorTr.Hit or floorTr.StartSolid then return Vector( pos ) end
 
-    local floorZ = floorTr.HitPos.z
+    local floorZ = navigator.WaterOver( floorTr.HitPos ) or floorTr.HitPos.z
     local z = floorZ + height
     local ceilingZ = navigator.CeilingOver( floorTr.HitPos + floorTr.HitNormal )
     -- too low for the gap, halfway up's the most room there is

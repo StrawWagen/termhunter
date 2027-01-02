@@ -37,17 +37,27 @@ define( "Idle", {
     forgetAfter = 360, -- all of it's dropped, routes too, the next one out starts cold
 } )
 
+-- while there's big vehicles out, ground none of them have used in a while, see Ground nobody uses in sv_surfacepoints.lua
+-- 3 striders had 150 MB of it after an hour or two, most of it nowhere near them
+define( "Unused", {
+    forgetAfter = 60 * 15, -- seconds since one was near it, or on a route through it
+    nearDistance = 5000, -- this close is near, further than a body ever asks for ground around itself, or it'd be dropped and built over and over
+} )
+
 -- the routes, over chunks of surface points, see sv_routes.lua
 -- how a body prices its chunks is its own, see weights in routes.Register, when they're built is terminator_regions/sv_regions.lua's
 define( "Routes", {
     portalSpacing = 3, -- in spots, along a run of crossings between two islands, no crossing is further than this from a portal
     expandPerRoute = 2, -- a route that can't get there asks for the chunks past this many of its cheapest dead ends
+    deadEndSeconds = 30, -- those are built ahead of the rest for this long, or till they're built, see surfacePoints.AddConsumer
 } )
 
 -- walking a route, see sv_routepathfinder.lua, the follower's own numbers are in terminator_paths.lua's Paths.Defaults
 define( "RouteWalk", {
     -- a chunk it got stuck in costs this much more, then flagged again while that's on, one per flag tier, see flagSeconds in terminator_paths.lua
     flagCosts = { 2, 10 },
+    -- the ground along a route's kept while it's walked, marked this often, well under Unused.forgetAfter
+    keepEverySeconds = 30,
 } )
 
 -- guessing where someone went inside, see sv_interior.lua

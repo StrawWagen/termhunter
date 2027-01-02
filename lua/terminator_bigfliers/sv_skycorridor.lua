@@ -265,7 +265,7 @@ local liftTrData = {
 
 --[[---
     navigator.LiftedPos
-    @desc Rises from a spot on the ground, up to cfg.liftHeight or the ceiling.
+    @desc Rises from a spot on the ground, or the water over it, up to cfg.liftHeight or the ceiling.
     @param groundPos Vector
     @param cfg table, the sky corridor cfg, liftHeight, and optionally liftHullHalfWidth and liftHullHalfHeight
     @return Vector, where it got to
@@ -274,6 +274,8 @@ local liftTrData = {
 function navigator.LiftedPos( groundPos, cfg )
     local halfWidth = entryCfg( cfg, "liftHullHalfWidth" )
     local halfHeight = entryCfg( cfg, "liftHullHalfHeight" )
+    local waterZ = navigator.WaterOver( groundPos )
+    if waterZ then groundPos = Vector( groundPos.x, groundPos.y, waterZ ) end
     local start = groundPos + Vector( 0, 0, halfHeight + 20 )
 
     liftTrData.start = start

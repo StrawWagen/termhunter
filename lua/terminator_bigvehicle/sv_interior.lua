@@ -289,6 +289,9 @@ hook.Add( "terminator_bigvehicle_surfacepoints_reset", "terminator_bigvehicle_in
 
 end )
 
+-- what it's read off isn't kept any more, something breaking there wouldn't be noticed
+hook.Add( "terminator_bigvehicle_surfacepoints_forgotten", "terminator_bigvehicle_interior", function( mins, maxs ) forgetFloors( mins, maxs, false ) end )
+
 -- coarse till now
 hook.Add( "terminator_bigvehicle_surfacepoints_built", "terminator_bigvehicle_interior", function( chunk, full )
     if not full then return end

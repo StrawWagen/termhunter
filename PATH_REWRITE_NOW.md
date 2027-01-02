@@ -1,7 +1,14 @@
 # How pathing works now
 
+**Agents, read all four of these, start to finish, before you plan, answer or change anything in the path rewrite.**
+They lean on each other, one on its own will mislead you. A long one comes in pages, keep going to the last line.
+
+- [PATH_REWRITE_PLAN.md](PATH_REWRITE_PLAN.md), where it's going, and the steps to get there
+- PATH_REWRITE_NOW.md, this one, how it works today, and what's built already
+- [PATH_REWRITE_DEAD_ENDS.md](PATH_REWRITE_DEAD_ENDS.md), what got ruled out, and why
+- [PATH_REWRITE_CSOLDIERS.md](PATH_REWRITE_CSOLDIERS.md), every csoldier task, rewritten
+
 The path every bot takes today, step by step, what each odd piece is there for, and what's built of the rewrite already.
-Where it's going is in [PATH_REWRITE_PLAN.md](PATH_REWRITE_PLAN.md).
 Once the rewrite's done, this file goes.
 
 Read this before deleting anything.
@@ -282,6 +289,7 @@ So jump heights, ladders, slopes, and what somewhere costs never get in there.
 
 A new kind is one file that registers itself. There's no list of them, and nothing shared changes for one.
 Each kind has its own queue and they take turns, or a strider would stand there till a whole navmesh was built.
+A kind can say where its chunks are needed, `consumers`, and its queue's sorted nearest first every second. Bots aren't the navmesh's yet, it's built oldest first.
 
 Who's on it for now:
 
@@ -344,5 +352,5 @@ Raise, don't fix in the rewrite.
 - [pathoverrides.lua:778-844](lua/entities/terminator_nextbot/pathoverrides.lua#L778-L844), `FloodMarkAsUnreachable` walks the connections out of the goal too, so what it remembers is a guess.
 - We're the island, an elevator shaft, and forward A* runs out at once, `"fail6"`. It's the goal's surroundings that get flooded, build after build, until 5 failures in a row think to check us.
 - [pathoverrides.lua:2082](lua/entities/terminator_nextbot/pathoverrides.lua#L2082), each remembered unreachable area starts its own `timer.Simple( 60 )`. A 2000 unit flood is hundreds.
-- [terminator_paths.lua:895](lua/autorun/server/terminator_paths.lua#L895), `Paths.Release` clears the plan. The plan keeps it, see Adopting. Step 4.
+- [terminator_paths.lua:928](lua/autorun/server/terminator_paths.lua#L928), `Paths.Release` clears the plan. The plan keeps it, see Adopting. Step 4.
 - [shared.lua:1832-1844](lua/entities/terminator_nextbot/shared.lua#L1832-L1844), `markAsWalked` starts a `timer.Simple( 60 )` per area, per bot, as it walks. Outside pathing. Same fix as the corridor, one table of when each stops.

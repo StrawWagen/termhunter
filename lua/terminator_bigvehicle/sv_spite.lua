@@ -36,7 +36,6 @@ function spite.Setup( state )
         grudges = {}, -- [who] = damage they've dealt it, or tried to
         raging = false,
         nextRageReroll = 0,
-        nextHurtable = 0,
     }
     for key, value in pairs( fresh ) do
         if state[key] == nil then state[key] = value end
@@ -123,7 +122,7 @@ end
 --[[---
     spite.ManageRage
     @desc Who it's raging at right now, nil while it's calm, or has nobody left to rage at.
-        Hurt enough, with enough spite banked, it rages, until it's spent it down.
+        Hurt enough, with enough spite banked, it rages, until it's spent it down, or everyone it'd rage at is dead or gone.
     @param ent Entity
     @param state table, see spite.Setup
     @param rage table, the vehicle's
@@ -159,6 +158,8 @@ function spite.ManageRage( ent, state, rage )
     if not canRageAt( ent, state.rageTarget ) or cur >= state.nextRageReroll then
         state.rageTarget = pickGrudge( ent, state, rage )
         state.nextRageReroll = cur + cfg.rageRerollEvery
+        -- nobody left to spend it on, it keeps the spite, with rageAt still banked it rages again once one of them's back
+        if not state.rageTarget then state.raging = false end
 
     end
     return state.rageTarget

@@ -84,6 +84,12 @@ function routePathfinder.New( name, args, pathfinder )
         local path = plan.path
         local segKeys = path.segKeys
         local versions = path.versions
+        -- asked as it walks, so this is where it's known to still want the ground ahead
+        if CurTime() >= ( path.keepAt or 0 ) then
+            path.keepAt = CurTime() + walkCfg.keepEverySeconds
+            routes.KeepAhead( name, segKeys, plan.passedIndex + 1 )
+
+        end
         local last
         for i = plan.passedIndex + 1, #segKeys do
             local key = segKeys[i]

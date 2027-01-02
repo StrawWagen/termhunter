@@ -2,10 +2,11 @@ terminator_Extras = terminator_Extras or {}
 
 -- every surface a body's foot could go, floors, walls and ceilings alike
 -- lines are traced along all three axes, both ways, on a lattice, every hit is a surface point
--- built in chunks, only where a body asks, a few ms a tick, then kept till nobody's asked for any in a while, see Forgetting
+-- built in chunks, only where a body asks, a few ms a tick, then kept till nobody's used it in a while, see Forgetting, and Ground nobody uses
 --
 -- surfacePoints.Request( pos, 600 ) -- true once everything within 600 of pos is built, queues it otherwise
 -- local count = surfacePoints.Gather( pos, 150, 500, out ) -- out is x, y, z, nx, ny, nz, then the next
+-- surfacePoints.AddConsumer( ent, pos ) -- every think, what's near it gets built first, see Who it's for
 -- surfacePoints.RequestChunk( surfacePoints.ChunkKey( surfacePoints.ChunkAt( pos ) ), false ) -- a coarse look at one chunk, for planning far ahead, see Coarse
 --
 -- nothing here knows who's climbing, any body that stands on surfaces can ask
@@ -16,16 +17,18 @@ terminator_Extras = terminator_Extras or {}
 -- a loose prop is looked through, never stood on, whoever plants a foot traces again, live, and lands on props too
 -- the world's never go stale, ones on anything else, a door, a frozen prop, a bridge, go when it breaks or moves, see Ground that breaks
 -- every trace deciding where a body can go should see the same, surfacePoints.SolidTrace, see What's solid
--- never on glass, legs go through it, see Glass
+-- never on a window, legs go through it, see Windows
 local surfacePoints = terminator_Extras.bigVehicleSurfacePoints or {}
 terminator_Extras.bigVehicleSurfacePoints = surfacePoints
 local cfg = terminator_Extras.bigVehicleCfg
 local costCfg = cfg.Cost
 local surfacePointCfg = cfg.SurfacePoint
 local idleCfg = cfg.Idle
+local unusedCfg = cfg.Unused
 
 local timing = terminator_Extras.bigVehicleTiming
 local thinking = terminator_Extras.bigVehicleThinking
+local regions = terminator_Extras.regions
 
 surfacePoints.Debugging = CreateConVar( "terminator_bigvehicle_debug_surfacepoints", "0", { FCVAR_NONE }, "Draw the built surface points near each player?" )
 
@@ -50,7 +53,7 @@ local maxHitsPerLine = 16
 surfacePoints.buckets = surfacePoints.buckets or {} -- [bucketKey] = { x, y, z, nx, ny, nz, x, ... }
 surfacePoints.chunks = surfacePoints.chunks or {} -- [chunkKey] = "queued" or true once built in full
 surfacePoints.coarse = surfacePoints.coarse or {} -- [chunkKey] = "queued" or true once its coarse lines are in, a chunk built in full is true here too
-surfacePoints.queue = surfacePoints.queue or {} -- chunk keys to build in full, nearest to whoever asked first
+surfacePoints.queue = surfacePoints.queue or {} -- chunk keys to build in full, nearest to a consumer first, see Who it's for
 surfacePoints.coarseQueue = surfacePoints.coarseQueue or {} -- chunk keys to build coarse, only once the full queue's empty
 surfacePoints.worldIn = surfacePoints.worldIn or {} -- [chunkKey] = "coarse" or "full", whose lines' world surface points are in buckets, built again those only add what's on something
 surfacePoints.hosts = surfacePoints.hosts or {} -- [ent] = its host, see surfacePoints.Host
@@ -59,6 +62,7 @@ surfacePoints.heldChunks = surfacePoints.heldChunks or {} -- [chunkKey] = true, 
 surfacePoints.dirtyBuckets = surfacePoints.dirtyBuckets or {} -- [bucketKey] = true, heldBuckets with a gone host's surface points still in, see Ground that breaks
 surfacePoints.refreshQueue = surfacePoints.refreshQueue or {} -- chunk keys to look over again for what's been frozen since, see surfacePoints.Refresh
 surfacePoints.refreshedAt = surfacePoints.refreshedAt or {} -- [chunkKey] = CurTime() it was last asked to
+surfacePoints.usedAt = surfacePoints.usedAt or {} -- [chunkKey] = CurTime() it was last used, see Ground nobody uses
 surfacePoints.askedAt = surfacePoints.askedAt or nil -- CurTime() a body last asked for ground, nil when nobody has since it was all forgotten
 surfacePoints.thinned = surfacePoints.thinned or false -- it's all gone back to coarse, or is on its way, and nobody's asked since
 surfacePoints.thinning = surfacePoints.thinning or false -- on its way, nothing's built till it's done
@@ -76,6 +80,7 @@ local heldChunks = surfacePoints.heldChunks
 local dirtyBuckets = surfacePoints.dirtyBuckets
 local refreshQueue = surfacePoints.refreshQueue
 local refreshedAt = surfacePoints.refreshedAt
+local usedAt = surfacePoints.usedAt
 
 -- the chunk being built was lost with the old file's locals, and Request and RequestChunk never queue a "queued" one again
 -- so whatever was waiting is forgotten, whoever wanted it asks again
@@ -168,6 +173,7 @@ end
     hook.Add( "terminator_bigvehicle_surfacepoints_changed", ... ) gets the box they went from, or came to, mins, maxs
     hook.Add( "terminator_bigvehicle_surfacepoints_reset", ... ) means they could have changed anywhere, a cleanup or a rebuild, forget it all
     hook.Add( "terminator_bigvehicle_surfacepoints_built", ... ) gets a chunk's key once it's built, and true when that was in full, for whatever waits on surface points
+    hook.Add( "terminator_bigvehicle_surfacepoints_forgotten", ... ) gets the box of a chunk nobody used, mins, maxs, nothing there changed, it's only not kept any more
 --------------------------------------]]
 
 local function changed( mins, maxs )
@@ -282,18 +288,36 @@ hook.Add( "Tick", "terminator_bigvehicle_compactsurfacepoints", function()
 end )
 
 --[[------------------------------------
-    Glass
-    a leg goes straight through glass, there are no surface points on it, and every trace that checks where a leg can go sees past it
-    glass breaks, and surface points are kept for the whole map, one on a window outlived the window
+    Windows
+    a leg goes straight through a window, there are no surface points on it, and every trace that checks where a leg can go sees past it
+    windows break, and surface points are kept for the whole map, one on a window outlived it
+    only the ones that break, the world's own glass is ground like any wall, whole buildings on gm_bigcity are one block of it
     the leg should shatter what it goes through, the strider's do, see Contact in brutal combine's sv_stridersolid.lua
     the body still won't fit through a window, its own traces stop at glass
 --------------------------------------]]
 
-local mostPanes = 8 -- glass after glass, this many, then whatever's next counts, glass or not
+local mostPanes = 8 -- window after window, this many, then whatever's next counts, window or not
+
+--[[---
+    surfacePoints.IsWindow
+    @desc Whether thing's a pane of glass that breaks, the world's own glass isn't.
+    @param thing Entity, valid
+    @return bool
+---]]
+function surfacePoints.IsWindow( thing )
+    local class = thing:GetClass()
+    return class == "func_breakable_surf" or class == "func_breakable" and thing:GetMaterialType() == MAT_GLASS
+
+end
+
+local function hitWindow( tr )
+    return tr.Hit and tr.MatType == MAT_GLASS and not tr.HitWorld and IsValid( tr.Entity ) and surfacePoints.IsWindow( tr.Entity )
+
+end
 
 --[[---
     surfacePoints.GlassSmashingTrace
-    @desc util.TraceLine as a leg that smashes glass sees the world, straight through it, the result is the first thing past it.
+    @desc util.TraceLine as a leg that smashes windows sees the world, straight through them, the result is the first thing past it.
         Fraction is of the last stretch it traced, not the whole line, read HitPos instead.
     @param data table, util.TraceLine's, with output, its start is put back after
     @return table, data.output
@@ -301,7 +325,7 @@ local mostPanes = 8 -- glass after glass, this many, then whatever's next counts
 function surfacePoints.GlassSmashingTrace( data )
     local result = data.output
     util.TraceLine( data )
-    if not result.Hit or result.MatType ~= MAT_GLASS then return result end
+    if not hitWindow( result ) then return result end
 
     local start = data.start
     local dir = data.endpos - start
@@ -315,7 +339,7 @@ function surfacePoints.GlassSmashingTrace( data )
             if result.AllSolid then break end
             travelled = travelled + left * result.FractionLeftSolid + 1
 
-        elseif result.Hit and result.MatType == MAT_GLASS then
+        elseif hitWindow( result ) then
             -- 1 unit in, the next trace starts inside it
             travelled = travelled + left * result.Fraction + 1
 
@@ -546,7 +570,7 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
             if filtered[hitEnt] then break end -- the filter didn't take, rather than trace it forever
 
             local steppable = steppableLately( hitEnt )
-            if steppable and not trResult.StartSolid and not trResult.HitSky and trResult.MatType ~= MAT_GLASS and trResult.HitNormal:Dot( dir ) < 0 and not alreadyIn( chunk, hitEnt ) then
+            if steppable and not trResult.StartSolid and not trResult.HitSky and not hitWindow( trResult ) and trResult.HitNormal:Dot( dir ) < 0 and not alreadyIn( chunk, hitEnt ) then
                 if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
                 if mapStretch then addHeldSurfacePoint( chunk, hitEnt, trResult.HitPos, trResult.HitNormal ) end
 
@@ -564,7 +588,7 @@ local function traceLatticeLine( chunk, keepWorld, startPos, dir, length )
 
         elseif trResult.Hit then
             -- displacements are one sided, hit from under, they'd read as a ceiling lying on the floor
-            local hitWorld = keepWorld and trResult.HitWorld and not trResult.HitSky and trResult.MatType ~= MAT_GLASS
+            local hitWorld = keepWorld and trResult.HitWorld and not trResult.HitSky
             if hitWorld and trResult.HitNormal:Dot( dir ) < 0 then
                 if mapStretch == nil then mapStretch = stretchInMap( from, trResult.HitPos ) end
                 if mapStretch then addSurfacePoint( trResult.HitPos, trResult.HitNormal ) end
@@ -703,6 +727,7 @@ local function finishBuilding()
 
     end
 
+    usedAt[key] = CurTime()
     if full then
         worldIn[key] = "full"
 
@@ -831,6 +856,7 @@ function surfacePoints.ForgetAll()
     table.Empty( dirtyBuckets )
     table.Empty( refreshQueue )
     table.Empty( refreshedAt )
+    table.Empty( usedAt )
     building = nil
     surfacePoints.thinned = false
     surfacePoints.thinning = false
@@ -862,6 +888,212 @@ local function checkHosts()
     end
 end
 
+--[[------------------------------------
+    Who it's for
+    what's asked for is built nearest to a consumer first, a body, or somewhere a route's waiting on, the routes' chunks too
+    Request doesn't add one, scoring a far off route spot calls it as well, every chunk built would pull in the ones round it
+--------------------------------------]]
+
+-- kept through autorefresh, the routes hold the old file's Consumers till theirs is saved
+surfacePoints.consumers = surfacePoints.consumers or {} -- [who] = { pos, till }
+local consumers = surfacePoints.consumers
+
+--[[---
+    surfacePoints.AddConsumer
+    @desc What's near pos gets built before the rest. It doesn't ask for anything to be built, see Request.
+    @param who any, an entity, or a name of your own, each only has one spot, adding it again moves it
+    @param pos Vector
+    @param seconds number or nil, how long it counts for, Idle.pauseBuildsAfter by default
+---]]
+function surfacePoints.AddConsumer( who, pos, seconds )
+    consumers[who] = {
+        pos = Vector( pos ),
+        till = CurTime() + ( seconds or idleCfg.pauseBuildsAfter ),
+    }
+end
+
+--[[---
+    surfacePoints.RemoveConsumer
+    @param who any, what it was added as, nothing happens if it wasn't
+---]]
+function surfacePoints.RemoveConsumer( who )
+    consumers[who] = nil
+
+end
+
+--[[---
+    surfacePoints.Consumers
+    @return table, a new list of every consumer's spot, Vectors
+---]]
+function surfacePoints.Consumers()
+    local now = CurTime()
+    local spots = {}
+    for who, consumer in pairs( consumers ) do
+        if now < consumer.till then
+            spots[#spots + 1] = consumer.pos
+
+        else
+            consumers[who] = nil
+
+        end
+    end
+    return spots
+
+end
+
+local function chunkCentre( key )
+    local cx, cy, cz = chunkCoords( key )
+    return ( cx + 0.5 ) * chunkSize, ( cy + 0.5 ) * chunkSize, ( cz + 0.5 ) * chunkSize
+
+end
+
+--[[------------------------------------
+    Ground nobody uses
+    a chunk no body's been near, or had a route through, in Unused.forgetAfter is dropped, and every route chunk that read it
+    one body out kept everywhere any of them had ever been
+    asked for again, it's built again, like it never was
+    with nobody out at all it's Forgetting's
+--------------------------------------]]
+
+--[[---
+    surfacePoints.KeepAround
+    @desc Counts every built chunk the box touches as used just now. It doesn't ask for any to be built, see Request.
+    @param mins Vector
+    @param maxs Vector
+---]]
+function surfacePoints.KeepAround( mins, maxs )
+    local now = CurTime()
+    for cx = math_floor( mins.x / chunkSize ), math_floor( maxs.x / chunkSize ) do
+        for cy = math_floor( mins.y / chunkSize ), math_floor( maxs.y / chunkSize ) do
+            for cz = math_floor( mins.z / chunkSize ), math_floor( maxs.z / chunkSize ) do
+                local key = chunkKey( cx, cy, cz )
+                if worldIn[key] then usedAt[key] = now end
+
+            end
+        end
+    end
+end
+
+local unused = {} -- chunk keys to drop, one a tick, found again every pass
+
+-- every chunk with surface points in, worldIn has them all, near a body it's used, one it's never heard of starts now
+local function findUnused()
+    table.Empty( unused )
+    local now = CurTime()
+    -- only bodies, the routes' dead ends are consumers by name, and ask for just what they need
+    local spots = {}
+    for who, consumer in pairs( consumers ) do
+        if isentity( who ) and now < consumer.till then spots[#spots + 1] = consumer.pos end
+
+    end
+    local nearSqr = unusedCfg.nearDistance ^ 2
+    for key in pairs( worldIn ) do
+        local x, y, z = chunkCentre( key )
+        local used = usedAt[key] == nil
+        for _, pos in ipairs( spots ) do
+            if ( pos.x - x ) ^ 2 + ( pos.y - y ) ^ 2 + ( pos.z - z ) ^ 2 < nearSqr then used = true end
+
+        end
+        if used then
+            usedAt[key] = now
+
+        elseif now - usedAt[key] >= unusedCfg.forgetAfter then
+            unused[#unused + 1] = key
+
+        end
+    end
+end
+
+-- what's inside the chunk out of one of its buckets, buckets don't line up with chunks, one on the edge has its neighbour's too
+-- into a new table, emptying a table's end doesn't give its memory back
+local function takeOut( from, stride, key, mins, maxs )
+    local bucket = from[key]
+    if not bucket then return end
+
+    local kept = {}
+    local n = 0
+    for k = 1, #bucket, stride do
+        -- a hit stops 0.03 short of a surface, this is only for float error
+        local x, y, z = bucket[k] + 0.01, bucket[k + 1] + 0.01, bucket[k + 2] + 0.01
+        local inside = x >= mins.x and x < maxs.x and y >= mins.y and y < maxs.y and z >= mins.z and z < maxs.z
+        if inside then continue end
+        for j = 0, stride - 1 do kept[n + 1 + j] = bucket[k + j] end
+        n = n + stride
+
+    end
+    from[key] = n > 0 and kept or nil
+
+end
+
+local function forgetChunk( key )
+    local cx, cy, cz = chunkCoords( key )
+    local mins = Vector( cx * chunkSize, cy * chunkSize, cz * chunkSize )
+    local maxs = mins + Vector( chunkSize, chunkSize, chunkSize )
+    for bx = math_floor( mins.x / bucketSize ), math_floor( maxs.x / bucketSize ) do
+        for by = math_floor( mins.y / bucketSize ), math_floor( maxs.y / bucketSize ) do
+            for bz = math_floor( mins.z / bucketSize ), math_floor( maxs.z / bucketSize ) do
+                local bucket = bucketKey( bx, by, bz )
+                takeOut( buckets, 6, bucket, mins, maxs )
+                takeOut( heldBuckets, 7, bucket, mins, maxs )
+
+            end
+        end
+    end
+    -- a host can span chunks, it's let go with the last one it had surface points in
+    if heldChunks[key] then
+        for ent, host in pairs( hosts ) do
+            host.builtIn[key] = nil
+            if next( host.builtIn ) == nil then hosts[ent] = nil end
+
+        end
+    end
+
+    chunks[key] = nil
+    coarse[key] = nil
+    worldIn[key] = nil
+    heldChunks[key] = nil
+    refreshedAt[key] = nil
+    usedAt[key] = nil
+    hook.Run( "terminator_bigvehicle_surfacepoints_forgotten", mins, maxs )
+
+end
+
+-- asked for again since it was found, or its lines are going in right now
+local function stillUnused( key )
+    local last = usedAt[key]
+    if not last or CurTime() - last < unusedCfg.forgetAfter then return false end
+    if building and building.key == key then return false end
+    return chunks[key] ~= "queued" and coarse[key] ~= "queued"
+
+end
+
+timer.Create( "terminator_bigvehicle_surfacepoints_forgetunused", 10, 0, function()
+    if surfacePoints.Wanted() then findUnused() end
+
+end )
+
+local forgetTick = timing.Wrap( "surface points forget unused", function()
+    if surfacePoints.thinning then return end -- it's part way through the same buckets
+    local key = table.remove( unused )
+    if key and stillUnused( key ) then forgetChunk( key ) end
+
+end )
+hook.Add( "Tick", "terminator_bigvehicle_forgetunused", function()
+    if #unused > 0 then forgetTick() end
+
+end )
+
+local nextSort = 0
+
+local function sortQueues()
+    if CurTime() < nextSort then return end
+    nextSort = CurTime() + regions.Cfg.sortSeconds
+    local spots = surfacePoints.Consumers()
+    regions.SortNearest( queue, chunkCentre, spots )
+    regions.SortNearest( coarseQueue, chunkCentre, spots )
+
+end
+
 local buildTick = timing.Wrap( "surface points build", function()
     local wanted = surfacePoints.Wanted()
     if wanted and surfacePoints.thinned and not thinThread then
@@ -871,6 +1103,7 @@ local buildTick = timing.Wrap( "surface points build", function()
     end
     local waiting = wanted and ( #queue > 0 or #coarseQueue > 0 or #refreshQueue > 0 )
     if not thinThread and not building and not waiting then return end
+    if waiting then sortQueues() end
 
     local giveUpAt = SysTime() + costCfg.buildSecondsPerTick * thinking.BuildShare()
     while SysTime() < giveUpAt do
@@ -904,6 +1137,7 @@ hook.Add( "Tick", "terminator_bigvehicle_buildsurfacepoints", buildTick )
 
 -- how much is waiting, and how much ground's on something, for the timing report, see sh_timing.lua
 timing.CountOut( "surface point chunks queued", function() return #queue + #coarseQueue + #refreshQueue end )
+timing.CountOut( "surface point chunks kept", function() return table.Count( worldIn ) end )
 timing.CountOut( "surface point hosts", function() return table.Count( hosts ) end )
 
 --[[------------------------------------
@@ -912,7 +1146,7 @@ timing.CountOut( "surface point hosts", function() return table.Count( hosts ) e
 
 --[[---
     surfacePoints.Request
-    @desc Have the chunks within radius of pos built, nearest first.
+    @desc Have the chunks within radius of pos built, see AddConsumer for which go first.
     @param pos Vector
     @param radius number
     @return bool, true when they're all built already.
@@ -935,7 +1169,8 @@ function surfacePoints.Request( pos, radius )
                 if state == "queued" then continue end
 
                 chunks[key] = "queued"
-                -- the chunk we're in jumps the queue, further ones wait their turn
+                usedAt[key] = CurTime()
+                -- the chunk we're in jumps the queue, further ones wait till it's sorted
                 local inside = math_floor( pos.x / chunkSize ) == cx and math_floor( pos.y / chunkSize ) == cy and math_floor( pos.z / chunkSize ) == cz
                 if inside then
                     table.insert( queue, 1, key )
@@ -993,6 +1228,8 @@ end
     @param full bool, false for a coarse build
 ---]]
 function surfacePoints.RequestChunk( key, full )
+    -- built already too, whoever's asking is about to read it
+    usedAt[key] = CurTime()
     -- built in full or queued to be, either covers a coarse build too
     if chunks[key] ~= nil then return end
 
@@ -1098,6 +1335,37 @@ function surfacePoints.Gather( pos, minDist, maxDist, out )
     end
 
     return n / 6
+
+end
+
+surfacePoints.BucketSize = bucketSize
+
+--[[---
+    surfacePoints.FilledBuckets
+    @desc Fill out with every bucket the box touches that has surface points in, three numbers each, its lowest corner, BucketSize across.
+        For ruling out a lot of spots at once, looking here once is far cheaper than a Gather at each.
+        A bucket can hold some of something that's gone, so one in here might have nothing left to Gather.
+    @param mins Vector
+    @param maxs Vector
+    @param out table, reused, entries past the returned count are stale
+    @return number, how many buckets, out holds 3 times this many numbers
+---]]
+function surfacePoints.FilledBuckets( mins, maxs, out )
+    local n = 0
+    for bx = math_floor( mins.x / bucketSize ), math_floor( maxs.x / bucketSize ) do
+        for by = math_floor( mins.y / bucketSize ), math_floor( maxs.y / bucketSize ) do
+            for bz = math_floor( mins.z / bucketSize ), math_floor( maxs.z / bucketSize ) do
+                local key = bucketKey( bx, by, bz )
+                if not buckets[key] and not heldBuckets[key] then continue end
+                out[n + 1] = bx * bucketSize
+                out[n + 2] = by * bucketSize
+                out[n + 3] = bz * bucketSize
+                n = n + 3
+
+            end
+        end
+    end
+    return n / 3
 
 end
 
