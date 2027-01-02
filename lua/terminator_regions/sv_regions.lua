@@ -14,7 +14,7 @@ terminator_Extras = terminator_Extras or {}
 -- kind.chunks[key] -- what's built, whatever build put on it
 --
 -- nothing here knows what's in a chunk, regions, crossings, what they cost, that's all the kind's
--- Building makes the chunks, Searching is A* over whatever a kind steps between, Drawing is for a kind's debug view
+-- Building makes the chunks, Forgetting drops the ones nobody uses, Searching is A* over whatever a kind steps between, Drawing is for a kind's debug view
 local regions = terminator_Extras.regions or {}
 terminator_Extras.regions = regions
 
@@ -23,6 +23,7 @@ local thinking = terminator_Extras.bigVehicleThinking
 
 local cfg = terminator_Extras.TuningTable( regions, "Cfg", {
     buildSecondsPerTick = 0.002, -- every kind shares it, at most, see thinking.BuildShare
+    slowShare = 0.1, -- of that, for chunks nobody's waiting on, see isSlow in regions.Register
     -- a chunk that changed is built again once it's stopped changing this long
     -- props tumbling and a wall coming down change it over and over, every rebuild in between was thrown away
     settleSeconds = 0.5,
@@ -36,8 +37,14 @@ local cfg = terminator_Extras.TuningTable( regions, "Cfg", {
 
 -- built chunks outlive autorefresh, they're expensive
 -- [name] = what Register was given, plus chunks = { [key] = chunk }, queue = { key, ... }, see regions.SortNearest, queued = { [key] = true }
--- settling = { [key] = when it's ready }, and building = { key, chunk, thread }
+-- slowQueue, like queue, the ones that can wait, settling = { [key] = when it's ready }, and building = { key, chunk, thread, isSlow }
 regions.kinds = regions.kinds or {}
+-- saved over, the builder runs again before each kind's file has registered it again
+for _, kind in pairs( regions.kinds ) do
+    kind.slowQueue = kind.slowQueue or {}
+    kind.slowSecondsLeft = kind.slowSecondsLeft or 0
+
+end
 
 local math_floor = math.floor
 
@@ -112,41 +119,19 @@ end
     a chunk's read as it was until its new one goes in
 --------------------------------------]]
 
--- SortNearest's own, refilled every call
+-- the sorts' own, refilled every call
 local sortSpots = {} -- x, y, z for each consumer
 local sortKeys = {} -- the queue as it was
-local sortRanks = {} -- how far each is, and where it was in the queue, as one number
+local sortRanks = {} -- each one's rank, and where it was in the queue, as one number
 local rankSpan = 1048576 -- past any queue's length, a squared distance times this still fits a number exactly
 
---[[---
-    regions.SortNearest
-    @desc Sorts a queue of chunks, nearest to any consumer first.
-        Oldest first, a strider walked off faster than its chunks got built, they filled in where it used to be.
-    @param queue table, chunk keys, sorted in place
-    @param centreOf function( key ), returns x, y, z
-    @param consumers table, a list of Vectors, where chunks are needed. Empty, the queue's left as it was.
----]]
-function regions.SortNearest( queue, centreOf, consumers )
+-- lowest rankOf( key ) first, 0 up to a squared distance across the map
+local function sortByRank( queue, rankOf )
     local count = #queue
-    if count < 2 or #consumers == 0 then return end
-
-    local spotCount = #consumers * 3
-    for i, pos in ipairs( consumers ) do
-        local k = ( i - 1 ) * 3
-        sortSpots[k + 1], sortSpots[k + 2], sortSpots[k + 3] = pos:Unpack()
-
-    end
     for i = 1, count do
         local key = queue[i]
-        local x, y, z = centreOf( key )
-        local best = math.huge
-        for k = 1, spotCount, 3 do
-            local dx, dy, dz = sortSpots[k] - x, sortSpots[k + 1] - y, sortSpots[k + 2] - z
-            best = math.min( best, dx * dx + dy * dy + dz * dz )
-
-        end
         sortKeys[i] = key
-        sortRanks[i] = math_floor( best ) * rankSpan + i
+        sortRanks[i] = math_floor( rankOf( key ) ) * rankSpan + i
 
     end
     for i = count + 1, #sortRanks do
@@ -159,11 +144,67 @@ function regions.SortNearest( queue, centreOf, consumers )
     for i = 1, count do queue[i] = sortKeys[sortRanks[i] % rankSpan] end
 
 end
-regions.SortNearest = timing.Wrap( "regions sort queue", regions.SortNearest )
+sortByRank = timing.Wrap( "regions sort queue", sortByRank )
+
+--[[---
+    regions.SortNearest
+    @desc Sorts a queue of chunks, nearest to any consumer first.
+        Oldest first, a strider walked off faster than its chunks got built, they filled in where it used to be.
+    @param queue table, chunk keys, sorted in place
+    @param centreOf function( key ), returns x, y, z
+    @param consumers table, a list of Vectors, where chunks are needed. Empty, the queue's left as it was.
+---]]
+function regions.SortNearest( queue, centreOf, consumers )
+    if #queue < 2 or #consumers == 0 then return end
+
+    local spotCount = #consumers * 3
+    for i, pos in ipairs( consumers ) do
+        local k = ( i - 1 ) * 3
+        sortSpots[k + 1], sortSpots[k + 2], sortSpots[k + 3] = pos:Unpack()
+
+    end
+    sortByRank( queue, function( key )
+        local x, y, z = centreOf( key )
+        local best = math.huge
+        for k = 1, spotCount, 3 do
+            local dx, dy, dz = sortSpots[k] - x, sortSpots[k + 1] - y, sortSpots[k + 2] - z
+            best = math.min( best, dx * dx + dy * dy + dz * dz )
+
+        end
+        return best
+
+    end )
+end
+
+-- someone can be waiting on one that wasn't when it was queued, or not any more
+local function splitQueues( kind )
+    local isSlow = kind.isSlow
+    if not isSlow then return end
+
+    local queue = {}
+    local slowQueue = {}
+    for _, from in ipairs( { kind.queue, kind.slowQueue } ) do
+        for _, key in ipairs( from ) do
+            local to = isSlow( kind, key ) and slowQueue or queue
+            to[#to + 1] = key
+
+        end
+    end
+    kind.queue = queue
+    kind.slowQueue = slowQueue
+
+end
 
 local function sortQueue( kind )
-    if not kind.consumers or CurTime() < kind.nextSort then return end
+    if CurTime() < kind.nextSort then return end
     kind.nextSort = CurTime() + cfg.sortSeconds
+    splitQueues( kind )
+    if kind.rank then
+        sortByRank( kind.queue, function( key ) return kind.rank( kind, key ) end )
+        return
+
+    end
+    if not kind.consumers then return end
 
     local size = kind.chunkSize
     regions.SortNearest( kind.queue, function( key )
@@ -177,7 +218,8 @@ end
 local function queueBuild( kind, key )
     if kind.queued[key] then return end
     kind.queued[key] = true
-    kind.queue[#kind.queue + 1] = key
+    local queue = kind.isSlow and kind.isSlow( kind, key ) and kind.slowQueue or kind.queue
+    queue[#queue + 1] = key
 
 end
 
@@ -239,6 +281,7 @@ function regions.Forget( kind )
     kind.building = nil
     table.Empty( kind.chunks )
     table.Empty( kind.queue )
+    table.Empty( kind.slowQueue )
     table.Empty( kind.queued )
     table.Empty( kind.settling )
 
@@ -267,8 +310,9 @@ end
 
 -- the next chunk to build, skipping any that can't be any more
 local function nextJob( kind )
-    while #kind.queue > 0 do
-        local key = table.remove( kind.queue, 1 )
+    while #kind.queue > 0 or #kind.slowQueue > 0 do
+        local isSlow = #kind.queue <= 0
+        local key = table.remove( isSlow and kind.slowQueue or kind.queue, 1 )
         kind.queued[key] = nil
         local level = kind.levelFor( kind, key )
         if not level then continue end
@@ -289,6 +333,7 @@ local function nextJob( kind )
             key = key,
             chunk = chunk,
             thread = coroutine.create( kind.build ),
+            isSlow = isSlow,
         }
 
     end
@@ -331,6 +376,14 @@ local function buildSome( kind )
 
 end
 
+-- whether what the kind would do next can wait, a slow one that's part way is rushed when someone's waiting behind it
+local function isSlowNow( kind )
+    if #kind.queue > 0 then return false end
+    local job = kind.building
+    return not job or job.isSlow
+
+end
+
 local busy = {} -- the kinds with something to build, refilled every tick
 local turn = 0 -- carries on over ticks, or the first kind would always go first
 
@@ -339,16 +392,30 @@ local buildTick = timing.Wrap( "regions build", function()
     for _, kind in pairs( regions.kinds ) do
         queueSettled( kind )
         -- what it's started is finished, wanted or not
-        if kind.building or ( #kind.queue > 0 and kind.isWanted( kind ) ) then busy[#busy + 1] = kind end
+        if kind.building or ( #kind.queue + #kind.slowQueue > 0 and kind.isWanted( kind ) ) then busy[#busy + 1] = kind end
 
     end
     if #busy == 0 then return end
-    for _, kind in ipairs( busy ) do sortQueue( kind ) end
+    local buildSeconds = cfg.buildSecondsPerTick * thinking.BuildShare()
+    local slowSeconds = buildSeconds * cfg.slowShare
+    for _, kind in ipairs( busy ) do
+        sortQueue( kind )
+        -- one step can take longer than a tick's worth, it sits out the next few then
+        kind.slowSecondsLeft = math.min( kind.slowSecondsLeft + slowSeconds, slowSeconds )
 
-    local giveUpAt = SysTime() + cfg.buildSecondsPerTick * thinking.BuildShare()
-    while #busy > 0 and SysTime() < giveUpAt do
+    end
+
+    local now = SysTime()
+    local giveUpAt = now + buildSeconds
+    while #busy > 0 and now < giveUpAt do
         turn = turn % #busy + 1
-        if not buildSome( busy[turn] ) then table.remove( busy, turn ) end
+        local kind = busy[turn]
+        local isSlow = isSlowNow( kind )
+        local startedAt = now
+        local didSome = ( not isSlow or kind.slowSecondsLeft > 0 ) and buildSome( kind )
+        now = SysTime()
+        if isSlow then kind.slowSecondsLeft = kind.slowSecondsLeft - ( now - startedAt ) end
+        if not didSome then table.remove( busy, turn ) end
 
     end
 end )
@@ -367,6 +434,8 @@ hook.Add( "Tick", "terminator_regions_build", buildTick )
             Returns a function that puts it in with the chunks already built, everything that changes one of those goes in there.
         consumers, function( kind ), optional, returns a list of Vectors, where chunks are needed, the nearest to one is built first.
             Without it they're built oldest first.
+        rank, function( kind, key ), optional, in place of consumers, the lowest is built first. 0 or more.
+        isSlow, function( kind, key ), optional, whether nobody's waiting on it. Those are built after the rest, at cfg.slowShare the speed.
     @return table, the kind
 ---]]
 function regions.Register( name, def )
@@ -378,10 +447,12 @@ function regions.Register( name, def )
             queue = {},
             queued = {},
             settling = {},
+            slowQueue = {},
+            slowSecondsLeft = 0,
         }
         regions.kinds[name] = kind
         -- still queued when the timing report's printed, draining or not
-        timing.CountOut( name .. " chunks queued", function() return #kind.queue end )
+        timing.CountOut( name .. " chunks queued", function() return #kind.queue + #kind.slowQueue end )
         timing.CountOut( name .. " chunks built", function() return table.Count( kind.chunks ) end )
 
     end
@@ -397,9 +468,90 @@ function regions.Register( name, def )
     kind.levelFor = def.levelFor
     kind.build = def.build
     kind.consumers = def.consumers
+    kind.rank = def.rank
+    kind.isSlow = def.isSlow
     kind.nextSort = 0
     return kind
 
+end
+
+--[[------------------------------------
+    Forgetting
+    what nobody's used in a while is dropped, a chunk a tick, a map's worth is a lot of memory
+    3 striders had 150 MB of ground after an hour or two, most of it nowhere near them
+--------------------------------------]]
+
+--[[---
+    regions.ForgetUnused
+    @desc Looks for chunks nobody's used every 10 seconds, and has them dropped. The chunks can be anyone's, they don't have to be a kind's.
+        regions.ForgetUnused( "crawler_forget", {
+            built = kind.chunks,
+            usedAt = crawler.usedAt, -- set usedAt[key] = CurTime() when it's used
+            cfg = crawlerCfg, -- with a forgetAfter, in seconds
+            forget = function( key ) regions.Remove( kind, key ) end,
+        } )
+    @param name string, called again with the same one, it's replaced
+    @param def table
+        built, table, [key] = anything, every chunk there is.
+        usedAt, table, [key] = CurTime() it was last used. One that's not in there counts as used when it's first seen.
+        cfg, table, read live, forgetAfter, and nearDistance if there's spots.
+        forget, function( key ), drop it, and everything kept about it.
+        spots, function(), optional, a list of Vectors, chunks within cfg.nearDistance of one are being used.
+        centreOf, function( key ), x, y, z, only needed with spots.
+        isOn, function(), optional, nothing's looked for while it's false.
+        allInUse, function(), optional, every chunk counts as used while it's true.
+        isBusy, function( key ), optional, it can't be dropped right now, eg it's being built. It's found again next time.
+---]]
+function regions.ForgetUnused( name, def )
+    local built = def.built
+    local usedAt = def.usedAt
+    local unusedCfg = def.cfg
+    local unused = {} -- keys to drop, one a tick, found again every pass
+
+    local function isNear( key, spots )
+        if #spots <= 0 then return false end
+        local x, y, z = def.centreOf( key )
+        local nearSqr = unusedCfg.nearDistance ^ 2
+        for _, pos in ipairs( spots ) do
+            if ( pos.x - x ) ^ 2 + ( pos.y - y ) ^ 2 + ( pos.z - z ) ^ 2 < nearSqr then return true end
+
+        end
+        return false
+
+    end
+
+    timer.Create( name, 10, 0, function()
+        if def.isOn and not def.isOn() then return end
+
+        table.Empty( unused )
+        local now = CurTime()
+        local allInUse = def.allInUse and def.allInUse()
+        local spots = def.spots and def.spots() or {}
+        for key in pairs( built ) do
+            if usedAt[key] == nil or allInUse or isNear( key, spots ) then
+                usedAt[key] = now
+
+            elseif now - usedAt[key] >= unusedCfg.forgetAfter then
+                unused[#unused + 1] = key
+
+            end
+        end
+    end )
+
+    local forgetOne = timing.Wrap( "regions forget unused", function()
+        local key = table.remove( unused )
+        if def.allInUse and def.allInUse() then return end
+        -- it can have been used since it was found
+        local lastUsed = usedAt[key]
+        if not lastUsed or CurTime() - lastUsed < unusedCfg.forgetAfter then return end
+        if def.isBusy and def.isBusy( key ) then return end
+        def.forget( key )
+
+    end )
+    hook.Add( "Tick", name, function()
+        if #unused > 0 then forgetOne() end
+
+    end )
 end
 
 --[[------------------------------------

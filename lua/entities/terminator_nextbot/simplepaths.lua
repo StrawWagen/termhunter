@@ -239,7 +239,7 @@ end
 
 -- portals only change when the navmesh does, and bots chasing the same player cross the same edges
 -- [inset][from id][to id] = portal, shared by every bot, read only
--- wiped whole when connections change, and every minute so edges nobody crosses don't pile up, same as pathoverrides' adjacency cache
+-- wiped whole when connections change, and every minute so edges nobody crosses don't pile up
 local portalCacheLifetime = 60
 local portalCache
 local portalCacheMadeAt = -math.huge

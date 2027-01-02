@@ -35,8 +35,8 @@ term_debugtasks 0/1 "Debug terminator tasks? Also enables a task history dump on
 term_debug_deprecated 0/1 "Throw a non-halting error, with its stack, every time a bot uses something deprecated?"
 term_debug_movealongpath 0/1 "Draw terminators' path following, gap checks, jumps, obstacle avoiding. Needs developer 1"
 term_debug_ptwbutw 0/1 "Draw every PosThatWillBringUsTowards search, the likely ways round, the random samples, and what it picked. Needs developer 1"
-term_navregions 0/1 "Split the navmesh into regions while there's bots, so their paths search less of it?"
-term_debug_navregions 0/1 "Draw the navmesh regions near you, and the ways out of the ones you're looking at? Needs developer 1"
+term_debug_navregions 0/1 "Draw the navmesh regions near you, and the ways out of the ones you're looking at, and print how building them's going? Drawing needs developer 1"
+term_rebuildnavregions "Forget everything that's been worked out from the navmesh, the regions, and what's next to what. It's worked out again as bots need it"
 
 Perf debugging, finds laggy code running before the found yields. Each prints its report when turned off.
 term_debug_overbudgetyields 0/1 "Prints the yields whose work took a bot over its tick budget"
@@ -1366,11 +1366,13 @@ Something changed, or no `areasFoundAt`? It does a real `IsValid`.
 2. Keeping the areas for later? Keep `areasFoundAt` with them.
 3. Areas made by `navmesh.CreateNavArea`, removed by `:Remove()`, and so on, are seen from any addon.  
    Editing with `nav_edit 1` turns the fast path off.  
-   The one thing it misses is `nav_generate` or `nav_load` typed into console with `nav_edit 0`.
+   The one thing it misses is `nav_generate` or `nav_load` typed into console with `nav_edit 0`. Run `term_rebuildnavregions` after those.
 4. `terminator_Extras.NavAreasChangedSince( time )` and `NavConnectionsChangedSince( time )` are there for caches of your own.  
    See [terminator_navchanges.lua](lua/autorun/server/terminator_navchanges.lua).
-5. `hook.Add( "terminator_navmesh_changed", "me", function( pos ) end )` says where it changed, `nil` when it's the whole navmesh.  
+5. `hook.Add( "terminator_navmesh_changed", "me", function( pos, areaId ) end )` says where it changed, and the area. Both are `nil` when it's the whole navmesh.  
    It runs for every edit, and patchers make hundreds at once, so only note the spot down in there.
+6. Looping over an area's neighbours a lot? `terminator_Extras.SharedAdjacentDatas( area )` keeps them, asking the engine costs about 64µs on that navmesh.  
+   Every bot shares the list, so don't change it. See [navsearch.lua](lua/entities/terminator_nextbot/navsearch.lua).
 
 
 ## Implimenting a custom brain

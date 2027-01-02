@@ -118,7 +118,11 @@ Each of these sounded right, and the code says no. Don't bring them back without
 | One shared helper for everything that expires | Keys, scope and tiers all differ. Two lines of `{ [key] = expires }` each beats wiring. |
 | One phase runner for all the types | Ladders and swimming share nothing past landing. |
 | One "where am I" in place of `m_NavArea` and `GetTrueCurrentNavArea` | Different questions. A bot on a prop builds from where it last stood, not the nearest floor. |
-| `consumers` for the navmesh, cubes near bots built first | Bots get no corridor till it's all built, the order changes nothing. |
+| Navmesh cubes built round each bot | 8 to 10 of 20 far paths got there, today gets 7. It's the way between the bot and its goal that has to be there, see below. |
+| A guess at what unbuilt ground costs, so a corridor can go through it | Worse than sticking to built ways, in both ovals. |
+| No corridors till the whole navmesh's cut up | 6.5 seconds of work on gm_fork, in 2ms slices, minutes with bots out. What's on their way goes first now. |
+| Dropping cubes no corridor's looked at in 5 minutes, with bots out | The rest of the map fills in slowly, they'd be dropped and built over and over. |
+| Every area's outline indexed up front, for the neighbour lists | 0.6 seconds of work before the first cube, and every edit has to keep it right. |
 | `PathPause` while the strider plants for its cannon | It only stops the clock, the body walks on. `strider.StandStill` stops asking the follower, that starts the clock over by itself. |
 | The build throttle and the fail cooldown as one wait | A goal that moved skips the cooldown, not the throttle. |
 | `term_LastApproachPos` and `plan.approachPos` as one | `PathWalk` approaches avoid spots and takeoffs, not only what the follower picked. |
@@ -163,3 +167,19 @@ Flanks at 1024 were 11619 against 204283, 2% more.
 - Paths cost 1 to 8% more, and 21% on one.
 - Picking the corridor is most of the time now, 334ms of it, up to 164ms for one.
 - The spot nothing could get to took 190ms to find no way through.
+
+**How much has to be built, at 512, 20 far paths, a snail, 30000.** Cubes that weren't meant to be built were left out. There's 4753 in all.
+An oval's every cube where going through it makes the trip at most this much longer. Thin is a tenth plus 1000, fat is three tenths plus 1500.
+
+| Built | Got there | Checked | Cubes |
+|---|---|---|---|
+| None, today | 7 | 23690 | 0 |
+| All of it | 18 | 8455 | 4753 |
+| 3000 round the bot | 8 | 22695 | 131 |
+| 3000 round both ends | 8 | 22489 | 258 |
+| Thin oval | 15 | 11915 | 729 |
+| Fat oval, what we use | 18 | 8258 | 1369 |
+| Thin oval, guessing what's unbuilt | 9 | 19246 | 729 |
+| Fat oval, guessing what's unbuilt | 16 | 10406 | 1369 |
+
+**What a cube cost to build.** 604us now. Before the neighbour lists were shared out it was 1374us, 15 areas a cube. 67% was `GetAdjacentAreaDistances`, 62us an area, and 20% `FindInBox`.

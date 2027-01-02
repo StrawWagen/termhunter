@@ -295,6 +295,8 @@ elseif SERVER then
     include( "taskoverride.lua" )
     -- motion, interacting with stuff that blocks motion
     include( "motionoverrides.lua" )
+    -- what's next to what on the navmesh, everything below searches it
+    include( "navsearch.lua" )
     -- pathing, flanking support
     include( "pathoverrides.lua" )
     -- GotoPosSimple, but around pits, uses pathoverrides' A*

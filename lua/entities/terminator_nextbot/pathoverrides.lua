@@ -1013,6 +1013,7 @@ local function AreaOrLadderGetCenter( areaOrLadder )
 end
 
 local tableAdd = terminator_Extras.tableAdd
+local sharedAdjacentDatas = terminator_Extras.SharedAdjacentDatas -- see navsearch.lua
 local inf = math.huge
 local ipairs = ipairs
 local isnumber = isnumber
@@ -1148,27 +1149,16 @@ end
 
 -- helper func for findValidNavResult
 local function AreaOrLadderGetAdjacentAreas( areaOrLadder, blockLadders )
-    local adjacents = {}
-    if not areaOrLadder then return adjacents end
+    if not areaOrLadder then return {} end
     if areaOrLadder.GetTop then -- is ladder
-        if blockLadders then return adjacents end
-        table_insert( adjacents, ladMeta.GetBottomArea( areaOrLadder ) )
-        table_insert( adjacents, ladMeta.GetTopForwardArea( areaOrLadder ) )
-        table_insert( adjacents, ladMeta.GetTopBehindArea( areaOrLadder ) )
-        table_insert( adjacents, ladMeta.GetTopRightArea( areaOrLadder ) )
-        table_insert( adjacents, ladMeta.GetTopLeftArea( areaOrLadder ) )
-
-    else
-        if blockLadders then
-            adjacents = navMeta.GetAdjacentAreas( areaOrLadder )
-
-        else
-            adjacents = navMeta.GetAdjacentAreas( areaOrLadder )
-            tableAdd( adjacents, navMeta.GetLadders( areaOrLadder ) )
-
-        end
+        if blockLadders then return {} end
+        return terminator_Extras.LadderAreas( areaOrLadder )
 
     end
+
+    local adjacents = {}
+    for _, data in ipairs( sharedAdjacentDatas( areaOrLadder, false ) ) do adjacents[#adjacents + 1] = data.area end
+    if not blockLadders then tableAdd( adjacents, navMeta.GetLadders( areaOrLadder ) ) end
     return adjacents
 
 end
@@ -1229,6 +1219,7 @@ function terminator_Extras.FindValidNavResult( params )
     local negScores = { [curId] = -1 }
     local opCount = 0
     local isLadder = {}
+    local areasById = { [curId] = cur } -- getting one back from its id costs as much as IsValid
 
     if cur.GetTop then
         isLadder[curId] = true
@@ -1244,7 +1235,9 @@ function terminator_Extras.FindValidNavResult( params )
         local bestScore = scores[areaId]
         addTo( areaId, closedSequential, closed, closedPositions )
 
-        local area = getNavAreaOrLadderById( areaId )
+        -- fastAreaIsValid doesn't notice a ladder going, so those are still looked up
+        local area = areasById[areaId]
+        if isLadder[areaId] then area = getNavAreaOrLadderById( areaId ) end
 
         opCount = opCount + 1
         if yieldable then
@@ -1322,6 +1315,7 @@ function terminator_Extras.FindValidNavResult( params )
                 local distance = myDist + adjDist
 
                 distances[adjID] = distance
+                areasById[adjID] = adjArea
                 scores[adjID] = theScore
                 negScores[adjID] = -theScore
 
@@ -1363,81 +1357,6 @@ function ENT:findValidNavResult( data, start, radius, scoreFunc, noMoreOptionsMi
         yieldPerAdjacent = myTbl.IsFodder,
 
     } )
-end
-
--- try to replicate default path:Compute behaviour
-local function buildAdjacentDatas( area, canUseLadders )
-    local areaDatas = navMeta.GetAdjacentAreaDistances( area )
-
-    if not canUseLadders then return areaDatas end
-
-    local ladders = navMeta.GetLadders( area )
-    if #ladders > 0 then
-        for _, ladder in ipairs( ladders ) do
-            local ladderAlreadyDone = { [GetID( area )] = true }
-            local ladderAdjacents = AreaOrLadderGetAdjacentAreas( ladder )
-            for _, ladderAdj in ipairs( ladderAdjacents ) do
-                local ladderAdjID = GetID( ladderAdj )
-                if ladderAlreadyDone[ladderAdjID] then continue end
-
-                -- an area we can walk to as well gets two entries, walking there and the ladder are priced apart
-                areaDatas[#areaDatas + 1] = {
-                    area = ladderAdj,
-                    dist = ladder:GetLength(),
-                    ladder = ladder,
-                    --dir shouldnt need this
-                }
-                ladderAlreadyDone[ladderAdjID] = true
-
-            end
-        end
-    end
-
-    return areaDatas
-end
-
--- the engine's neighbour lists cost hundreds of us each on big navmeshes, but only change when the navmesh does
--- one cache per ladder setting, keyed by area id
--- wiped whole when connections change, and every minute so areas bots stopped visiting don't pile up
-local tableCopySimple = terminator_Extras.tableCopySimple
-local NavConnectionsChangedSince = terminator_Extras.NavConnectionsChangedSince
-local adjacentCacheLifetime = 60
-local adjacentCaches
-local adjacentCachesMadeAt = -math.huge
-
--- the cached list itself, every bot shares it. read only, entries and all
-local function sharedAdjacentDatas( area, canUseLadders )
-    local now = SysTime()
-    if now - adjacentCachesMadeAt > adjacentCacheLifetime or NavConnectionsChangedSince( adjacentCachesMadeAt ) then
-        adjacentCaches = { [true] = {}, [false] = {} }
-        adjacentCachesMadeAt = now
-
-    end
-
-    canUseLadders = canUseLadders and true or false
-    local cache = adjacentCaches[canUseLadders]
-    local id = GetID( area )
-    local datas = cache[id]
-    if not datas then
-        datas = buildAdjacentDatas( area, canUseLadders )
-        cache[id] = datas
-
-    end
-    return datas
-
-end
--- { area, dist, dir } per neighbour, see CNavArea:GetAdjacentAreaDistances. read only
--- ladders are { area, dist, ladder }, an area can be in here twice, on foot and by ladder
-terminator_Extras.SharedAdjacentDatas = sharedAdjacentDatas
-
-hook.Add( "terminator_nextbot_noterms_exist", "clear_adjacentcaches", function()
-    adjacentCaches = nil
-    adjacentCachesMadeAt = -math.huge
-
-end )
-
-local function adjacentAreasSkippingLadders( area, canUseLadders )
-    return tableCopySimple( sharedAdjacentDatas( area, canUseLadders ) ) -- the entries inside are still shared, read only
 end
 
 -- return "path" of navareas that get us where we're going
@@ -1690,7 +1609,11 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
         end
 
 
-        local adjacentDatas = adjacentAreasSkippingLadders( bestArea, locoData.canUseLadders )
+        local adjacentDatas, askedEngine = sharedAdjacentDatas( bestArea, locoData.canUseLadders )
+        if searchStats and askedEngine then
+            searchStats.listsMade = searchStats.listsMade + 1
+
+        end
 
         for _, neighborDat in ipairs( adjacentDatas ) do
             currExtent = currExtent + 1
@@ -1728,7 +1651,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
 
             end
 
-            local goodRetrace = wasTackled and ourCameFromId ~= neighborsId and neighborsCostSoFar <= costsSoFar[neighborsId]
+            local goodRetrace = wasTackled and ourCameFromId ~= neighborsId and neighborsCostSoFar < costsSoFar[neighborsId] -- only cheaper, going over ties again snowballs on even ground
 
             if wasTackled and not goodRetrace then
                 coroutine_yield( terminator_Extras.BOT_COROUTINE_RESULTS.PATHING )
@@ -1817,7 +1740,9 @@ end
 -- out of those inside the corridor, it takes its partial path, same as it would outside
 local function astarInRegions( me, myTbl, startArea, goal, goalArea )
     local locoData = buildLocoData( me, myTbl )
+    pathProfiler.Step( myTbl, "pickingRegions" )
     local corridor, regionsStatus = navRegions.Corridor( me, locoData, startArea, goalArea )
+    pathProfiler.Step( myTbl, "a-Staring" )
     if corridor then
         local generator = navRegions.KeepInside( corridor, myTbl.NavMeshPathCostGenerator )
         local newGoalArea, areaCorridor, wasGood, debugMsg, _, checked = Astar( me, myTbl, startArea, goal, goalArea, generator, locoData )
@@ -1838,8 +1763,6 @@ end
 local function AstarCompute( path, me, myTbl, goal, goalArea )
     local startArea = myTbl.GetCurrentNavArea( me )
     --debugoverlay.Line( startArea:GetCenter(), goal, 5, Color( 0, 255, 0 ), true )
-
-    pathProfiler.Step( myTbl, "a-Staring" )
 
     local start = SysTime()
     local newGoalArea, areaCorridor, wasGood, debugMsg = astarInRegions( me, myTbl, startArea, goal, goalArea )

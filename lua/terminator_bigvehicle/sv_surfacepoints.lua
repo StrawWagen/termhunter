@@ -953,6 +953,7 @@ end
     one body out kept everywhere any of them had ever been
     asked for again, it's built again, like it never was
     with nobody out at all it's Forgetting's
+    finding them and dropping them is regions.ForgetUnused, the navmesh's regions go the same way
 --------------------------------------]]
 
 --[[---
@@ -970,36 +971,6 @@ function surfacePoints.KeepAround( mins, maxs )
                 if worldIn[key] then usedAt[key] = now end
 
             end
-        end
-    end
-end
-
-local unused = {} -- chunk keys to drop, one a tick, found again every pass
-
--- every chunk with surface points in, worldIn has them all, near a body it's used, one it's never heard of starts now
-local function findUnused()
-    table.Empty( unused )
-    local now = CurTime()
-    -- only bodies, the routes' dead ends are consumers by name, and ask for just what they need
-    local spots = {}
-    for who, consumer in pairs( consumers ) do
-        if isentity( who ) and now < consumer.till then spots[#spots + 1] = consumer.pos end
-
-    end
-    local nearSqr = unusedCfg.nearDistance ^ 2
-    for key in pairs( worldIn ) do
-        local x, y, z = chunkCentre( key )
-        local used = usedAt[key] == nil
-        for _, pos in ipairs( spots ) do
-            if ( pos.x - x ) ^ 2 + ( pos.y - y ) ^ 2 + ( pos.z - z ) ^ 2 < nearSqr then used = true end
-
-        end
-        if used then
-            usedAt[key] = now
-
-        elseif now - usedAt[key] >= unusedCfg.forgetAfter then
-            unused[#unused + 1] = key
-
         end
     end
 end
@@ -1058,30 +1029,33 @@ local function forgetChunk( key )
 
 end
 
--- asked for again since it was found, or its lines are going in right now
-local function stillUnused( key )
-    local last = usedAt[key]
-    if not last or CurTime() - last < unusedCfg.forgetAfter then return false end
-    if building and building.key == key then return false end
-    return chunks[key] ~= "queued" and coarse[key] ~= "queued"
+-- only bodies, the routes' dead ends are consumers by name, and ask for just what they need
+local function bodySpots()
+    local now = CurTime()
+    local spots = {}
+    for who, consumer in pairs( consumers ) do
+        if isentity( who ) and now < consumer.till then spots[#spots + 1] = consumer.pos end
+
+    end
+    return spots
 
 end
 
-timer.Create( "terminator_bigvehicle_surfacepoints_forgetunused", 10, 0, function()
-    if surfacePoints.Wanted() then findUnused() end
+regions.ForgetUnused( "terminator_bigvehicle_surfacepoints_forgetunused", {
+    built = worldIn, -- every chunk with surface points in is in there
+    usedAt = usedAt,
+    cfg = unusedCfg,
+    forget = forgetChunk,
+    spots = bodySpots,
+    centreOf = chunkCentre,
+    isOn = surfacePoints.Wanted,
+    isBusy = function( key )
+        if surfacePoints.thinning then return true end -- it's part way through the same buckets
+        if building and building.key == key then return true end
+        return chunks[key] == "queued" or coarse[key] == "queued"
 
-end )
-
-local forgetTick = timing.Wrap( "surface points forget unused", function()
-    if surfacePoints.thinning then return end -- it's part way through the same buckets
-    local key = table.remove( unused )
-    if key and stillUnused( key ) then forgetChunk( key ) end
-
-end )
-hook.Add( "Tick", "terminator_bigvehicle_forgetunused", function()
-    if #unused > 0 then forgetTick() end
-
-end )
+    end,
+} )
 
 local nextSort = 0
 

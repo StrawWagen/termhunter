@@ -5,9 +5,10 @@
 -- if corridor then generator = navRegions.KeepInside( corridor, generator ) end -- and A* as usual
 --
 -- a corridor isn't a promise, a locked door can still be in the way. A* failing inside one has to search without it
--- bots path with these with term_navregions 1, see astarInRegions in pathoverrides.lua
+-- bots path with these, see astarInRegions in pathoverrides.lua
 --
--- Building cuts up a cube of navmesh, Crossings are the ways between regions, The corridor walks them
+-- Trips say which cubes of navmesh to build first, the ones between a bot and where it's going, the rest fill in slowly
+-- Building cuts up a cube, Crossings are the ways between regions, The corridor walks them
 -- the cubes, the builder and the search are terminator_regions/sv_regions.lua's
 terminator_Extras.navRegions = terminator_Extras.navRegions or {}
 local navRegions = terminator_Extras.navRegions
@@ -17,11 +18,16 @@ local timing = terminator_Extras.bigVehicleTiming
 
 local cfg = terminator_Extras.TuningTable( navRegions, "Cfg", {
     regionSize = 512, -- at 1024 the worst searches on gm_fork checked 10 times as much
-    wakesPerTick = 1000, -- areas looked at a tick, to find which cubes have navmesh in them
+    tripSeconds = 30, -- a bot's cubes are built first for this long after it last built a path
+    -- a trip's cubes are in an oval round it, going through one is at most this much longer than straight there
+    -- on gm_fork, 20 far paths got as far with these as with the whole map built, and that was 29% of it
+    -- 1.1 and 1000 was 15%, but 3 of them didn't get there
+    ovalStretch = 1.3, -- times as far
+    ovalExtra = 1500, -- plus this, or a short trip gets no room to go round anything
+    forgetAfter = 300, -- seconds since the last bot went, then they go one a tick
 } )
 
-local enabledVar = CreateConVar( "term_navregions", 0, FCVAR_NONE, "Split the navmesh into regions while there's bots, so their paths search less of it?", 0, 1 )
-local debugVar = CreateConVar( "term_debug_navregions", 0, FCVAR_NONE, "Draw the navmesh regions near you, and the ways out of the ones you're looking at? Needs developer 1", 0, 1 )
+local debugVar = CreateConVar( "term_debug_navregions", 0, FCVAR_NONE, "Draw the navmesh regions near you, and the ways out of the ones you're looking at, and print how building them's going? Drawing needs developer 1", 0, 1 )
 
 local entMeta = FindMetaTable( "Entity" )
 local navMeta = FindMetaTable( "CNavArea" )
@@ -34,9 +40,132 @@ local SysTime = SysTime
 navRegions.regionOf = navRegions.regionOf or {}
 -- [chunk key] = { [chunk key] = true }, which chunks have exits into it
 navRegions.leadsInto = navRegions.leadsInto or {}
+navRegions.usedAt = navRegions.usedAt or {} -- [chunk key] = CurTime() there was last a bot out, see regions.ForgetUnused
+-- [bot] = where it's going, see Trips
+navRegions.trips = navRegions.trips or {}
 
 local regionOf = navRegions.regionOf
 local leadsInto = navRegions.leadsInto
+local usedAt = navRegions.usedAt
+local trips = navRegions.trips
+
+local function keyAt( kind, pos )
+    return regions.ChunkKey( regions.ChunkAt( kind, pos ) )
+
+end
+
+--[[------------------------------------
+    Trips
+    each bot's own, from where it is to where it's going, noted whenever it asks for a corridor
+    the cubes round a bot aren't worth much, it's the whole way there being built that makes a corridor
+--------------------------------------]]
+
+local ovals = {} -- every live trip's, ones between the same two cubes are only in here once
+local ovalsWorkedOutAt = -math.huge
+
+local function workOutOvals()
+    ovalsWorkedOutAt = CurTime()
+    ovals = {}
+    local seen = {}
+    for bot, trip in pairs( trips ) do
+        if CurTime() > trip.till then
+            trips[bot] = nil
+            continue
+
+        end
+        local name = trip.fromKey .. " " .. trip.toKey
+        if seen[name] then continue end
+        seen[name] = true
+        ovals[#ovals + 1] = trip.oval
+
+    end
+end
+
+local function liveOvals()
+    if CurTime() - ovalsWorkedOutAt > 1 then workOutOvals() end
+    return ovals
+
+end
+
+local function makeOval( from, to )
+    local direct = from:Distance( to )
+    local fromX, fromY, fromZ = from:Unpack()
+    local toX, toY, toZ = to:Unpack()
+    return {
+        fromX = fromX,
+        fromY = fromY,
+        fromZ = fromZ,
+        toX = toX,
+        toY = toY,
+        toZ = toZ,
+        direct = direct,
+        most = direct * ( cfg.ovalStretch - 1 ) + cfg.ovalExtra,
+    }
+end
+
+-- how much longer a trip gets by going through the middle of a cube, nil when that's outside its oval
+local function detourThrough( oval, key )
+    local size = cfg.regionSize
+    local cx, cy, cz = regions.ChunkCoords( key )
+    local x = ( cx + 0.5 ) * size
+    local y = ( cy + 0.5 ) * size
+    local z = ( cz + 0.5 ) * size
+    local fromStart = math.sqrt( ( x - oval.fromX ) ^ 2 + ( y - oval.fromY ) ^ 2 + ( z - oval.fromZ ) ^ 2 )
+    local toGoal = math.sqrt( ( x - oval.toX ) ^ 2 + ( y - oval.toY ) ^ 2 + ( z - oval.toZ ) ^ 2 )
+    local detour = math.max( fromStart + toGoal - oval.direct, 0 )
+    return detour <= oval.most and detour or nil
+
+end
+
+local function leastDetour( key )
+    local least
+    for _, oval in ipairs( liveOvals() ) do
+        local detour = detourThrough( oval, key )
+        if detour and ( not least or detour < least ) then least = detour end
+
+    end
+    return least
+
+end
+
+-- there's more of this trip's oval on the way
+local function stillBuilding( kind, trip )
+    local job = kind.building
+    if job and detourThrough( trip.oval, job.key ) then return true end
+    for _, key in ipairs( kind.queue ) do
+        if detourThrough( trip.oval, key ) then return true end
+
+    end
+    return false
+
+end
+
+-- where the bot's going now, and both ends get built
+local function noteTrip( kind, me, startArea, goalArea )
+    local from = GetCenter( startArea )
+    local to = GetCenter( goalArea )
+    local fromKey = keyAt( kind, from )
+    local toKey = keyAt( kind, to )
+    local trip = trips[me]
+    if not trip or trip.fromKey ~= fromKey or trip.toKey ~= toKey then
+        local sameGoal = trip and trip.toKey == toKey
+        trip = {
+            fromKey = fromKey,
+            toKey = toKey,
+            oval = makeOval( from, to ),
+            foundNoWay = sameGoal and trip.foundNoWay, -- the last walk got nowhere, see Corridor
+        }
+        trips[me] = trip
+        ovalsWorkedOutAt = -math.huge
+        kind.nextSort = 0
+
+    end
+    trip.till = CurTime() + cfg.tripSeconds
+    regions.Wake( kind, fromKey )
+    regions.Wake( kind, toKey )
+    return trip
+
+end
 
 --[[------------------------------------
     Building
@@ -45,34 +174,48 @@ local leadsInto = navRegions.leadsInto
 
 local stepHeight = 18 -- every bot can walk this, anything taller is a climb
 
-local function keyAt( kind, pos )
-    return regions.ChunkKey( regions.ChunkAt( kind, pos ) )
+local touchRoom = Vector( 1, 1, 1 ) -- so what the cube's areas touch comes along, see CacheAdjacentDatas
 
-end
-
-local function areasInChunk( kind, chunk )
-    local areas = {}
-    for _, area in ipairs( navmesh.FindInBox( regions.ChunkBounds( kind, chunk.key ) ) ) do
-        if keyAt( kind, GetCenter( area ) ) == chunk.key then areas[#areas + 1] = area end
+-- the cube's areas, and every area that overlaps it, as boxes, see AreaBox
+local function boxesInChunk( kind, chunk )
+    local here = {}
+    local nearby = {}
+    local mins, maxs = regions.ChunkBounds( kind, chunk.key )
+    for _, area in ipairs( navmesh.FindInBox( mins - touchRoom, maxs + touchRoom ) ) do
+        local box = terminator_Extras.AreaBox( area )
+        nearby[#nearby + 1] = box
+        if keyAt( kind, box ) == chunk.key then here[#here + 1] = box end
 
     end
-    return areas
+    return here, nearby
 
 end
 
--- [area id] = { [area id] = true }, where you can walk to from each area
-local function walksFrom( areas, foundAt )
+-- [area id] = { [area id] = true }, where you can walk to from each area, without leaving the cube
+local function walksFrom( here, nearby, foundAt )
+    local fastAreaIsValid = terminator_Extras.fastAreaIsValid
+    local isHere = {}
+    for _, box in ipairs( here ) do isHere[box.id] = true end
+
     local walks = {}
-    for _, area in ipairs( areas ) do
-        timing.Yield() -- an area's neighbours can take the engine hundreds of us
-        if not terminator_Extras.fastAreaIsValid( area, foundAt ) then continue end
+    for _, box in ipairs( here ) do
+        timing.Yield()
+        -- the boxes are from before the yields, an area could have gone, or been moved
+        if terminator_Extras.NavConnectionsChangedSince( foundAt ) then
+            if not fastAreaIsValid( box.area, foundAt ) then continue end
+
+        else
+            terminator_Extras.CacheAdjacentDatas( box, nearby )
+
+        end
 
         local walksTo = {}
-        walks[GetID( area )] = walksTo
-        for _, way in ipairs( terminator_Extras.SharedAdjacentDatas( area, true ) ) do
-            if way.ladder then continue end
-            if math.abs( navMeta.ComputeAdjacentConnectionHeightChange( area, way.area ) ) >= stepHeight then continue end
-            walksTo[GetID( way.area )] = true
+        walks[box.id] = walksTo
+        for _, way in ipairs( terminator_Extras.SharedAdjacentDatas( box.area, true ) ) do
+            local toId = GetID( way.area )
+            if way.ladder or not isHere[toId] then continue end
+            if math.abs( navMeta.ComputeAdjacentConnectionHeightChange( box.area, way.area ) ) >= stepHeight then continue end
+            walksTo[toId] = true
 
         end
     end
@@ -129,43 +272,63 @@ local function addExits( kind, area, regionHere, foundAt )
     end
 end
 
-local function takeOut( chunk )
+-- the regions with ways into this cube work out theirs again, they went to its old regions, or nowhere
+local function forgetCrossingsInto( kind, key )
+    for fromKey in pairs( leadsInto[key] or {} ) do
+        local from = kind.chunks[fromKey]
+        if not from then continue end
+        for _, region in ipairs( from.regions ) do
+            region.crossings = nil
+            region.unbuilt = nil
+
+        end
+    end
+end
+
+local function takeOut( kind, chunk )
+    local key = chunk.key
     for _, region in ipairs( chunk.regions ) do
         for _, id in ipairs( region.areaIds ) do
             -- an area made since can have its id
             if regionOf[id] == region then regionOf[id] = nil end
 
         end
+        for _, exit in ipairs( region.exits ) do
+            local froms = leadsInto[exit.toKey]
+            if not froms then continue end
+            froms[key] = nil
+            if next( froms ) == nil then leadsInto[exit.toKey] = nil end
+
+        end
     end
+    forgetCrossingsInto( kind, key )
+
 end
 
 local function putIn( kind, chunk, regionHere )
     local key = chunk.key
     local old = kind.chunks[key]
-    if old then takeOut( old ) end
+    if old then takeOut( kind, old ) end
     for id, region in pairs( regionHere ) do regionOf[id] = region end
 
     for _, region in ipairs( chunk.regions ) do
         for _, exit in ipairs( region.exits ) do
-            leadsInto[exit.toKey] = leadsInto[exit.toKey] or {}
-            leadsInto[exit.toKey][key] = true
+            local toKey = exit.toKey
+            leadsInto[toKey] = leadsInto[toKey] or {}
+            leadsInto[toKey][key] = true
+            -- carry on outwards, till that's the whole map
+            if toKey ~= key and not kind.chunks[toKey] then regions.Wake( kind, toKey ) end
 
         end
     end
+    forgetCrossingsInto( kind, key )
 
-    -- their ways in here went to the old regions, or nowhere
-    for fromKey in pairs( leadsInto[key] or {} ) do
-        local from = kind.chunks[fromKey]
-        if not from then continue end
-        for _, region in ipairs( from.regions ) do region.crossings = nil end
-
-    end
 end
 
 local function buildChunk( kind, chunk )
     local foundAt = SysTime()
-    local areas = areasInChunk( kind, chunk )
-    local walks = walksFrom( areas, foundAt )
+    local here, nearby = boxesInChunk( kind, chunk )
+    local walks = walksFrom( here, nearby, foundAt )
 
     chunk.regions = {}
     local regionHere = {}
@@ -176,14 +339,24 @@ local function buildChunk( kind, chunk )
 
     end
 
-    for _, area in ipairs( areas ) do
+    for _, box in ipairs( here ) do
         timing.Yield()
-        if not terminator_Extras.fastAreaIsValid( area, foundAt ) then continue end
-        if regionHere[GetID( area )] then addExits( kind, area, regionHere, foundAt ) end
+        if not terminator_Extras.fastAreaIsValid( box.area, foundAt ) then continue end
+        if regionHere[box.id] then addExits( kind, box.area, regionHere, foundAt ) end
 
     end
 
     return function() putIn( kind, chunk, regionHere ) end
+
+end
+
+-- a cube nobody's used, or one that's being wiped
+local function forgetCube( key )
+    local kind = navRegions.kind
+    local chunk = kind.chunks[key]
+    if chunk then takeOut( kind, chunk ) end
+    usedAt[key] = nil
+    regions.Remove( kind, key )
 
 end
 
@@ -202,13 +375,21 @@ local function sortOf( exit )
 end
 
 -- a region's crossings are the exits worth walking, worked out the first time they're asked for after it, or a neighbour, is built
+-- second, { [chunk key] = true }, the cubes it leads to that aren't built
 local function crossingsOf( region )
-    if region.crossings then return region.crossings end
+    if region.unbuilt then return region.crossings, region.unbuilt end
 
+    local chunks = navRegions.kind.chunks
+    local unbuilt = {}
     local best = {} -- [region it goes to] = { [sort] = exit }
     for _, exit in ipairs( region.exits ) do
         local to = regionOf[exit.toId]
-        if not to then continue end -- not built yet
+        if not to then
+            -- it can be built without that area, it was made since, that cube's built again any moment
+            if not chunks[exit.toKey] then unbuilt[exit.toKey] = true end
+            continue
+
+        end
 
         exit.to = to
         best[to] = best[to] or {}
@@ -225,25 +406,14 @@ local function crossingsOf( region )
 
     end
     region.crossings = crossings
-    return crossings
+    region.unbuilt = unbuilt
+    return crossings, unbuilt
 
 end
 
 --[[------------------------------------
     The corridor
 --------------------------------------]]
-
--- half built, the only way through what's there can be a long way round
--- once it's all been built it stays true, a cube being built over is still there meanwhile
-local function allBuilt()
-    if navRegions.allBuilt then return true end
-    local kind = navRegions.kind
-    if navRegions.waking or kind.building or #kind.queue > 0 then return false end
-
-    navRegions.allBuilt = next( kind.chunks ) ~= nil
-    return navRegions.allBuilt
-
-end
 
 -- what's extra to walk through, flanks, heat, places it got hurt, averaged over each region
 -- [region] = how many times its length on top
@@ -275,9 +445,54 @@ local function priceOf( me, locoData, crossing, startedAt )
 
 end
 
+-- for term_debug_pathsteps, how far the walk spread, and the step that cost the most over its length
+-- one step costing a fortune, and it tried everything cheaper on the map first
+local function worstStep( search, goal )
+    local worst
+    local worstExtra = -math.huge
+    local node = goal
+    while search.cameFrom[node] do
+        local previous = search.cameFrom[node]
+        local cost = search.gScore[node] - search.gScore[previous]
+        local length = previous.pos:Distance( node.pos )
+        if cost - length > worstExtra then
+            worstExtra = cost - length
+            worst = string.format( "cost %d for %d units, height %d, at ( %.0f %.0f %.0f )", cost, length, node.height or 0, node.pos:Unpack() )
+
+        end
+        node = previous
+
+    end
+    return worst
+
+end
+
+-- walk, its search, startArea, goalArea, goal, nil when it found no way, prices, and unbuiltMet, [chunk key] = true
+local function noteWalk( myTbl, walk )
+    if not myTbl.term_PathRecord then return end
+
+    local refused = 0
+    for _, price in pairs( walk.prices ) do
+        if price <= -1 then refused = refused + 1 end
+
+    end
+    local startPos = GetCenter( walk.startArea )
+    local goalPos = GetCenter( walk.goalArea )
+    local kind = navRegions.kind
+    terminator_Extras.term_Profilers.Path.Note( myTbl, "regionsWalk", string.format(
+        "from area %d ( %.0f %.0f %.0f ) to area %d ( %.0f %.0f %.0f ), %d crossings opened, %d refused, ran into %d unbuilt cubes, %d built, %d waiting, %s",
+        GetID( walk.startArea ), startPos.x, startPos.y, startPos.z,
+        GetID( walk.goalArea ), goalPos.x, goalPos.y, goalPos.z,
+        walk.search.opened, refused, table.Count( walk.unbuiltMet ), table.Count( kind.chunks ), #kind.queue + #kind.slowQueue,
+        walk.goal and "worst step " .. worstStep( walk.search, walk.goal ) or "no way there"
+    ) )
+
+end
+
 --[[------------------------------------
     Name: terminator_Extras.navRegions.Corridor
     Desc: Finds the areas worth searching between two areas, by walking the regions between them.
+        It only ever goes over what's built, and has what's missing between them built first for next time.
         Only in a coroutine, the bot's costs yield. Anything cancelling the bot's path stops it.
     Arg1: Entity | me | The bot, it's priced with its NavMeshPathCostGenerator.
     Arg2: table | locoData | See terminator_Extras.BuildPathLocoData.
@@ -287,18 +502,22 @@ end
     Ret2: string | "found", or why not, for debugging.
 --]]------------------------------------
 function navRegions.Corridor( me, locoData, startArea, goalArea )
-    if not allBuilt() then return nil, "not built yet" end
     if not IsValid( startArea ) or not IsValid( goalArea ) then return nil, "no area" end
 
     local startedAt = SysTime()
+    local kind = navRegions.kind
+    local trip = noteTrip( kind, me, startArea, goalArea )
     local myTbl = entMeta.GetTable( me )
     local function stillWanted() return not myTbl.term_cancelPathGen end
     local startRegion = regionOf[GetID( startArea )]
     local goalRegion = regionOf[GetID( goalArea )]
     if not startRegion or not goalRegion then return nil, "not built there" end
+    -- finding no way walks everything it can get to, don't do that over and over while the rest's on its way
+    if trip.foundNoWay and stillBuilding( kind, trip ) then return nil, "still building" end
 
     local extra = extraCosts( locoData )
     local prices = {} -- a region's walked into many ways, each one tries the same crossings out
+    local unbuiltMet = {} -- [chunk key] = true
 
     local first = {
         pos = GetCenter( startArea ),
@@ -314,7 +533,14 @@ function navRegions.Corridor( me, locoData, startArea, goalArea )
         local times = 1 + ( extra[region] or 0 )
         if region == goalRegion then regions.Reach( search, goal, g + node.pos:Distance( goal.pos ) * times, node ) end
 
-        for _, crossing in ipairs( crossingsOf( region ) ) do
+        local crossings, unbuilt = crossingsOf( region )
+        for key in pairs( unbuilt ) do
+            unbuiltMet[key] = true
+            regions.Wake( kind, key )
+
+        end
+
+        for _, crossing in ipairs( crossings ) do
             local price = prices[crossing]
             if not price then
                 price = priceOf( me, locoData, crossing, startedAt )
@@ -334,11 +560,21 @@ function navRegions.Corridor( me, locoData, startArea, goalArea )
 
     end
 
+    noteWalk( myTbl, {
+        search = search,
+        startArea = startArea,
+        goalArea = goalArea,
+        goal = node,
+        prices = prices,
+        unbuiltMet = unbuiltMet,
+    } )
     if not node then
         regions.EndSearch( search )
-        return nil, "no way through"
+        trip.foundNoWay = true
+        return nil, stillBuilding( kind, trip ) and "still building" or "no way through"
 
     end
+    trip.foundNoWay = nil
 
     local corridor = {}
     node = search.cameFrom[goal]
@@ -368,90 +604,76 @@ function navRegions.KeepInside( corridor, generator )
 end
 
 --[[------------------------------------
-    Turning it on and off
-    built once the first bot's out, dropped when the last one goes
+    What's built, and for how long
+    it spreads out from wherever bots path, full speed between them and where they're going, a tenth of it everywhere else
+    the last bot gone, nothing new's built, and it's let go a cube at a time if that lasts
 --------------------------------------]]
 
-local function botsOut()
-    return ( terminator_Extras.old_TermCount or 0 ) > 0
-
-end
-
-local function forget()
-    hook.Remove( "Tick", "terminator_navregions_wake" )
-    navRegions.waking = nil
-    navRegions.allBuilt = nil
+-- what's wanted is built again, next time a bot asks for a corridor
+local function forgetAll()
     table.Empty( regionOf )
     table.Empty( leadsInto )
+    table.Empty( usedAt )
     if navRegions.kind then regions.Forget( navRegions.kind ) end
 
 end
 
 -- a new size drops the chunks, what points at them goes too
-if navRegions.kind and navRegions.kind.chunkSize ~= cfg.regionSize then forget() end
+if navRegions.kind and navRegions.kind.chunkSize ~= cfg.regionSize then forgetAll() end
+
+local function isInUse()
+    return ( terminator_Extras.old_TermCount or 0 ) > 0
+
+end
 
 local kind = regions.Register( "navmesh", {
     chunkSize = cfg.regionSize,
-    isWanted = function() return enabledVar:GetBool() and botsOut() end,
+    isWanted = isInUse,
     levelFor = function() return "full" end,
     build = buildChunk,
+    isSlow = function( _, key ) return leastDetour( key ) == nil end, -- not on anyone's way
+    rank = function( _, key ) return leastDetour( key ) or 0 end,
 } )
 navRegions.kind = kind
 
--- a cube's only worth building with navmesh in it
-local function wakeAll()
-    local foundAt = SysTime()
-    local areas = navmesh.GetAllNavAreas()
-    local done = 0
-    navRegions.waking = true
-    hook.Add( "Tick", "terminator_navregions_wake", function()
-        local last = math.min( done + cfg.wakesPerTick, #areas )
-        for i = done + 1, last do
-            local area = areas[i]
-            if terminator_Extras.fastAreaIsValid( area, foundAt ) then regions.Wake( kind, keyAt( kind, GetCenter( area ) ) ) end
+regions.ForgetUnused( "terminator_navregions_forgetunused", {
+    built = kind.chunks,
+    usedAt = usedAt,
+    cfg = cfg,
+    forget = forgetCube,
+    allInUse = isInUse,
+} )
 
-        end
-        done = last
-        if done < #areas then return end
-        navRegions.waking = nil
-        hook.Remove( "Tick", "terminator_navregions_wake" )
-
-    end )
-end
-
-hook.Add( "terminator_nextbot_oneterm_exists", "terminator_navregions", function()
-    if enabledVar:GetBool() then wakeAll() end
-
-end )
-hook.Add( "terminator_nextbot_noterms_exist", "terminator_navregions", forget )
-
-cvars.AddChangeCallback( "term_navregions", function()
-    if not enabledVar:GetBool() then
-        forget()
-
-    elseif botsOut() then
-        wakeAll()
+-- the edges of what's built, so it carries on from where it was left, or fills in what's gone since
+local function wakeEdges()
+    for key in pairs( leadsInto ) do
+        if not kind.chunks[key] then regions.Wake( kind, key ) end
 
     end
-end, "terminator_navregions" )
+end
 
-if enabledVar:GetBool() and botsOut() then wakeAll() end -- saved with bots out
+hook.Add( "terminator_nextbot_oneterm_exists", "terminator_navregions", wakeEdges )
+if isInUse() then wakeEdges() end -- saved with bots out
 
 -- only the cube that changed is built again, and the ways into it worked out again, see putIn
 -- what's there is read until then, a bit wrong
 hook.Add( "terminator_navmesh_changed", "terminator_navregions", function( pos )
-    if not enabledVar:GetBool() or not botsOut() then return end
     if not pos then
-        forget()
-        wakeAll()
+        forgetAll()
         return
 
     end
-    local key = keyAt( kind, pos )
-    regions.Rebuild( kind, key )
-    regions.Wake( kind, key ) -- Rebuild skips a cube that was never built, there was no navmesh in it
+    regions.Rebuild( kind, keyAt( kind, pos ) )
 
 end )
+
+-- for when the code that builds them changes, they outlive autorefresh
+-- and after a nav_load typed into console, nothing in Lua sees that one
+concommand.Add( "term_rebuildnavregions", function( ply )
+    if IsValid( ply ) and not ply:IsAdmin() then return end
+    terminator_Extras.WholeNavmeshChanged()
+
+end, nil, "Forget everything that's been worked out from the navmesh, the regions, and what's next to what. It's worked out again as bots need it" )
 
 --[[------------------------------------
     Drawing
@@ -486,8 +708,25 @@ local function describeChunk( _, chunk )
 
 end
 
+local wasBuilding = false
+
+-- how it's going, once a second, and when that's the whole map
+local function sayProgress()
+    local isBuilding = kind.isWanted() and ( kind.building ~= nil or #kind.queue + #kind.slowQueue > 0 )
+    if isBuilding then
+        permaPrint( string.format( "navmesh regions, %d cubes built, %d to go on %d trips, %d more found in the background", table.Count( kind.chunks ), #kind.queue, #liveOvals(), #kind.slowQueue ) )
+
+    elseif wasBuilding then
+        permaPrint( string.format( "navmesh regions, that's all of them, %d cubes built", table.Count( kind.chunks ) ) )
+
+    end
+    wasBuilding = isBuilding
+
+end
+
 timer.Create( "terminator_navregions_debug", 1, 0, function()
     if not debugVar:GetBool() then return end
+    sayProgress()
     for _, ply in ipairs( player.GetHumans() ) do regions.DrawNear( kind, ply, drawChunk, describeChunk ) end
 
 end )

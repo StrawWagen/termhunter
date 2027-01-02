@@ -3,12 +3,12 @@
 -- a search saves SysTime() when it starts, and checks back with the functions at the bottom
 --
 -- and says where, for whatever keeps its own copy of a part of it, see sv_navregions.lua
--- hook.Add( "terminator_navmesh_changed", "me", function( pos ) end ) -- once an edit, after it, nil pos, the whole navmesh
--- pos is the centre of an area that changed, or whose ways out did. patchers edit hundreds in a row, only note it down in there
+-- hook.Add( "terminator_navmesh_changed", "me", function( pos, areaId ) end ) -- once an edit, after it, both nil, the whole navmesh
+-- pos is the centre of an area that changed, or whose ways out did, it can be gone already. patchers edit hundreds in a row, only note it down in there
 
 -- wrapped on the shared navmesh functions, not at our own call sites,
 -- so other addons' patchers and optimizers count too
--- edits through the nav_edit console commands bypass Lua, see navEditing below
+-- edits through the nav_edit console commands bypass Lua, see NavBeingEdited below
 
 local navMeta = FindMetaTable( "CNavArea" )
 local ladMeta = FindMetaTable( "CNavLadder" )
@@ -31,11 +31,14 @@ end
 
 
 -- where it changed
--- each takes what the wrapped function was handed, and adds the positions to places
+-- each takes what the wrapped function was handed, and adds the areas to places
 
 local function addCentre( places, area )
     if not area then return end
-    places[#places + 1] = navMeta.GetCenter( area )
+    places[#places + 1] = {
+        pos = navMeta.GetCenter( area ),
+        id = navMeta.GetID( area ),
+    }
 
 end
 
@@ -52,7 +55,7 @@ local function addLadder( places, ladder )
 end
 
 local function sayWhere( places )
-    for _, pos in ipairs( places ) do hook.Run( "terminator_navmesh_changed", pos ) end
+    for _, place in ipairs( places ) do hook.Run( "terminator_navmesh_changed", place.pos, place.id ) end
 
 end
 
@@ -164,20 +167,35 @@ end
 
 local navEdit = GetConVar( "nav_edit" )
 
-local function navEditing()
+-- true while someone could be editing it by hand, none of that reaches Lua, so don't keep anything worked out from it
+function terminator_Extras.NavBeingEdited()
     return navEdit and navEdit:GetBool()
 
 end
 
+local NavBeingEdited = terminator_Extras.NavBeingEdited
+
+-- for edits nothing in here could see, everything kept from the navmesh is dropped
+function terminator_Extras.WholeNavmeshChanged()
+    areasChanged()
+    hook.Run( "terminator_navmesh_changed" )
+
+end
+
+cvars.AddChangeCallback( "nav_edit", function( _, _, new )
+    if not tobool( new ) then terminator_Extras.WholeNavmeshChanged() end
+
+end, "terminator_navchanges" )
+
 -- true when an area may have been removed since then, so IsValid checks matter again
 function terminator_Extras.NavAreasChangedSince( since )
-    return terminator_Extras.navAreasChangedAt >= since or navEditing()
+    return terminator_Extras.navAreasChangedAt >= since or NavBeingEdited()
 
 end
 
 -- true when anything cached from GetAdjacentAreas since then may be stale
 function terminator_Extras.NavConnectionsChangedSince( since )
-    return terminator_Extras.navConnectionsChangedAt >= since or navEditing()
+    return terminator_Extras.navConnectionsChangedAt >= since or NavBeingEdited()
 
 end
 

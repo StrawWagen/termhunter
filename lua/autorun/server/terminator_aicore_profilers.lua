@@ -259,6 +259,22 @@ local function finishRecord( record, outcome, endTick )
     end
 end
 
+-- what wanted the path, and where the enemy is, so a goal nobody expected can be told from one that's at someone
+local function whyPath( me, myTbl, goal )
+    local tasks = {}
+    for task in pairs( myTbl.m_ActiveTasks or {} ) do
+        if string.StartsWith( task, "movement_" ) then tasks[#tasks + 1] = task end
+
+    end
+    local why = "for " .. ( #tasks > 0 and table.concat( tasks, ", " ) or "no movement task" )
+
+    local enemy = myTbl.GetEnemy and myTbl.GetEnemy( me )
+    if not IsValid( enemy ) then return why .. ", no enemy" end
+    local pos = enemy:GetPos()
+    return string.format( "%s, enemy %s at ( %.0f %.0f %.0f ), %d from the goal", why, enemy:GetClass(), pos.x, pos.y, pos.z, isvector( goal ) and pos:Distance( goal ) or -1 )
+
+end
+
 -- starts a record for the path build this bot is beginning, does nothing unless a tracker is on
 function pathProfiler.Open( me, myTbl, goal )
     if not profilers.profiling then return end
@@ -276,6 +292,7 @@ function pathProfiler.Open( me, myTbl, goal )
     local record = {
         class = entMeta.GetClass( me ),
         goal = isvector( goal ) and Vector( goal ) or nil,
+        why = whyPath( me, myTbl, goal ),
         thread = coroutine.running(), -- only resumes of this thread get charged, the priority thread doesnt path
         startTick = now,
         lastTick = now,
@@ -315,6 +332,7 @@ function pathProfiler.NewSearch( myTbl )
         expansions = 0,
         edges = 0,
         rejected = 0,
+        listsMade = 0, -- neighbour lists nobody had kept, the slow part of opening an area, see navsearch.lua
 
     }
     record.search = search
@@ -375,7 +393,14 @@ local function printPathReport()
     local byOutcome = {}
     local byAstar = {} -- did it get there, and did the regions help, succeed1 got there, succeed2 ran out of MaxPathingIterations
     local byJitState = { on = 0, off = 0, changed = 0 }
+    local areasOpened = 0
+    local listsMade = 0
     for _, record in ipairs( history ) do
+        if record.search then
+            areasOpened = areasOpened + record.search.expansions
+            listsMade = listsMade + record.search.listsMade
+
+        end
         waits[#waits + 1] = record.endTick - record.startTick
         byOutcome[record.outcome] = ( byOutcome[record.outcome] or 0 ) + 1
         if record.astarStatus then
@@ -409,6 +434,7 @@ local function printPathReport()
         permaPrint( string.format( "%7d   %s", count, result ) )
 
     end
+    permaPrint( string.format( "%d areas opened, %d of their neighbour lists had to be made", areasOpened, listsMade ) )
 
     -- every step, summed over every build. the top rows are where the waiting happens
     local stepTotals = {}
@@ -458,6 +484,18 @@ local function printPathReport()
     table.sort( slowest, function( a, b ) return ( a.endTick - a.startTick ) > ( b.endTick - b.startTick ) end )
 
     permaPrint( "-------------------------" )
+    permaPrint( "Regions found no way, the last few:" )
+    local noWays = 0
+    for i = #history, 1, -1 do
+        local record = history[i]
+        if record.regionsStatus ~= "no way through" and record.regionsStatus ~= "still building" or not record.regionsWalk then continue end
+        permaPrint( "  " .. record.regionsStatus .. ", " .. record.regionsWalk .. ", " .. record.why )
+        noWays = noWays + 1
+        if noWays >= 8 then break end
+
+    end
+
+    permaPrint( "-------------------------" )
     permaPrint( "Slowest builds:" )
     for i = 1, math.min( 5, #slowest ) do
         local record = slowest[i]
@@ -467,12 +505,14 @@ local function printPathReport()
             record.class, record.endTick - record.startTick, goal, tostring( record.pathValid ), tostring( record.outcome ), jitStateOf( record )
         ) )
 
+        permaPrint( "  " .. record.why )
         local search = record.search
         if search then
-            permaPrint( string.format( "  A* %s   expansions %d   edges %d   rejected %d   corridor %s   regions %s",
-                tostring( record.astarStatus ), search.expansions, search.edges, search.rejected, tostring( record.corridorLength ), tostring( record.regionsStatus )
+            permaPrint( string.format( "  A* %s   expansions %d   lists made %d   edges %d   rejected %d   corridor %s   regions %s",
+                tostring( record.astarStatus ), search.expansions, search.listsMade, search.edges, search.rejected, tostring( record.corridorLength ), tostring( record.regionsStatus )
             ) )
         end
+        if record.regionsWalk then permaPrint( "  regions " .. record.regionsWalk ) end
 
         for _, step in ipairs( record.steps ) do
             permaPrint( string.format( "  +%-5d %-22s %5d ticks %9.3f ms cpu %6d resumes   outoftime %d   outofbudget %d",

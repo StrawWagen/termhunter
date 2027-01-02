@@ -69,7 +69,12 @@ function profilers.GetResumeStartedAt()
 end
 
 local costThisTick = 0 -- total path yields used this tick
-local probablyLagging = 60 -- shared path yield budget every bot gets. mitigates freezes from multiple bots pathing at once.
+local pathSecondsThisTick = 0 -- and how long the work before them took
+-- shared path yield budget every bot gets. mitigates freezes from multiple bots pathing at once.
+-- both have to run out. most of A*'s yields are ~3us of work, at 60 a tick a bot stood still 340 ticks for 12ms of thinking
+-- but a region walk, or a strider, does a lot more between yields, going by time alone they'd get less
+local probablyLagging = 60
+local probablyLaggingSeconds = 0.001
 local budgetEveryoneGets = 2 -- but we let every bot get at least this many patch yields per think, otherwise they stand still forever.
 local budgetAddIfNear = 2 -- if bot near enemy, gets this many more path yields 
 local budgetAddIfNextTo = 5 -- next to, this many more
@@ -107,13 +112,14 @@ end
     Arg2: table | myTbl |
     Arg3: number | cur | CurTime(), the body's Think already has it.
     Arg4: number | thresh | Seconds of work this tick, each thread gets this much, times its threshMul if it has one.
-    Arg5: number | distToEnem | Nearer its enemy, more PATHING yields once every bot's together are past probablyLagging.
+    Arg5: number | distToEnem | Nearer its enemy, more PATHING yields once every bot's together have used up the shared budget.
     Arg6: bool | dueling | It's fighting a player up close, even more PATHING yields.
     Ret1: bool | Whether any thread ran.
 --]]------------------------------------
 function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
     if lastTick ~= cur then
         costThisTick = 0
+        pathSecondsThisTick = 0
         lastTick = cur
 
     end
@@ -204,6 +210,7 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
                 break
 
             elseif result == BOT_COROUTINE_RESULTS.PATHING then -- pathing yield, count towards global budget
+                pathSecondsThisTick = pathSecondsThisTick + segmentCost
                 local budgetIGet = budgetEveryoneGets
                 if distToEnem < nextToDist then
                     budgetIGet = budgetIGet + budgetAddIfNextTo
@@ -213,7 +220,8 @@ function AiCore.ThinkThreads( ent, myTbl, cur, thresh, distToEnem, dueling )
 
                 end
                 if dueling then budgetIGet = budgetIGet + budgetAddIfDueling end
-                if myPathingCostThisTick >= budgetIGet and costThisTick > probablyLagging then -- hack to stop groups of bots from nuking session perf
+                local budgetIsGone = costThisTick > probablyLagging and pathSecondsThisTick > probablyLaggingSeconds
+                if myPathingCostThisTick >= budgetIGet and budgetIsGone then -- hack to stop groups of bots from nuking session perf
                     stoppedFor = "outOfBudget"
                     break
 
