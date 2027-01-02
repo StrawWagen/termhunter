@@ -973,6 +973,29 @@ ENT.MyClassTask = {
 
 ---
 
+## Door hooks
+
+Bots, explosions and the like run these when they bash doors. Serverside.
+
+```lua
+hook.Add( "terminator_doorbusted", "myaddon_busteddoors", function( door, bustedDoor, attacker )
+    bustedDoor:Ignite( 10 )
+
+end )
+```
+
+- `terminator_doorbusted( door, bustedDoor, attacker )`, a door got knocked off its hinges.  
+  `bustedDoor` is the prop that went flying. `door` is still there, it's just hidden, along with anything parented to it.
+- `terminator_doorbashed( door, attacker )`, a door got bashed, and it's still on its hinges.  
+  Runs for every bash, even if the door was already open.  
+  `door:GetInternalVariable( "m_bLocked" )` still says if it was locked.
+
+`attacker` isn't always a player or a bot. If they left before their grenade went off, it's the grenade, or NULL.
+
+Want to stop a bot using a door, or just know about it? `TerminatorBlockUse( bot, used )`, return true to block it.
+
+---
+
 ## Overridable Functions
 
 (.MyClassTask does not exist on client!) 

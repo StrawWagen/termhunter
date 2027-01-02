@@ -106,7 +106,19 @@ do
     end
 end
 
+-- weapons bash doors as themselves, hooks get whoever's holding it
+local function whosBashing( attacker )
+    if not IsValid( attacker ) or not attacker:IsWeapon() then return attacker end
+
+    local holder = attacker:GetOwner()
+    return IsValid( holder ) and holder or attacker
+
+end
+
 function terminator_Extras.DehingeDoor( attacker, door, noCollided )
+    -- whoever threw the grenade can leave before it goes off
+    local attackerExists = IsValid( attacker )
+
     local pos = door:GetPos()
     local ang = door:GetAngles()
     local mdl = door:GetModel()
@@ -115,7 +127,7 @@ function terminator_Extras.DehingeDoor( attacker, door, noCollided )
 
     door:SetKeyValue( "returndelay", -1 )
     door:Fire( "Open" )
-    detachAreaPortals( attacker:GetOwner(), door )
+    detachAreaPortals( attackerExists and attacker:GetOwner() or NULL, door )
 
     local getRidOf = { door }
     terminator_Extras.tableAdd( getRidOf, door:GetChildren() )
@@ -140,7 +152,7 @@ function terminator_Extras.DehingeDoor( attacker, door, noCollided )
     end
 
     local obj = prop:GetPhysicsObject()
-    if IsValid( obj ) then
+    if IsValid( obj ) and attackerExists then
         local vel = terminator_Extras.dirToPos( attacker:GetPos(), door:WorldSpaceCenter() ) * 30000
         obj:ApplyForceOffset( vel, attacker:GetPos() )
 
@@ -162,14 +174,24 @@ function terminator_Extras.DehingeDoor( attacker, door, noCollided )
     terminator_Extras.DoorHitSound( prop )
     terminator_Extras.BreakSound( prop )
 
+    -- door is still there, just hidden, anything parented to it got hidden too
+    -- prop is the door that went flying
+    hook.Run( "terminator_doorbusted", door, prop, whosBashing( attacker ) )
+
     return prop
 
 end
 
-function terminator_Extras.OpenDoorQuicklyAwayFrom( door, bashAwayFrom )
-    local newName = "term_SoftBashDoorRotating_" .. bashAwayFrom:EntIndex()
-    bashAwayFrom.term_PreBashName = bashAwayFrom:GetName()
-    bashAwayFrom:SetName( newName )
+function terminator_Extras.OpenDoorQuicklyAwayFrom( door, bashAwayFrom, attacker )
+    attacker = attacker or bashAwayFrom -- a grenade gets opened away from, but someone else threw it
+
+    local newName
+    if IsValid( bashAwayFrom ) then
+        newName = "term_SoftBashDoorRotating_" .. bashAwayFrom:EntIndex()
+        bashAwayFrom.term_PreBashName = bashAwayFrom:GetName()
+        bashAwayFrom:SetName( newName )
+
+    end
 
     if not door.term_defaultsGrabbed then
         door.term_defaultsGrabbed = true
@@ -184,7 +206,13 @@ function terminator_Extras.OpenDoorQuicklyAwayFrom( door, bashAwayFrom )
     door:SetKeyValue( "opendir", 0 )
     door:SetKeyValue( "dmg", 100 )
     door:Fire( "unlock", "", .01 )
-    door:Fire( "openawayfrom", newName, .01 )
+    if newName then
+        door:Fire( "openawayfrom", newName, .01 )
+
+    else
+        door:Fire( "open", "", .01 )
+
+    end
 
     timer.Simple( 0.02, function()
         if not IsValid( bashAwayFrom ) or bashAwayFrom:GetName() ~= newName then return end
@@ -208,4 +236,9 @@ function terminator_Extras.OpenDoorQuicklyAwayFrom( door, bashAwayFrom )
 
         end
     end )
+
+    -- every bash runs this, even if the door's already open
+    -- the unlock hasn't landed yet, so m_bLocked still says if it was locked
+    hook.Run( "terminator_doorbashed", door, whosBashing( attacker ) )
+
 end
