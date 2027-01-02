@@ -373,10 +373,16 @@ local function printPathReport()
     -- how long bots waited, start to finish
     local waits = {}
     local byOutcome = {}
+    local byAstar = {} -- did it get there, and did the regions help, succeed1 got there, succeed2 ran out of MaxPathingIterations
     local byJitState = { on = 0, off = 0, changed = 0 }
     for _, record in ipairs( history ) do
         waits[#waits + 1] = record.endTick - record.startTick
         byOutcome[record.outcome] = ( byOutcome[record.outcome] or 0 ) + 1
+        if record.astarStatus then
+            local result = string.format( "%-10s regions %s", record.astarStatus, tostring( record.regionsStatus ) )
+            byAstar[result] = ( byAstar[result] or 0 ) + 1
+
+        end
         local jitState = jitStateOf( record )
         byJitState[jitState] = byJitState[jitState] + 1
 
@@ -394,6 +400,13 @@ local function printPathReport()
     permaPrint( "Outcomes:" )
     for outcome, count in SortedPairsByValue( byOutcome, true ) do
         permaPrint( string.format( "%7d   %s", count, tostring( outcome ) ) )
+
+    end
+
+    permaPrint( "-------------------------" )
+    permaPrint( "A*, succeed1 got there, succeed2 only got close:" )
+    for result, count in SortedPairsByValue( byAstar, true ) do
+        permaPrint( string.format( "%7d   %s", count, result ) )
 
     end
 
@@ -456,8 +469,8 @@ local function printPathReport()
 
         local search = record.search
         if search then
-            permaPrint( string.format( "  A* %s   expansions %d   edges %d   rejected %d   corridor %s",
-                tostring( record.astarStatus ), search.expansions, search.edges, search.rejected, tostring( record.corridorLength )
+            permaPrint( string.format( "  A* %s   expansions %d   edges %d   rejected %d   corridor %s   regions %s",
+                tostring( record.astarStatus ), search.expansions, search.edges, search.rejected, tostring( record.corridorLength ), tostring( record.regionsStatus )
             ) )
         end
 

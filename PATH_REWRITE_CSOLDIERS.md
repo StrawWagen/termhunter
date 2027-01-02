@@ -83,14 +83,14 @@ local function walkCosts( self, myTbl, data )
 end
 ```
 `avoidThreatAreas` becomes `addThreatFlanks( flanks, threatEnts, radius )`, it adds a flank for each threat's area instead of pricing them on self.
-Today its bubbles went on before `SetupFlankingPath` set the goal's area to leave out, so they could cover it, the lag spike [pathoverrides.lua:401-402](lua/entities/terminator_nextbot/pathoverrides.lua#L401-L402) warns of. `Build` leaves the goal's area out of every flank.
+Today its bubbles went on before `SetupFlankingPath` set the goal's area to leave out, so they could cover it, the lag spike [pathoverrides.lua:402-403](lua/entities/terminator_nextbot/pathoverrides.lua#L402-L403) warns of. `Build` leaves the goal's area out of every flank.
 The intercept flanks with `FlankRoundOtherHunters`, the base's.
 
 
 ## The helper
 
 **`walkTowards( self, myTbl, data, pos, avoidPos )`**
-The csoldiers' own request API, written before there was one. Three callers, regroup, investigate, contain.
+The csoldiers' own request API, written before there was one. Four callers, regroup, investigate, contain, surround.
 ```lua
 -- path to pos and take a step along it, false if there's no way there
 -- give avoidPos to go around it, like where the enemy was
@@ -136,7 +136,13 @@ end
 
 **`soldier_fearsounds_handler`**, priority coroutine
 Kills every movement task, decides, `RestartMotionCoroutine`. A build mid yield is dropped.
-`clearSearchState` has to clear `m_PathBuilding` first, see Found while planning in [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md). Csoldiers drop the motion coroutine more than anything, it's in five tasks here.
+Killing the tasks lets go of the build. `clearSearchState` still has to clear `m_PathBuilding`, for restarts that don't end the task, see Found while planning in [PATH_REWRITE_NOW.md](PATH_REWRITE_NOW.md).
+Csoldiers drop the motion coroutine more than anything, it's in eight movement tasks here.
+It's fleeing a grenade, so `PathStop` after killing them, see the plan's Tasks that don't path.
+
+**`soldier_vehicledanger_handler`**, priority coroutine
+The same, once a second, when a strider or gunship's made it too dangerous where we're headed. `PathStop` too.
+It reads `data.CurrentTaskGoalPos` to see where an intercept's going, keep setting it.
 
 **`soldier_heat_handler`, `soldier_meleeattack_handler`, `soldier_handler`**
 No pathing.
@@ -307,12 +313,12 @@ The intercept pos was burned when the path built. It's burned when the goal's ta
 
 ## Squad moves
 
-**`movement_regroup`, `movement_investigate`, `movement_contain`**
+**`movement_regroup`, `movement_investigate`, `movement_contain`, `movement_surround`**
 ```lua
 -- OnStart, the InvalidatePath goes, data.NextNewPath = 0 stays, walkTowards reads it
 -- walkTowards as above, unchanged at each call
 ```
-Contain stands at its spot without calling `walkTowards`, so nothing walks.
+Contain and surround stand at their spot without calling `walkTowards`, so nothing walks.
 
 
 ## Spreading out

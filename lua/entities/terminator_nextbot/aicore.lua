@@ -7,6 +7,7 @@ local coroutine_yield = coroutine.yield
 local IsValid = IsValid
 local math = math
 local CurTime = CurTime
+local SysTime = SysTime
 local vecZero = Vector( 0, 0, 0 )
 
 -- DisabledThinking and IgnoringPlayers, the engine's ai convars, see terminator_sharedbrain/sv_thinking.lua
@@ -15,6 +16,7 @@ terminator_Extras.SharedBrain.Include( ENT, "thinking" )
 -- see autorun/server/terminator_aicore.lua
 local BOT_COROUTINE_RESULTS = terminator_Extras.BOT_COROUTINE_RESULTS
 local AiCore = terminator_Extras.AiCore
+local bigVehicleThinking = terminator_Extras.bigVehicleThinking
 
 -- demand path updates for 2 movement coroutine completions
 -- otherwise bot would just mosey along with :Approaches, not actually checking if it should jump, or update the current path segment
@@ -260,7 +262,9 @@ function ENT:Think()
         end
     end
 
+    local startedAt = SysTime()
     local doneSomething = AiCore.ThinkThreads( self, myTbl, cur, thresh, distToEnem, dueling )
+    bigVehicleThinking.Spent( SysTime() - startedAt ) -- the regions are built in what's left of the tick
 
     -- after the threads, path:Update in motionCor's whenBusy re-rotates the physobj
     myTbl.UpdatePhysicsObject( self, myTbl )

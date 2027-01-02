@@ -127,8 +127,9 @@ end
     Arg1: Vector | source | where the sound came from
     Arg2: bool | valuable | worth caring about, never goes stale, and barely habituates
     Arg3: Entity or nil | emitter | what made the sound, no emitter means no habituation
+    Arg4: number or nil | range | how far it carries, nil when whatever said so doesn't know
 --]]------------------------------------
-function methods:SaveSoundHint( source, valuable, emitter )
+function methods:SaveSoundHint( source, valuable, emitter, range )
     if not valuable and self.OnlyHearsValuableSounds then return end
     local boredom = self.soundBoredom -- so we can ignore stuff that's distracted us alot
     if not boredom then
@@ -153,6 +154,7 @@ function methods:SaveSoundHint( source, valuable, emitter )
         emitter = emitter,
         source = source,
         valuable = valuable,
+        range = range,
         time = CurTime(),
     }
 end

@@ -20,7 +20,7 @@ Each of these sounded right, and the code says no. Don't bring them back without
 | The follower's own flag table beside `badConnections` | Two stores, during the move flags from the old code and from plans can't see each other. The store doesn't change, only who writes it. |
 | Tasks call a walk helper after `PathTo`, like the strider's brain | Wiring every task has to remember. `ControlPath2` moved the body inside the call, the base does it now, `PathWalk`. |
 | `PathFollow` calls a `Walk` on the pathfinder | Makes the pathfinder a body. The strider's body is a coroutine of its own and would never use it. |
-| Strict ownership, the plan's gone when its task ends | Today a path outlives its task, [pathoverrides.lua:218](lua/entities/terminator_nextbot/pathoverrides.lua#L218) never asks who built it. Strict is a build at every task switch, and allies see no path in between. See Adopting. |
+| Strict ownership, the plan's gone when its task ends | Today a path outlives its task, [pathoverrides.lua:219](lua/entities/terminator_nextbot/pathoverrides.lua#L219) never asks who built it. Strict is a build at every task switch, and allies see no path in between. See Adopting. |
 | Readers move to the plan while the engine still steers | Nothing keeps `plan.headingIndex` without the follower, two paths disagree. They read the plan through the shim once the follower runs. |
 | One straight line for the repath distance, `repathLeast` and `repathShare` | It can't be tight up close, flat in the middle and loose far off. 80 units away it let the goal move 150, today it's 1. At 4000 it's 1000, today it's 400. |
 | Today's hard edged repath bands | At 5000 left it drops from 3000 to 400 in one step. |
@@ -118,6 +118,8 @@ Each of these sounded right, and the code says no. Don't bring them back without
 | One shared helper for everything that expires | Keys, scope and tiers all differ. Two lines of `{ [key] = expires }` each beats wiring. |
 | One phase runner for all the types | Ladders and swimming share nothing past landing. |
 | One "where am I" in place of `m_NavArea` and `GetTrueCurrentNavArea` | Different questions. A bot on a prop builds from where it last stood, not the nearest floor. |
+| `consumers` for the navmesh, cubes near bots built first | Bots get no corridor till it's all built, the order changes nothing. |
+| `PathPause` while the strider plants for its cannon | It only stops the clock, the body walks on. `strider.StandStill` stops asking the follower, that starts the clock over by itself. |
 | The build throttle and the fail cooldown as one wait | A goal that moved skips the cooldown, not the throttle. |
 | `term_LastApproachPos` and `plan.approachPos` as one | `PathWalk` approaches avoid spots and takeoffs, not only what the follower picked. |
 

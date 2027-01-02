@@ -1237,7 +1237,8 @@ local function vehicleDangerNearDestination( self, myTbl, task, data )
         pos = data.Pos
 
     elseif task == "movement_intercept" then
-        pos = data and data.InterceptPos or myTbl.lastInterceptPos
+        -- once it's on its way, the intercept pos is burned, only the goal's left
+        pos = data and ( data.CurrentTaskGoalPos or data.InterceptPos ) or myTbl.lastInterceptPos
 
     elseif closingIn[task] then
         pos = myTbl.EnemyLastPos

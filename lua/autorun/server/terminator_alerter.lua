@@ -63,8 +63,9 @@ end
 cleanupListenerTbl()
 
 -- adds something to the listener table
--- ENT:SaveSoundHint( source, valuable, emittingEnt ) is called whenever it hears anything
+-- ENT:SaveSoundHint( source, valuable, emittingEnt, range ) is called whenever it hears anything
 -- valuable is true if the sound definitely has an enemy player/npc emitting it
+-- range is how far it carries, right at the end of it it's faint
 
 function terminator_Extras.RegisterListener( listener )
     if not IsValid( listener ) then return end
@@ -162,7 +163,7 @@ local function terminatorsSendSoundHint( thing, src, range, valuable )
         if IsValid( thing ) and termsTbl.isTerminatorHunterChummy and termsTbl.isTerminatorHunterChummy == thingTbl.isTerminatorHunterChummy then continue end
 
         if vecMeta.DistToSqr( entMeta.GetPos( currTerm ), src ) > rangeSqr then continue end
-        termsTbl.SaveSoundHint( currTerm, src, valuable, thing )
+        termsTbl.SaveSoundHint( currTerm, src, valuable, thing, range )
 
     end
 

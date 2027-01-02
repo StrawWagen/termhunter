@@ -38,9 +38,20 @@ local function nextTick()
 
 end
 
+--[[------------------------------------
+    Name: terminator_Extras.bigVehicleThinking.Spent
+    Desc: Something thought for this long, the builds make room for it. Every big vehicle's think, and every terminator's.
+    Arg1: number | seconds |
+--]]------------------------------------
+function thinking.Spent( seconds )
+    nextTick()
+    spentSeconds = spentSeconds + seconds
+
+end
+
 --[[---
     thinking.BuildShare
-    @desc How much of its time a tick a build can take, less the more the bodies' thinking is using, see busyShare in sv_bigvehiclecfg.lua.
+    @desc How much of its time a tick a build can take, less the more the bodies' and the bots' thinking is using, see busyShare in sv_bigvehiclecfg.lua.
     @return number, leastBuildShare to 1
 ---]]
 function thinking.BuildShare()
@@ -82,10 +93,9 @@ function thinking.Start( ent, seconds, think, frozen )
             return
 
         end
-        nextTick()
         local startedAt = SysTime()
         think( ent )
-        spentSeconds = spentSeconds + SysTime() - startedAt
+        thinking.Spent( SysTime() - startedAt )
 
     end )
 end

@@ -312,19 +312,36 @@ function ENT:HowDangerous()
 
 end
 
---[[------------------------------------
-    Name: ENT:VehicleDangerPlaces
-    Desc: Everywhere it's dangerous because of it, right now.
-    Arg1: table | myTbl |
-    Ret1: table | sequential, each { pos, radius, heat, seenFrom, safeSide }
-        seenFrom, where the danger comes from, behind a wall from it is half as hot.
-        safeSide, a side that isn't warned, or whoever it's fighting would run from themself.
---]]------------------------------------
-function ENT:VehicleDangerPlaces( myTbl )
-    local places = {}
-    local level = myTbl.HowDangerous( self, myTbl )
-    if not level then return places end
+-- it killed one of theirs, by accident or not, that side treats it as at least this dangerous, by how many lately
+-- one accident and they won't come near, three and everyone around it gets out
+local killLevels = { 0.5, 0.75, 1 }
+local killsRememberedFor = 30
+local noKills = {}
 
+hook.Add( "OnNPCKilled", "terminator_bigvehicle_rememberkills", function( died, killer )
+    local side = died.isTerminatorHunterChummy
+    if not isstring( side ) or not IsValid( killer ) or killer == died then return end
+    local killerTbl = entMeta.GetTable( killer )
+    if not killerTbl.VehicleDangerHeat then return end
+
+    local bySide = killerTbl.m_KillsBySide or {} -- [side] = { when it killed each of them, oldest first }
+    killerTbl.m_KillsBySide = bySide
+    bySide[side] = bySide[side] or {}
+    table.insert( bySide[side], CurTime() )
+    killerTbl.m_LastKillAt = CurTime()
+
+end )
+
+-- how dangerous its kills make it, to the side they were on, 0 once they're forgotten
+local function killLevel( kills )
+    local forgetBefore = CurTime() - killsRememberedFor
+    while kills[1] and kills[1] < forgetBefore do table.remove( kills, 1 ) end
+    return killLevels[math.min( #kills, #killLevels )] or 0
+
+end
+
+-- round itself, and round who it's fighting, level is ENT:HowDangerous's, onlySide see ENT:VehicleDangerPlaces
+local function addDangerPlaces( self, myTbl, places, level, onlySide )
     local heat = Lerp( level, myTbl.VehicleDangerHeat[1], myTbl.VehicleDangerHeat[2] )
     local center = self:WorldSpaceCenter()
     local radius = myTbl.VehicleDangerRadius
@@ -334,6 +351,7 @@ function ENT:VehicleDangerPlaces( myTbl )
             radius = Lerp( level, radius[1], radius[2] ),
             heat = heat,
             seenFrom = center,
+            onlySide = onlySide,
         }
     end
 
@@ -347,7 +365,30 @@ function ENT:VehicleDangerPlaces( myTbl )
             heat = heat,
             seenFrom = center,
             safeSide = enemy.isTerminatorHunterChummy,
+            onlySide = onlySide,
         }
+    end
+end
+
+--[[------------------------------------
+    Name: ENT:VehicleDangerPlaces
+    Desc: Everywhere it's dangerous because of it, right now.
+    Arg1: table | myTbl |
+    Ret1: table | sequential, each { pos, radius, heat, seenFrom, safeSide, onlySide }
+        seenFrom, where the danger comes from, behind a wall from it is half as hot.
+        safeSide, a side that isn't warned, or whoever it's fighting would run from themself.
+        onlySide, nobody else is warned, it's been killing them, nil warns everyone.
+--]]------------------------------------
+function ENT:VehicleDangerPlaces( myTbl )
+    local places = {}
+    local level = myTbl.HowDangerous( self, myTbl )
+    if not level then return places end
+
+    addDangerPlaces( self, myTbl, places, level )
+    for side, kills in pairs( myTbl.m_KillsBySide or noKills ) do
+        local sidesLevel = killLevel( kills )
+        if sidesLevel > level then addDangerPlaces( self, myTbl, places, sidesLevel, side ) end
+
     end
     return places
 
@@ -360,6 +401,7 @@ local function sidesToWarn( place )
     for thing in pairs( npcsOut ) do
         if not IsValid( thing ) or not thing.CaresAboutVehicleDanger or not thing:CaresAboutVehicleDanger() then continue end
         local side = thing.isTerminatorHunterChummy
+        if place.onlySide and side ~= place.onlySide then continue end
         if not isstring( side ) or side == place.safeSide or sides and sides[side] then continue end
         if thing:GetPos():DistToSqr( place.pos ) > dangerCaresWithin ^ 2 then continue end
         sides = sides or {}
@@ -400,20 +442,23 @@ function ENT:BehaviourVehicleDangerCoroutine( myTbl )
     local nextHeat = 0
     local placeCount = 0
     local lastEnemy
+    local lastKillAt
     while true do
         local cur = CurTime()
         if nextCheck <= cur and myTbl.VehicleDangerHeat and self:Health() > 0 then
             nextCheck = cur + 1
             local places = myTbl.VehicleDangerPlaces( self, myTbl )
             local enemy = self:GetBrainEnemy()
-            -- somewhere new's warned about right away
-            if nextHeat <= cur or #places > placeCount or enemy ~= lastEnemy then
+            local killAt = myTbl.m_LastKillAt -- read first, warning yields, it can kill again meanwhile
+            -- somewhere new's warned about right away, and so's a kill
+            if nextHeat <= cur or #places > placeCount or enemy ~= lastEnemy or killAt ~= lastKillAt then
                 nextHeat = cur + dangerSeconds
                 for _, place in ipairs( places ) do heatPlace( place ) end
 
             end
             placeCount = #places
             lastEnemy = enemy
+            lastKillAt = killAt
 
         end
         coroutine_yield( DONE )

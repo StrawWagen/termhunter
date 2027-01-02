@@ -6,7 +6,7 @@ terminator_Extras = terminator_Extras or {}
 -- local rooms = interior.New( lastSeenPos )
 -- interior.Think( rooms, ent:GetShootPos() ) -- every tick, a slice of work, whatever it can see from there isn't where they are
 -- local spots = interior.PeekSpots( rooms, only, score ) -- where a gun could be to see in, best first, a body still has to fit there
--- interior.Heard( rooms, pos ) -- a shot came from in there
+-- interior.Heard( rooms, pos, within ) -- a noise, they're within that of pos
 -- interior.LookoutAt( rooms, pos ), interior.SpotsOnto( rooms, lookout, score ) -- it still sees them, where to see that one place from
 -- interior.LostAgain( rooms, lastSeenPos, others ) -- seen, and gone again, or someone else is, nothing it's worked out about the place is lost
 --
@@ -456,7 +456,7 @@ local function spread( rooms, eye, facing, now )
         for _, on in ipairs( steps ) do
             local next = rooms.byKey[on.key]
             local dist = cell.floor:Distance( on.floor )
-            local at, walk = leftAt + dist / cfg.runSpeed, cell.walk + dist
+            local at, walk = leftAt + dist / rooms.speed, cell.walk + dist
             if not next and #rooms.cells < cfg.mostCells then
                 next = addCell( rooms, on, at, walk )
 
@@ -479,10 +479,10 @@ end
 
 --[[------------------------------------
     Peeks
-    each lookout looks out once, every way, a line that gets a long way went out of a window or a door
+    each lookout looks out once, every way, a line that gets a long way, and has the sky over it somewhere, went out of a window or a door
     a gun anywhere along that line sees the cell, so the line's noted in every bit of air it passes through, rooms.views
     the other way round, every spot outside to every cell, is spots times cells
-    lookout.outs, its lines that got out, { dir, length } each, anywhere on one sees in, see interior.PeekSpots, lookout.lookedOut once that's all of them
+    lookout.outs, its lines that got out, { dir, from, length } each, out from from on, anywhere past there sees in, see interior.PeekSpots, lookout.lookedOut once that's all of them
     a bit of air's big, so it's only somewhere worth trying, interior.LookFor traces from where it'd really be
 --------------------------------------]]
 
@@ -546,6 +546,32 @@ local function nextToLookOut( rooms, only, now )
     end
 end
 
+local overhead = Vector( 0, 0, 0 ) -- reused
+
+local function roomOver( x, y, z )
+    sightEnd:SetUnpacked( x, y, z )
+    overhead:SetUnpacked( x, y, z + cfg.outsideRoom )
+    trData.start = sightEnd
+    trData.endpos = overhead
+    util_TraceLine( trData )
+    return not trResult.Hit or trResult.HitSky
+
+end
+
+-- how far along a line it's out from under a roof, nil for never, it only crossed the room
+local function getsOutAt( start, dir, length )
+    local x, y, z = start:Unpack()
+    local dirX, dirY, dirZ = dir:Unpack()
+    for _, far in ipairs( cfg.peekOuts ) do
+        if far >= length then break end
+        if roomOver( x + dirX * far, y + dirY * far, z + dirZ * far ) then return far end
+
+    end
+    local last = length - cellSize
+    if roomOver( x + dirX * last, y + dirY * last, z + dirZ * last ) then return last end
+
+end
+
 -- one of a lookout's lines, false once they've all looked every way
 local function lookOut( rooms, only, now )
     local cell = rooms.peeking
@@ -570,12 +596,14 @@ local function lookOut( rooms, only, now )
     sightTrData.mask = terminator_Extras.LineOfSightMask
     util_TraceLine( sightTrData )
     local length = sightTrResult.Fraction * far
-    if length > cfg.peekLeast then
+    local from = length > cfg.peekLeast and getsOutAt( cell.chest, dir, length ) or nil
+    if from then
         cell.outs[#cell.outs + 1] = {
             dir = dir, -- every lookout's, don't change it
+            from = from,
             length = length,
         }
-        for along = cfg.peekLeast, length, viewSize * 0.5 do
+        for along = from, length, viewSize * 0.5 do
             noteView( rooms, viewKey( x + dirX * along, y + dirY * along, z + dirZ * along ), cell )
 
         end
@@ -706,6 +734,7 @@ function interior.New( pos )
     return {
         from = floor,
         startedAt = now,
+        speed = cfg.runSpeed, -- how fast they're getting about, see interior.Heard
 
         cells = {}, -- in the order they could have got to them
         byKey = {}, -- [cell.key] = cell
@@ -804,6 +833,39 @@ function interior.LookoutAt( rooms, pos )
 
 end
 
+-- they're in one of these, [cell] = true, and nowhere else, they go on from there, pos, where that is
+local function onlyThese( rooms, these, pos )
+    local now = CurTime()
+    for _, cell in ipairs( rooms.cells ) do
+        if these[cell] then continue end
+        cell.at = math.huge
+        cell.walk = math.huge
+        cell.likely = 0
+        cell.lookedAt = 0
+        cell.tried = 0
+        cell.watched = nil
+        cell.spreadFrom = nil
+
+    end
+    rooms.toSpread = {}
+    rooms.left = 0
+    for cell in pairs( these ) do
+        cell.at = math.min( cell.at, now )
+        cell.walk = cell.floor:Distance( pos )
+        cell.likely = math.max( cell.likely, 1 )
+        cell.spreadFrom = now
+        rooms.toSpread[#rooms.toSpread + 1] = cell
+        rooms.left = rooms.left + 1
+
+    end
+    rooms.spreadTo = 1
+    rooms.waiting = {}
+    rooms.lookFrom = 1
+    rooms.nextPass = now + cfg.lookEverySeconds
+    rooms.counting = 0
+
+end
+
 --[[---
     interior.LostAgain
     @desc Seen again, and gone again, the guessing starts over from there, in the same rooms.
@@ -822,6 +884,7 @@ function interior.LostAgain( rooms, pos, others )
     local now = CurTime()
     rooms.from = floor
     rooms.startedAt = now
+    rooms.speed = cfg.runSpeed
     if others then
         local within = cfg.heardWithin * cfg.heardWithin
         for _, cell in ipairs( rooms.cells ) do
@@ -835,48 +898,65 @@ function interior.LostAgain( rooms, pos, others )
 
     end
 
-    for _, cell in ipairs( rooms.cells ) do
-        cell.at = math.huge
-        cell.walk = math.huge
-        cell.likely = 0
-        cell.lookedAt = 0
-        cell.tried = 0
-        cell.watched = nil
-        cell.spreadFrom = nil
-
-    end
-    start.at = now
-    start.walk = 0
-    start.likely = 1
-    rooms.toSpread = { start }
-    rooms.spreadTo = 1
-    rooms.waiting = {}
-    rooms.lookFrom = 1
-    rooms.nextPass = now + cfg.lookEverySeconds
-    rooms.left = 1
-    rooms.counting = 0
+    -- it starts from nothing too, or it doesn't get its head start, see spread
+    onlyThese( rooms, {}, floor )
+    onlyThese( rooms, { [start] = true }, start.floor )
     return start.lookout
 
 end
 
 --[[---
     interior.Heard
-    @desc Something gave them away, the cells near it are likelier than the rest for a while.
+    @desc Something gave them away, they're within so far of it, and nowhere else it knows of.
+        A faint noise only narrows down where they already could be, it's no news that they're somewhere in the building.
     @param rooms table
     @param pos Vector
-    @return bool, false when it's nowhere near any of them
+    @param within number
+    @param others bool or nil, someone else is still lost in there, so everywhere else still counts, only less, for a while
+    @return table or nil, the lookout nearest there, nil when it's nowhere near any of them
+    @return bool or nil, true when it only narrowed down where they already could be
 ---]]
-function interior.Heard( rooms, pos )
-    local near = false
-    local within = cfg.heardWithin * cfg.heardWithin
+function interior.Heard( rooms, pos, within, others )
+    local now = CurTime()
+    local near = {}
+    local nearCount = 0
+    local both = {} -- near it, and they could already be there
+    local likelyCount = 0
+    local nearest
+    local nearestDist = within * within
     for _, cell in ipairs( rooms.cells ) do
-        if cell.chest:DistToSqr( pos ) > within then continue end
-        gotHere( rooms, cell, CurTime() )
-        cell.likely = cfg.heardLikely
-        near = true
+        local couldBe = cell.likely > 0.1 and cell.at <= now
+        if couldBe then likelyCount = likelyCount + 1 end
+        local dist = cell.chest:DistToSqr( pos )
+        if dist > within * within then continue end
+        near[cell] = true
+        nearCount = nearCount + 1
+        if couldBe then both[cell] = true end
+        if dist <= nearestDist then nearest, nearestDist = cell, dist end
 
     end
-    return near
+    if not nearest then return end
+    if others then
+        for cell in pairs( near ) do
+            gotHere( rooms, cell, now )
+            cell.likely = cfg.heardLikely
+
+        end
+        return nearest.lookout
+
+    end
+
+    rooms.from = nearest.floor
+    rooms.speed = cfg.quietSpeed
+    if nearCount > likelyCount and next( both ) then
+        onlyThese( rooms, both, pos )
+        return nearest.lookout, true
+
+    end
+    -- it knows better now, whatever it tried round here before
+    for cell in pairs( near ) do cell.tried = 0 end
+    onlyThese( rooms, near, pos )
+    return nearest.lookout
 
 end
 
@@ -955,6 +1035,7 @@ function interior.SpotsOnto( rooms, lookout, score, spots )
     for _, line in ipairs( lookout.outs or {} ) do
         for _, far in ipairs( cfg.peekOuts ) do
             if far > line.length then break end
+            if far < line.from then continue end
             local pos = lookout.chest + line.dir * far
             if isStruckOff( rooms, pos ) then continue end
             local scored = score( pos )

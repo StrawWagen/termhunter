@@ -77,11 +77,13 @@ define( "Interior", {
     peekPitches = { 8, 22, 42 },
     peekDistance = 3000, -- it's seen from no further than this
     peekLeast = 400, -- a line shorter than this never got outside
+    outsideRoom = 600, -- nor did one that never has this much room over it, across a big room's a long way too
     peekOuts = { 450, 700, 1000, 1500, 2200 }, -- how far out along one's worth looking in from, see interior.PeekSpots
     peekLookouts = 60, -- the likeliest, how many it finds spots for at once, a few rooms' worth is only ever one side of a house
     strikeWithin = 150, -- this near a spot that didn't see in, neither will this one
-    -- a gunshot, the cells this near it count for this many, back to 1 over this long
-    heardWithin = 250,
+    quietSpeed = 50, -- heard, how fast they'd get about after, any faster and it'd hear them again
+    heardWithin = 250, -- someone's lost again, someone else is still in there, they could be anywhere this near where that was
+    -- someone else is lost in there too, the cells near a noise count for this many, back to 1 over this long
     heardLikely = 4,
     heardSeconds = 10,
 } )

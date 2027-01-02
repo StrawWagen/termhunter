@@ -4,7 +4,7 @@
 -- terminator_Extras.Paths.Init( ent, pathfinder ) -- first thing when it spawns, readies its tables, pathfinder is how it builds paths, see Pathfinders
 -- terminator_Extras.Paths.Attach( ENT ) -- optional, as a class's file loads, every one of it gets the methods without a copy each
 --
--- every think, data is the task's own, see StartTask in terminator_tasks.lua, the plan's that task's
+-- every think, data is the task's own, see StartTask in terminator_sharedbrain/sv_tasks.lua, the plan's that task's
 -- local status, reason = myTbl.PathTo( self, myTbl, { parentTask = data, pos = pos } )
 -- if status == "moving" then
 --     local approach = myTbl.PathApproachPos( self, myTbl ) -- where to head, for a body that moves itself
@@ -15,7 +15,7 @@
 -- PathTo is PathNeedsBuild, PathBuild and PathFollow in one, they're there for a task that needs them apart
 --
 -- start at PathFollow, Following is what it does every think, Stuck is unstucking
--- a task that ends lets go of the plan it owns, see terminator_tasks.lua's endTask
+-- a task that ends lets go of the plan it owns, see terminator_sharedbrain/sv_tasks.lua's endTask
 -- terminator_debug_paths draws every plan, see Debugging
 terminator_Extras = terminator_Extras or {}
 
@@ -870,7 +870,7 @@ end
 
 --[[------------------------------------
     Attaching
-    the task runner's way, see terminator_tasks.lua
+    the task runner's way, see terminator_sharedbrain/sv_tasks.lua
 --------------------------------------]]
 
 Paths.attached = Paths.attached or setmetatable( {}, { __mode = "k" } )

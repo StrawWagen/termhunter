@@ -8,6 +8,7 @@ local locoMeta  = FindMetaTable( "CLuaLocomotion" )
 
 local terminator_Extras = terminator_Extras
 local fastAreaIsValid = terminator_Extras.fastAreaIsValid
+local navRegions = terminator_Extras.navRegions
 local pathProfiler = terminator_Extras.term_Profilers.Path -- times each step of a path build while term_debug_pathsteps is on, see autorun/server/terminator_aicore_profilers.lua
 
 local cheatsVar = GetConVar( "sv_cheats" )
@@ -1594,6 +1595,8 @@ terminator_Extras.BuildPathLocoData = buildLocoData
 -- to use this without a term, supply a NavMeshPathCostGenerator ( see ENT:NavMeshPathCostGenerator ) and a locoData for it to read
 
 -- returns... | area, final goal | table, area corridor | bool, if we got there | string, debug status | table, the ladders the corridor takes, see reconstruct_path
+-- | number, how many connections it checked, only with "fail6", it ran out of places to look
+-- locoData.connectionsChecked, optional, what an earlier search for the same path used up, MaxPathingIterations counts both
 
 function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshPathCostGenerator, locoData )
     local searchStartedAt = SysTime() -- before the start/goal check, see fastAreaIsValid
@@ -1605,7 +1608,6 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
     local lastNewUnreachables = newUnreachables
     local maxPathingIterations = myTbl.MaxPathingIterations
     local fodder = myTbl.IsFodder
-    local currExtent = 0
 
     local startAreasId = GetID( startArea )
     local opened = {}
@@ -1626,6 +1628,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
     NavMeshPathCostGenerator = NavMeshPathCostGenerator or myTbl.NavMeshPathCostGenerator
 
     locoData = locoData or buildLocoData( me, myTbl )
+    local currExtent = locoData.connectionsChecked or 0
 
     local searchStats = pathProfiler.NewSearch( myTbl ) -- nil unless term_debug_pathsteps is recording us
 
@@ -1751,7 +1754,7 @@ function terminator_Extras.Astar( me, myTbl, startArea, goal, goalArea, NavMeshP
             end
         end
     end
-    return goalArea, nil, false, "fail6"
+    return goalArea, nil, false, "fail6", nil, currExtent
 
 end
 
@@ -1809,6 +1812,29 @@ local function generatorHack( area, fromArea, _ladder, _elevator, _length ) -- u
 
 end
 
+-- Astar, kept to the regions between here and there, so none of it's spent going the wrong way, see terminator_regions/sv_navregions.lua
+-- no corridor, or there's no way through it after all, and it searches everywhere, with what's left of MaxPathingIterations
+-- out of those inside the corridor, it takes its partial path, same as it would outside
+local function astarInRegions( me, myTbl, startArea, goal, goalArea )
+    local locoData = buildLocoData( me, myTbl )
+    local corridor, regionsStatus = navRegions.Corridor( me, locoData, startArea, goalArea )
+    if corridor then
+        local generator = navRegions.KeepInside( corridor, myTbl.NavMeshPathCostGenerator )
+        local newGoalArea, areaCorridor, wasGood, debugMsg, _, checked = Astar( me, myTbl, startArea, goal, goalArea, generator, locoData )
+        if debugMsg ~= "fail6" then
+            pathProfiler.Note( myTbl, "regionsStatus", regionsStatus )
+            return newGoalArea, areaCorridor, wasGood, debugMsg
+
+        end
+        regionsStatus = "found, but blocked"
+        locoData.connectionsChecked = checked
+
+    end
+    pathProfiler.Note( myTbl, "regionsStatus", regionsStatus )
+    return Astar( me, myTbl, startArea, goal, goalArea, nil, locoData )
+
+end
+
 local function AstarCompute( path, me, myTbl, goal, goalArea )
     local startArea = myTbl.GetCurrentNavArea( me )
     --debugoverlay.Line( startArea:GetCenter(), goal, 5, Color( 0, 255, 0 ), true )
@@ -1816,7 +1842,7 @@ local function AstarCompute( path, me, myTbl, goal, goalArea )
     pathProfiler.Step( myTbl, "a-Staring" )
 
     local start = SysTime()
-    local newGoalArea, areaCorridor, wasGood, debugMsg = Astar( me, myTbl, startArea, goal, goalArea )
+    local newGoalArea, areaCorridor, wasGood, debugMsg = astarInRegions( me, myTbl, startArea, goal, goalArea )
     local timeTaken = SysTime() - start
 
     pathProfiler.Note( myTbl, "astarStatus", debugMsg )

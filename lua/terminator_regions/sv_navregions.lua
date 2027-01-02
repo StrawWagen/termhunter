@@ -5,7 +5,7 @@
 -- if corridor then generator = navRegions.KeepInside( corridor, generator ) end -- and A* as usual
 --
 -- a corridor isn't a promise, a locked door can still be in the way. A* failing inside one has to search without it
--- bots don't path with these yet, term_navregions 1 builds them
+-- bots path with these with term_navregions 1, see astarInRegions in pathoverrides.lua
 --
 -- Building cuts up a cube of navmesh, Crossings are the ways between regions, The corridor walks them
 -- the cubes, the builder and the search are terminator_regions/sv_regions.lua's
@@ -20,9 +20,10 @@ local cfg = terminator_Extras.TuningTable( navRegions, "Cfg", {
     wakesPerTick = 1000, -- areas looked at a tick, to find which cubes have navmesh in them
 } )
 
-local enabledVar = CreateConVar( "term_navregions", 0, FCVAR_NONE, "Split the navmesh into regions while there's bots? Nothing paths with them yet", 0, 1 )
+local enabledVar = CreateConVar( "term_navregions", 0, FCVAR_NONE, "Split the navmesh into regions while there's bots, so their paths search less of it?", 0, 1 )
 local debugVar = CreateConVar( "term_debug_navregions", 0, FCVAR_NONE, "Draw the navmesh regions near you, and the ways out of the ones you're looking at? Needs developer 1", 0, 1 )
 
+local entMeta = FindMetaTable( "Entity" )
 local navMeta = FindMetaTable( "CNavArea" )
 local GetID = navMeta.GetID
 local GetCenter = navMeta.GetCenter
@@ -232,6 +233,18 @@ end
     The corridor
 --------------------------------------]]
 
+-- half built, the only way through what's there can be a long way round
+-- once it's all been built it stays true, a cube being built over is still there meanwhile
+local function allBuilt()
+    if navRegions.allBuilt then return true end
+    local kind = navRegions.kind
+    if navRegions.waking or kind.building or #kind.queue > 0 then return false end
+
+    navRegions.allBuilt = next( kind.chunks ) ~= nil
+    return navRegions.allBuilt
+
+end
+
 -- what's extra to walk through, flanks, heat, places it got hurt, averaged over each region
 -- [region] = how many times its length on top
 local function extraCosts( locoData )
@@ -265,16 +278,21 @@ end
 --[[------------------------------------
     Name: terminator_Extras.navRegions.Corridor
     Desc: Finds the areas worth searching between two areas, by walking the regions between them.
-        Only in a coroutine, the bot's costs yield.
+        Only in a coroutine, the bot's costs yield. Anything cancelling the bot's path stops it.
     Arg1: Entity | me | The bot, it's priced with its NavMeshPathCostGenerator.
     Arg2: table | locoData | See terminator_Extras.BuildPathLocoData.
     Arg3: CNavArea | startArea |
     Arg4: CNavArea | goalArea |
     Ret1: table, nil | [area id] = true, nil when it has to search everywhere.
-    Ret2: string | How it went, for debugging.
+    Ret2: string | "found", or why not, for debugging.
 --]]------------------------------------
 function navRegions.Corridor( me, locoData, startArea, goalArea )
+    if not allBuilt() then return nil, "not built yet" end
+    if not IsValid( startArea ) or not IsValid( goalArea ) then return nil, "no area" end
+
     local startedAt = SysTime()
+    local myTbl = entMeta.GetTable( me )
+    local function stillWanted() return not myTbl.term_cancelPathGen end
     local startRegion = regionOf[GetID( startArea )]
     local goalRegion = regionOf[GetID( goalArea )]
     if not startRegion or not goalRegion then return nil, "not built there" end
@@ -307,15 +325,18 @@ function navRegions.Corridor( me, locoData, startArea, goalArea )
             regions.Reach( search, crossing, g + node.pos:Distance( crossing.fromPos ) * times + price, node )
 
         end
-        regions.CarryOn( search )
+        if not regions.CarryOn( search, stillWanted ) then
+            regions.EndSearch( search )
+            return nil, "cancelled"
+
+        end
         node, g = regions.NextNode( search )
 
     end
 
-    local walked = search.opened
     if not node then
         regions.EndSearch( search )
-        return nil, "no way through, " .. walked .. " crossings walked"
+        return nil, "no way through"
 
     end
 
@@ -327,7 +348,7 @@ function navRegions.Corridor( me, locoData, startArea, goalArea )
 
     end
     regions.EndSearch( search )
-    return corridor, "found, " .. walked .. " crossings walked"
+    return corridor, "found"
 
 end
 
@@ -358,6 +379,8 @@ end
 
 local function forget()
     hook.Remove( "Tick", "terminator_navregions_wake" )
+    navRegions.waking = nil
+    navRegions.allBuilt = nil
     table.Empty( regionOf )
     table.Empty( leadsInto )
     if navRegions.kind then regions.Forget( navRegions.kind ) end
@@ -380,6 +403,7 @@ local function wakeAll()
     local foundAt = SysTime()
     local areas = navmesh.GetAllNavAreas()
     local done = 0
+    navRegions.waking = true
     hook.Add( "Tick", "terminator_navregions_wake", function()
         local last = math.min( done + cfg.wakesPerTick, #areas )
         for i = done + 1, last do
@@ -388,7 +412,9 @@ local function wakeAll()
 
         end
         done = last
-        if done >= #areas then hook.Remove( "Tick", "terminator_navregions_wake" ) end
+        if done < #areas then return end
+        navRegions.waking = nil
+        hook.Remove( "Tick", "terminator_navregions_wake" )
 
     end )
 end
@@ -410,6 +436,22 @@ cvars.AddChangeCallback( "term_navregions", function()
 end, "terminator_navregions" )
 
 if enabledVar:GetBool() and botsOut() then wakeAll() end -- saved with bots out
+
+-- only the cube that changed is built again, and the ways into it worked out again, see putIn
+-- what's there is read until then, a bit wrong
+hook.Add( "terminator_navmesh_changed", "terminator_navregions", function( pos )
+    if not enabledVar:GetBool() or not botsOut() then return end
+    if not pos then
+        forget()
+        wakeAll()
+        return
+
+    end
+    local key = keyAt( kind, pos )
+    regions.Rebuild( kind, key )
+    regions.Wake( kind, key ) -- Rebuild skips a cube that was never built, there was no navmesh in it
+
+end )
 
 --[[------------------------------------
     Drawing
@@ -440,7 +482,7 @@ local function drawChunk( _, chunk, looked )
 end
 
 local function describeChunk( _, chunk )
-    return #chunk.regions .. " regions"
+    return string.format( "%d regions, built %ds ago", #chunk.regions, CurTime() - chunk.builtAt )
 
 end
 
